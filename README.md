@@ -1,6 +1,6 @@
 # Codex Decisions
 
-[中文说明](README.zh-CN.md) · [How it works](#how-it-works) · [Build](#build) · [Tests](#tests)
+[中文说明](README.zh-CN.md) · [Upstream feature request](https://github.com/openai/codex/issues/70469) · [How it works](#how-it-works) · [Build](#build) · [Tests](#tests)
 
 A terminal sidebar that lets you inspect and correct choices Codex makes on your behalf while a task is running. This is an independent **source patch for Codex CLI 0.179.0**. The current sidebar labels are in Chinese.
 
@@ -78,7 +78,9 @@ git -C /path/to/codex apply --stat /tmp/codex-decisions.patch
 git -C /path/to/codex apply --check /tmp/codex-decisions.patch
 ```
 
-This export contains only the Rust changes. The [build preparation script](scripts/prepare.sh) separately synchronizes local crate versions in the release lockfile. A successful patch check alone does not establish build compatibility with other releases.
+This export contains only the Rust changes. The [build preparation script](scripts/prepare.sh) separately synchronizes local crate versions in the release lockfile.
+
+Use the pinned release for builds. A patch-only check passed on 0.178.0. The patch does **not** apply cleanly to [upstream main at c38deaa](https://github.com/openai/codex/commit/c38deaad741577294d6fc4769532ec6c3d07dc79), where the input loop and event dispatch have changed.
 
 ## Tests
 

@@ -1,6 +1,6 @@
 # Codex Decisions
 
-[English](README.md)
+[English](README.md) · [在 openai/codex 讨论这个功能](https://github.com/openai/codex/issues/70469)
 
 这是为 Codex CLI 增加 Decisions 侧栏的非官方 Rust 源码补丁。当前构建基于 [OpenAI Codex rust-v0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0)。新启动的本地交互会话可以直接使用 `/decisions`，保留调用者原有的 `CODEX_HOME`。
 
@@ -70,7 +70,9 @@ scripts/prepare.sh /path/to/unmodified/codex --check
 scripts/export-patch.sh > /tmp/codex-decisions.patch
 ```
 
-实际编译和终端测试覆盖 0.179.0。另在 0.178.0 上验证了补丁可应用，未验证该版本的构建及运行。升级时先预检新版本，在 `scripts/release.env` 中更新版本、源码校验值及补丁路径，准备对应的官方辅助程序。构建和终端测试通过后，打包脚本才会切换 `dist/current`。若上游改变了 Rust 接口，仍需调整连接代码。
+实际编译和终端测试覆盖 0.179.0。另在 0.178.0 上验证了补丁可应用，未验证该版本的构建及运行。[上游 main 的 c38deaa 版本](https://github.com/openai/codex/commit/c38deaad741577294d6fc4769532ec6c3d07dc79) 已调整输入循环和事件分发，当前补丁无法直接应用。请使用固定的发布版构建。
+
+升级时先预检新版本，在 `scripts/release.env` 中更新版本、源码校验值及补丁路径，准备对应的官方辅助程序。构建和终端测试通过后，打包脚本才会切换 `dist/current`。若上游改变了 Rust 接口，仍需调整连接代码。
 
 重新构建需要 Linux x86_64、Rust 1.99.1、Python 3.12、C/C++ 工具链、CMake、Git、curl、tmux 和匹配版本的官方 standalone 包。留出约 35 GB 临时空间。构建脚本下载固定版本的源码并校验 SHA-256，按上游锁定的版本和校验值准备 V8，运行测试后安装到本目录的 `dist/`。如原版已升级，将 `CODEX_STOCK` 设为匹配的 0.179.0 standalone 包中 `bin/codex` 的绝对路径。
 
