@@ -1,88 +1,203 @@
-# Codex Decisions
+# Codex Decision Tree
 
-Review and correct consequential choices while Codex is working. Decisions adds an opt-in right sidebar to the official Codex CLI on Linux. It runs locally, without patching or rebuilding Codex.
+Explore a project through the choices Codex made on your behalf. The full-screen map lets you follow a dependency, compare ideas and continue from a specific decision. A compact sidebar keeps pending choices within reach in the official Codex CLI on Linux. It runs locally. The portable launcher uses the official CLI. An optional private App Server lets the map shape each model request, including automatic goal continuations.
 
-[Upstream feature proposal](https://github.com/openai/codex/issues/70469) · [Install](#install) · [Controls](#controls) · [Compatibility](#compatibility) · [Tests](#tests)
+[Upstream feature proposal](https://github.com/openai/codex/issues/70469) · [Install](#install) · [Decision graph](#decision-graph) · [Controls](#controls) · [Compatibility](#compatibility) · [Tests](#tests)
 
-Suppose you ask for an export button. Codex decides to use CSV, which would flatten nested records. You can see that choice while there is still time to change it.
+Start with `/decisions`. Choose **Turn on tracking** in an empty map, then describe your project in chat. Reopen the map with `/decisions`. Move with the **arrow keys**, press **Enter** for actions and **Esc** to go back.
 
-```text
-  Conversation                          │ Decisions                                ● ON
-                                        │ Pending · 1
-                                        │ ─────────────────────────────────────────────
-  › Add an export button.               │   ▾ Export
-                                        │     ▾ Format
-                                        │ ›     D01 Use CSV only
-                                        │       Planned
-                                        │       Reason  Easy to open in spreadsheets
-                                        │       Impact  Nested fields may be lost
-                                        │
-                                        │ ─────────────────────────────────────────────
-  › Draft of my next message…           │ Enter edit                       Space accept
-                                        │ ← Chat                               Esc hide
-```
-
-Press **Enter** on D01 to open the editor at the bottom of the sidebar. The list stays in place above it. The first line quotes the decision. The terminal cursor moves to the highlighted input on the next line so input methods can position their candidate windows there.
+The main agent records a decision only when you left a choice open and another reasonable approach would materially change the direction of the project or what you receive. For example, a request for a notebook app could lead to a private offline notebook or a shared workspace. If you requested an offline notebook, that constraint is already settled. Clarification questions, routine implementation details, progress and results stay in chat. A task can finish with no decisions to review.
 
 ```text
-─────────────────────────────────────────────
-> D01 Use CSV only
- Also export JSON
-─────────────────────────────────────────────
-Enter send to Main                 Esc cancel
+  D01   Actions
+  Keep notebooks on this device.
+  ─────────────────────────────────────────────
+  › 1. Work from here
+    2. Edit decision
+    3. Accept locally
+    4. View details
+    5. Ask once
+    6. More actions ›
+    7. Explore project ›
+  ─────────────────────────────────────────────
+  Chat and /goal will use D01. Return to the Codex prompt.
 ```
 
-Press **Enter** again to send a separate user message to the main agent. The message includes the decision ID and revision. Your chat draft stays in place. The entry moves to **Processed** immediately. **Space** accepts a decision locally and moves it to the same list without sending a message or authorizing any action. Only **Space** counts as agreement.
+- **Work from here** returns to the native composer with a working position. Type the next instruction as usual. Moving around the graph leaves this position alone.
+- **Ask once** saves a question and reply under the card without changing the working position.
+- **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
+- **Accept locally** moves the decision to **Processed** without sending a message or authorizing work.
+
+```text
+  > D01 Keep notebooks on this device.
+  › 1. Sync private notebooks across devices.
+    2. Share notebooks with a team in real time.
+    3. Other (type your own)
+
+  ↑↓ Choose   Enter preview   Esc cancel
+```
+
+Choosing an option fills the editor. You can revise the draft, press **Esc** to cancel, or press **Enter** to send it. The correction immediately replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
 
 ## Install
 
 Use Linux, an official standalone Codex executable, Bash, Python 3.11 or later with pip, and a UTF-8 terminal. Pass the executable path you normally use for updates. A stable symlink to the managed package works well.
 
 ```sh
-git clone https://github.com/1ring2rta/codex-decisions.git
-cd codex-decisions
+git clone https://github.com/1ring2rta/codex-decision-tree.git
+cd codex-decision-tree
 scripts/install.sh /absolute/path/to/official/bin/codex
 bin/codex
 ```
 
-The installer creates a link and installs the pinned Python dependency under `dist/`. It leaves the upstream package, shell profile and Codex configuration files alone. To use the regular `codex` command in this shell, run `export PATH="$PWD/bin:$PATH"` from the checkout. To use a different executable for one invocation, set `CODEX_DECISIONS_CLI` to its absolute path.
+Use `bin/codex-decision-tree` to open the adapter explicitly, including for previously disabled threads. The previous `bin/codex-decisions` command remains available as an alias. The installer creates a link and installs the pinned Python dependency under `dist/`. It leaves the upstream package, shell profile and Codex configuration files alone. To use the regular `codex` command in this shell, run `export PATH="$PWD/bin:$PATH"` from the checkout. To use a different executable for one invocation, set `CODEX_DECISIONS_CLI` to its absolute path.
 
 - **Bypass once** with `CODEX_STOCK_ONLY=1 bin/codex`.
 - **Disable the module** with `touch dist/disabled`. Remove that flag to re-enable it.
 - **Uninstall** by removing the checkout's `bin` directory from your PATH and deleting the checkout. Existing decision history remains in your Codex home.
 
+### Optional native composition
+
+Install the launcher first. For the verified Linux x86-64 Codex 0.179.0 standalone package, use a Rustup toolchain matching the upstream release (1.99.1), a C/C++ build toolchain, pkg-config, OpenSSL development headers, CMake, Git, curl and binutils. Allow space for a local Rust build.
+
+```sh
+scripts/build-composer.sh
+python3 tests/terminal.py bin/codex --compose
+```
+
+This builds a private server under `dist/composer/` and reuses the installed official helpers. The official executable still runs the TUI and all stock handoffs. The build verifies the release archive and the prebuilt V8 files. The source adapter looks for a single normalized model-input site. It stops on ambiguous or missing matches. A different release can be tried with `scripts/build-composer.sh VERSION ARCHIVE_SHA256` and its matching official installation. Compilation and the model-input tests are both needed to establish compatibility.
+
+## Decision graph
+
+Use `/decisions on` to enable tracking for this thread. If there is no graph yet, the main agent gets a one-time instruction on its next turn to organize earlier choices from the available conversation. It can add links and key marks to existing IDs. It should only recover decisions it actually made and leave uncertain gaps empty. No extra model call runs when you enable tracking.
+
+The heavier outline follows your selection. **★** marks a decision that steers the project or constrains many later choices. Cards share screen space for their text. Key cards show the impact when there is room. Select **View details** for the full choice, reasoning and consequences.
+
+The selected decision is the reference point. Its prerequisites and work origins sit to the left. Decisions that depend on it or grew out of it sit to the right. Immediate neighbors are one column away. Indirect neighbors use the shortest path in each direction. A feedback loop counts as one unit, and all its cards share a column. Related links leave distances unchanged.
+
+When two paths reach the same card, the shorter path sets its distance. An arrow on the longer path can point vertically or back toward the cursor. Follow the arrowheads to read the direction of each connection. Other branches keep their own dependency order. **Enter → Explore project → Next frontier** visits branch ends wherever they appear.
+
+Wide maps open at the right edge with no fixed column limit. Scrolling moves the entire map through consecutive columns. The heading `2–4 / 5` means columns 2 through 4 of 5 are visible. The right edge of the screen may show an intermediate step when you scroll back.
+
+Use **← →** to move through cards. In terminals that forward mouse events you can drag the thumb below the map, click the track, or scroll horizontally. A regular wheel also works over the track. The preview follows the visible selection while the saved working position stays unchanged. Opening a specific card from the sidebar keeps it in view. Mouse reporting is scoped to the scrollable map.
+
+```text
+  ╭★ D01 Runtime ─── ✓╮     ╭★ D02 Framework ─ ✓╮      ┏◇ D03 Server ━━━━━ ○┓
+  │ Use Python.       │━━━━▶│ Use FastAPI.      │━━━━━▶┃ Use Uvicorn.       ┃
+  ╰───────────────────╯     ╰─ From D01 ────────╯╌╮    ┗━ From D02 ━━━━━━━━━┛
+                                                  ╎    ╭◇ D04 Docs ─────── ○╮
+                                                  ╰╌╌╌▷│ Publish examples.  │
+                                                       ╰─ Derived from D02 ─╯
+```
+
+| Connection | Meaning | Effect on Main |
+| --- | --- | --- |
+| **━▶ Dependency** | A prerequisite points to the choice it affects. | Includes the prerequisite in context and propagates review downstream. |
+| **╌▷ Derived from** | A work card led to a new decision. | Extends the path on the map. The source alone adds no context or review. |
+| **┄┄ Related** | A navigation link connects choices worth comparing. | Leaves the path, context and review unchanged. |
+
+**Derived from** saves the explicit work cards at the start of the turn, including combined cards and one-time questions. Moving the cursor, changing the next working position, editing a decision or saving a duplicate leaves its origin intact. Full conversation mode has no implicit origin. Notes and discussions share their owner's column. Older entries without recorded origins remain unconnected unless their sources are known. The **Led to** row shows the reverse direction. Use **Explore project → Follow link** to visit a connection.
+
+### Review a suggested link
+
+When Main notices that two decisions share a specific rule or tradeoff, it can propose a missing link with a short reason. A **Suggested link** prompt appears in the sidebar and above the map. Open **Enter → Review link** to compare both cards. Choose **Add link** or **Dismiss suggestion** and confirm with **Enter**. **Esc** leaves it pending.
+
+Suggestions use the existing decision tool. There is no background model or automatic text matching. Main may miss a connection. Each decision can have one pending suggestion. A dismissal applies to both directions while the decisions stay the same. Editing a choice or its prerequisites invalidates old suggestions. Accepting a suggestion adds a local navigation link and sends no message.
+
+### Preview the next turn
+
+Move the cursor to see **Context** on the right or below the graph on smaller screens. **●** marks selected decisions and **↳** marks their prerequisites. **Feeds** lists direct dependents. **Derived from**, **Led to** and **Related** explain the other connections. Only prerequisites automatically enter the selection.
+
+**Working** identifies the saved position. **Preview** shows what choosing **Work from here** would send, including cards selected to combine. **+** and **−** show which decision IDs would enter or leave the current selection. Browsing makes no model call and leaves the working position unchanged.
+
+The panel flags decisions awaiting review, IDs sent without text and material that exceeds the budget. **Indexed replies** estimates how many attributed replies may be kept, omitted or recalled. The native adapter checks the actual request before applying the plan. **Chat only** keeps the full history.
+
+Use **Explore project → Read all** to scroll through every choice, note and saved reply together. Return with **Esc** to keep your selection. The same menu offers compact cards, a timeline and navigation to open or key decisions.
+
+### Work from any card
+
+Select D03 and press **Enter → Work from here**. The sidebar shows **Working · D03**. Type your next instruction in the regular Codex composer. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card. The selection persists until you change it or choose **Use full conversation**. The edges stay intact.
+
+For example, selecting D03 in the diagram includes D02 and D01. Selecting D04 alone leaves out D02. Combining D03 and D04 includes both choices and one copy of each prerequisite of D03. The preview in the actions menu shows the context IDs. Cycles terminate. Only solid dependency edges add prerequisites. Dotted references remain available for navigation.
+
+**More actions → Add a note** saves an alternative, reference or file path locally. A path does not open a file. Select a note or discussion to include its parent decision and up to four cards on that path. Each path is capped at 2,600 characters. **Ask once** opens a separate editor for a single question. Notes and discussion replies use C IDs and stay separate from D decisions.
+
+### What Main sees
+
+The [context selector](docs/context-selector.md) runs independently of Codex. It works with IDs, prerequisite edges and version tags. Both the native and portable adapters use the same selection policy.
+
+All cards share one Codex thread, goal and working directory. With a compatible private server, the module builds a temporary view of the normalized input just before each model request. It leaves the saved transcript intact. The map is a working aid and provides no isolation between branches.
+
+| Action | Effect |
+| --- | --- |
+| Browse, select for later or open the menu | Local only. No model call. |
+| Work from here | Bind the next turn and subsequent turns to these IDs. The current turn keeps its starting selection. |
+| Type in chat | The original user message stays intact. A separate untrusted data item carries current decisions, revisions and prerequisites. |
+| Edit decision | The correction replaces the previous choice. The edit event carries the earlier revision and review IDs. Decisions awaiting review contribute their ID and status only. |
+| Use full conversation | Stop projecting the input. Codex uses its current native history, including any native compaction. |
+| Native thread goal | Automatic continuations use the selected position. The launcher leaves the objective, budget, status and command parsing to Codex. |
+| Manual or automatic compaction | The next request rebuilds the selection and can recover up to three short relevant reply excerpts absent from the new window. |
+| Resume, fork or new thread | Restore this thread's selection, copy its map to an independent fork, or start empty, respectively. |
+| Change model | Recompute the context budget using the active model window. Internal and review agents skip the adapter. |
+
+The private server sends only a protocol number, thread ID, turn ID, window size and window counter to the local projection socket. It keeps all user messages, instructions, tool calls and results, pinned items, native summaries and unclassified history. It can omit ordinary assistant messages owned by other decisions or superseded choices among the last 4,096 indexed turns. Earlier turns without an association stay visible. Tools and summaries can still mention other branches. Switching back restores the native view. Large graphs prioritize selected cards, then nearby prerequisites. The data budget scales from 1 to 16 KiB. Omitted entries are marked so Main can read details through the existing tool.
+
+**Chat only** appears when a matching private server is unavailable. In this mode the same graph supplies a bounded selection through App Server additional context on ordinary chat requests. Native history stays intact and automatic goal continuations do not receive a fresh projection. The temporary data can remain in the native transcript in this mode.
+
+### Edit and review
+
+Editing D01 in the example highlights D02 and D03 for review. The editor previews the affected IDs. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Material, references, chronology and key marks never trigger review on their own. No project files are automatically rolled back.
+
+The main agent can keep, revise or retire a flagged choice and update its connections. Select the source of the latest edit to see how many dependents are still pending, kept, changed or retired. A question leaves the original decision and its review state intact. Actual updates require Main to call the tool. Retired entries remain restorable under **Groups → Processed**. Unresolved reviews show **?**. A failed edit submission restores the original choice and flags unless newer edits supersede them.
+
 ## Controls
 
-Type commands into an empty chat composer. Tracking starts off for a new thread. Type `/` to see `/decisions` below the built-in matches. Press **↑** from the first match and **Enter** to open it. You can also type `/dec` and press **Enter** to open the sidebar or **Tab** to complete the name before adding ` on` or ` off`.
+Enter commands in an empty chat composer. New threads start with the command available and tracking dormant. Type `/` to see `/decisions` below the built-in matches. Press **↑** from the first match and **Enter** to open the graph. You can also type `/dec` and press **Enter** to open it or **Tab** to complete the command.
 
-| Input | Result |
+| Command | Result |
 | --- | --- |
-| `/decisions on` | Enable tracking for this thread and show the sidebar. The next turn carries the recording instructions. |
-| `/decisions` | Open and focus the sidebar. While tracking is off, history is read-only. |
-| `/decisions off` | Stop recording and hide the sidebar. Keep the saved entries. |
-| **→** at the end of a draft · **←** in the sidebar | Switch focus between chat and the sidebar. |
-| **↑ / ↓** · **Home / End** | Move through the visible tree. |
-| **Enter** on a group | Expand or collapse it. Nested groups start collapsed. |
-| **Enter** on a decision | Edit a suggestion. Press **Enter** to send or **Esc** to cancel. |
-| **Space** on a pending decision | Accept it and move it to **Processed**. |
-| **Enter** on **Processed**, then **Enter** on an entry | Restore that entry to the pending list. |
-| **Page Up / Page Down** | Scroll through longer details. |
-| **Esc** in the sidebar | Hide the sidebar while tracking continues. |
+| `/decisions on` | Enable tracking for the current thread and show the compact sidebar. |
+| `/decisions` | Open the full-screen project graph. Tracking can stay off while you browse. |
+| `/decisions off` | Return this conversation to the official CLI. Other conversations keep their own settings. |
+| `/decisions clear` | Ask to clear all decisions in this thread, including processed entries. Select **Clear this chat’s map** and press **Enter** to confirm. **Esc** cancels. |
+| `/decisions undo` | Restore the last clear before a new decision is added. |
 
-At 100 columns or wider the panel stays alongside the conversation. In a narrower terminal **→** opens it over the right edge and **←** returns the space to chat.
+Clearing hides the current decisions and their attached components and preserves the tracking setting. It leaves chat and other threads alone. Old events remain in the local SQLite log and new IDs continue increasing. Clearing does not request reconstruction. Explicitly enable tracking again if you want the main agent to organize prior choices.
+
+### Return to stock Codex
+
+Only an explicit `/decisions off` marks a thread for native operation. The adapter stops tracking immediately and waits for the current turn and any unsent draft before handing over the terminal. The official CLI resumes the same saved ID with `--no-daemon` so a shared server does not keep the conversation open after disconnect. If no conversation has been saved, it opens an empty native composer. This transition can take a few seconds. Keep in mind that transient UI state and in-memory processes may not survive a resume.
+
+After handoff the adapter exits. The stock process owns input, rendering, the slash menu and its tools. Earlier conversation history and local decisions are preserved. `codex resume <id>` bypasses the adapter altogether for a marked ID and forwards your original options. For a name, picker or `--last`, the launcher needs the resolved ID first.
+
+To opt back in, exit the stock session, run `codex-decision-tree resume <id>` and enter `/decisions on`. The explicit launcher can also open the picker with `codex-decision-tree resume`. If another app holds the thread, close it there first. Use **Esc** in the map when you want to keep tracking and return to chat.
+
+### Full-screen graph
+
+Use the arrows to navigate cards, **Enter** to open a numbered list or choose an item, and **Esc** to return. A number opens the matching item directly. For sensitive changes such as acceptance or a key override, the number highlights the item and **Enter** confirms. **More actions** lets you set the key mark manually or return control to Main. A manual mark takes precedence across revisions and resume.
+
+Inside the graph, **Ctrl+T** opens or closes the project transcript. **↑ / ↓** scroll, **Page Up / Page Down** move a page and **Home / End** jump to either end. **?** shows help. Inside the timeline, **↑ / ↓** follow time and **← / →** move between key decisions.
+
+The adapter follows the [Codex 0.179.0 default bindings](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/keymap.rs) for the controls it implements, including [numbered lists](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/bottom_pane/list_selection_view.rs). It does not load custom Codex keymaps. Chat retains its own shortcuts, including F6 and workspace leader chords. The adapter's editor accepts one line. Standard editing motions include Ctrl+A/E, Ctrl+B/F, Ctrl+W, Ctrl+U/K and Ctrl+Y.
+
+### Compact sidebar
+
+Press **→** in an **empty** composer to focus the sidebar. In a draft, Right stays with the composer. **↑ / ↓** navigate. **Enter** expands groups, edits a pending decision in the bottom editor, or restores an entry in the Processed list. **Space** accepts a pending decision locally. **Esc** hides the sidebar.
+
+Move above the first row or press **Home** to reach sidebar options. Use **← / →** and **Enter** to open the map, switch between groups and branches or adjust the branch view width. Within a branch, **← / →** collapse and expand. At widths under 100 columns, the focused sidebar overlays the right edge of chat.
 
 ## How it works
 
 - The launcher runs the stock TUI and a private local [Codex App Server](https://developers.openai.com/codex/app-server/). The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
 - The launcher draws one selectable row at the bottom of the slash menu. The built-in commands keep their default selection. The extra row is available only when the adapter is running. The full command works independently of menu rendering.
-- The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It chooses the groups and supplies a choice, reason, impact and stage. The module never runs a monitoring agent or parses assistant prose. Recording depends on the model following the instructions.
-- The tool checks the thread ID supplied by Codex. The MCP adapter stays registered for the lifetime of the local server. Calls for a different thread or a disabled board are rejected. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
-- Corrections use `turn/steer` with the active turn ID or `turn/start` when idle. The sidebar moves a submitted correction to **Processed** before the agent replies. The agent can update that entry in place. If submission fails, the entry returns to **Pending** unless a newer edit has superseded it.
-- Each board uses `$CODEX_HOME/decisions/<thread-id>/board.sqlite3`, defaulting to `~/.codex/decisions/`. This is local plaintext data. The original [Rust patch](https://github.com/1ring2rta/codex-decisions/tree/ce6d047) used the same append-only event format. There is no migration step.
+- The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It can choose nested groups. It decides whether there are other reasonable approaches without having to list them. The module uses no monitoring agent or semantic parser. Recording depends on the model following the instructions.
+- The tool checks the thread ID supplied by Codex. The MCP adapter stays registered for the lifetime of the private server, which exits during a native handoff. Calls for a different thread or a disabled board are rejected. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
+- Corrections use `turn/steer` with the active turn ID or `turn/start` when idle. The user message carries the action and ID on one line and the user's text on the next. A separate untrusted `decision_event` entry carries the earlier state. The agent updates the same ID with the latest revision and the corrected choice. If submission fails, the original entry returns to **Pending** unless a newer edit has superseded it.
+- Each board uses `$CODEX_HOME/decisions/<thread-id>/board.sqlite3`, defaulting to `~/.codex/decisions/`. This is local plaintext data, including attached notes and the first 16,000 characters of replies to map questions. The private projection index also stores decision fingerprints and up to 400 characters of the final reply on associated turns. Attachments use a separate table created on first use. The decision tool reads only decisions. The original [Rust patch](https://github.com/1ring2rta/codex-decision-tree/tree/ce6d047) used the same append-only event format. There is no migration step.
 
 ## Compatibility
 
-The current slash menu and sidebar editor have been tested on the unmodified Linux x86-64 build of **0.179.0** in both regular mode and Code Mode. The [earlier adapter](https://github.com/1ring2rta/codex-decisions/tree/82b6fe6) was also tested on **0.180.0**. The launcher follows the configured executable across upgrades. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
+The current project graph, slash menu and sidebar editor have been tested on the unmodified Linux x86-64 build of **0.179.0** in both regular mode and Code Mode. The [earlier adapter](https://github.com/1ring2rta/codex-decision-tree/tree/82b6fe6) was also tested on **0.180.0**. The launcher follows the configured executable across upgrades. It checks both executable identities, the standalone manifest and the local protocol version before using a private server. A mismatch automatically selects the portable mode. Native thread goal syntax follows the current Codex model catalog. Catalogs offering Persistent mode may interpret `/goal <text>` as a literal user message. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
 
 Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 
@@ -91,14 +206,20 @@ Use a local interactive session. Piped commands, `exec`, `agents`, explicit remo
 Run from an installed checkout. The terminal tests use isolated temporary homes, an isolated tmux server and a scripted localhost Responses provider. They exercise the real TUI, including mid-turn steering. They do not assess a live model's judgment.
 
 ```sh
+python3 -IS tests/selector.py
 python3 tests/core.py
+python3 tests/compose.py
+python3 tests/preview.py
 python3 tests/launcher.py
 python3 tests/terminal.py bin/codex
 python3 tests/terminal.py bin/codex --enable code_mode_only
+python3 tests/terminal.py bin/codex --portable
 python3 tests/perf.py /absolute/path/to/official/bin/codex bin/codex
 ```
 
-The performance probe compares stock, tracking off and tracking on at 148 × 38. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The backend inherits the original environment.
+Run the portable test with an official executable that has no matching private server. If you built the optional server, use `CODEX_DECISIONS_CLI` to select a different official installation for that test.
+
+The performance probe compares stock, tracking off and tracking on at 148 × 38. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The private backend also receives the path to its local composition socket.
 
 ## License
 

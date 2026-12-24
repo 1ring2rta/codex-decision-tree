@@ -4,19 +4,24 @@ set -euo pipefail
 base=$(dirname "$(dirname "$(readlink -f -- "$0")")")
 stock="${CODEX_DECISIONS_CLI:-$base/dist/upstream}"
 if [[ ! -x $stock && -z ${CODEX_DECISIONS_CLI:-} ]]; then stock="$base/dist/stock/bin/codex"; fi
-if [[ ! -x $stock || -d $stock || "$stock" -ef "$0" || "$stock" -ef "$base/bin/codex-decisions" ]]; then
+if [[ ! -x $stock || -d $stock || "$stock" -ef "$0" || "$stock" -ef "$base/bin/codex-decision-tree" ]]; then
   echo "Run scripts/install.sh with the path to the official Codex executable." >&2
   exit 1
 fi
 builtin_cli() {
   exec "$stock" "$@"
 }
+adapter=0
+if [[ ${1:-} == --decisions ]]; then adapter=1; shift; fi
 if [[ ${CODEX_STOCK_ONLY:-0} == 1 || ! -t 0 || ! -t 1 || -e $base/dist/disabled ]]; then builtin_cli "$@"; fi
 
 # Look at the first positional argument, respecting values of global options.
 # Do not consume, reorder or reinterpret arguments forwarded to the stock CLI.
 skip=0
 positional=0
+resume=0
+resume_id=
+home=${CODEX_HOME:-$HOME/.codex}
 for arg in "$@"; do
   if (( skip )); then skip=0; continue; fi
   case "$arg" in
@@ -26,14 +31,25 @@ for arg in "$@"; do
     -c|--config|--enable|--disable|-m|--model|-i|--image|-C|--cd|-p|--profile|-a|--ask-for-approval|-s|--sandbox|--local-provider)
       skip=1 ;;
     -*) continue ;;
-    resume|fork) continue ;;
+    resume) if (( ! positional )); then resume=1; fi; continue ;;
+    fork) continue ;;
     agents|exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|app-server-daemon|remote-control|completion|update|doctor|sandbox|debug|queue|archive|delete|migrate-rollouts|migrate-nfs-db|unarchive|exec-server|features|help|apply|cloud|protocol|stdio-to-uds|command-runner|windows-sandbox-setup)
       if (( ! positional )); then builtin_cli "$@"; fi ;;
-    *) positional=1 ;;
+    *)
+      if (( resume && ! positional )); then resume_id="$arg"; fi
+      positional=1 ;;
   esac
 done
+
+# An explicit UUID can bypass Python, the PTY, App Server and MCP at launch.
+# Selectors such as --last and the native picker resolve their ID later.
+if (( ! adapter )) && [[ $resume_id =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ &&
+      -f "$home/decisions/${resume_id,,}/stock" ]]; then
+  builtin_cli "$@"
+fi
 
 if [[ ! -f $base/plugin/main.py || ! -d $base/dist/deps/websockets ]] || ! command -v python3 >/dev/null; then
   builtin_cli "$@"
 fi
+if (( adapter )); then export CODEX_DECISIONS_REOPEN=1; fi
 exec python3 -IS "$base/plugin/main.py" "$stock" "$@"

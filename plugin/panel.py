@@ -2,16 +2,34 @@
 
 import re
 import unicodedata
-from board import STAGES, processed
+from board import processed
 from bridge import ERRORS
+from graph import Graph, tag, is_key
+from compose import Composer
+from components import Components, label
 
-ESC, ENTER, UP, DOWN, RIGHT, LEFT = "\033", "\r", "\033[A", "\033[B", "\033[C", "\033[D"
-HOME, END, DELETE = "\033[H", "\033[F", "\033[3~"
+from keys import (
+    Picker,
+    ESC,
+    ENTER,
+    UP,
+    DOWN,
+    RIGHT,
+    LEFT,
+    HOME,
+    END,
+    DELETE,
+    LIST,
+    PGUP,
+    PGDN,
+)
+
 RESET = "\033[0m"
 ACCENT, DIM, BOLD = "\033[1;36m", "\033[38;5;245m", "\033[1m"
 RULE = "\033[38;5;240m"
 ACTIVE = "\033[1;48;5;235;38;5;123m"
 INPUT = "\033[48;5;237;38;5;255m"
+REVIEW = "\033[1;33m"
 
 
 def width(ch):
@@ -23,6 +41,18 @@ def width(ch):
 def pair(left, right, cols):
     gap = cols - sum(map(width, left + right))
     return left + " " * gap + right if gap > 0 else left
+
+
+def preview_ids(affected, cols):
+    label = f"Affects {len(affected)} "
+    for i, number in enumerate(affected):
+        rest = len(affected) - i - 1
+        suffix = f" +{rest}" if rest else ""
+        candidate = label + " " + tag(number)
+        if len(candidate + suffix) > cols:
+            return label + f" +{rest + 1}"
+        label = candidate
+    return label
 
 
 def wrap(text, limit):
@@ -44,10 +74,16 @@ def prose(text, limit):
     # uses exact cell wrapping so typing never moves earlier words.
     limit = max(1, limit)
     line, used = "", 0
-    for token in re.findall(r"[!-~]+|.", text):
+    # Keep common CJK sentence marks with the character they follow.
+    pattern = (
+        r"[!-~]+|.[\u3001\u3002\u300d\u300f\uff01\uff09\uff0c\uff1a\uff1b\uff1f]?"
+        if limit >= 4
+        else r"[!-~]+|."
+    )
+    for token in re.findall(pattern, text):
         if unicodedata.category(token[0]).startswith("C"):
             continue
-        size = len(token) if token.isascii() else width(token)
+        size = len(token) if token.isascii() else sum(map(width, token))
         if used and used + size > limit:
             yield line.rstrip()
             line, used = "", 0
@@ -76,17 +112,41 @@ class Panel:
         self.select(None)
 
     def select(self, board):
+        self.project = None
         self.board = board
+        self.stock_requested = False
+        self.parts = Components(board) if board else None
+        self.last_node = None
+        self.last_edit = []
+        self.action = "Edit"
         self.visible = bool(board and board.enabled)
         self.focus = self.history = False
         self.index = self.scroll = 0
         self.opened = set()
+        self.graph_mode = None
+        self.in_graph = False
+        self.graph_seq = self.preview_key = None
+        self.collapsed = set()
+        self.toolbar = None
+        self.killed = ""
+        self.wide = False
+        self.graph_start = 0
+        self.page_step = 4
         self.cache_key = None
         self.editing = None
+        self.options = None
         self.caret = None
         self.message = ""
         self.text = ""
         self.repaint()
+
+    @property
+    def composer(self):
+        return (
+            self.bridge.composer
+            if self.bridge and isinstance(self.bridge.composer, Composer)
+            else None
+        )
 
     def notice(self, text):
         self.message = text
@@ -99,24 +159,131 @@ class Panel:
             if arg in ("on", "off"):
                 if arg == "on" and not self.bridge.experimental:
                     return self.notice("CLI lacks the required App Server API")
-                self.board.toggle(arg == "on")
-                self.select(self.board)
                 if arg == "off":
-                    self.notice("Decisions disabled")
+                    self.board.disable_native()
+                    self.bridge.composer = None
+                    self.select(self.board)
+                    self.stock_requested = True
+                    self.notice("Decisions off · Returning to stock Codex when idle")
+                else:
+                    self.board.toggle(True)
+                    self.bridge.composer = Composer(self.board)
+                    self.select(self.board)
             else:
                 self.board.refresh()
-                self.visible = self.focus = True
+                from project import Project
+
+                self.parts.refresh()
+                rows = self.tree()
+                current = rows[self.index][0] if self.focus and rows else self.last_node
+                if current is None and self.composer and self.composer.caption:
+                    current = self.composer.work[0]
+                self.project = Project(self, current)
+                self.focus = True
+                if arg == "clear":
+                    self.project.ask_clear()
+                elif arg == "undo":
+                    self.project.undo()
+                    return self.repaint()
                 self.notice("")
+        except ValueError as exc:
+            self.notice(str(exc))
         except ERRORS:
             self.notice("Cannot open decisions")
 
     def tree(self):
-        key = self.board.seq, self.history, frozenset(self.opened)
+        version = (self.board.seq, self.parts.version if self.parts else None)
+        changed = self.graph_seq != version
+        previous = None
+        if changed:
+            if self.cache_key is not None and self.cached_rows:
+                previous = self.cached_rows[self.index][0]
+            self.graph = Graph(
+                self.board.rows, self.parts.items if self.parts else None
+            )
+            self.graph_seq = version
+            self.candidates = {
+                n: bool(row.get("needs_review"))
+                for n, row in self.board.rows.items()
+                if not row.get("retired")
+                and (row.get("needs_review") or not processed(row))
+            }
+            self.review_count = sum(self.candidates.values())
+        self.in_graph = (
+            (self.in_graph or self.graph.linked)
+            if self.graph_mode is None
+            else self.graph_mode
+        )
+        key = (
+            self.board.seq,
+            self.in_graph,
+            self.history,
+            frozenset(self.opened),
+            frozenset(self.collapsed),
+        )
         if self.cache_key != key:
-            self.cached_rows = self.build_tree()
+            if self.in_graph:
+                self.cached_rows = list(self.graph_rows())
+                self.positions = {n: i for i, (n, _) in enumerate(self.cached_rows)}
+                self.count = len(self.graph.parents)
+                if previous is not None:
+                    self.index = self.positions.get(previous, self.index)
+            else:
+                self.cached_rows = self.build_tree()
             self.cache_key = key
         self.index = max(0, min(self.index, len(self.cached_rows) - 1))
         return self.cached_rows
+
+    def graph_rows(self):
+        for number, prefix in self.graph.visible(self.collapsed):
+            row = self.board.rows[number]
+            status = (
+                "? " if row.get("needs_review") else "✓ " if processed(row) else "○ "
+            )
+            if is_key(row):
+                status = "★ " + status
+            yield number, prefix + status + tag(number) + " " + row["value"]["decision"]
+
+    def affected(self, number):
+        key = self.graph_seq, number
+        if self.preview_key != key:
+            self.preview = tuple(self.graph.affected(number))
+            self.preview_set = set(self.preview)
+            self.preview_key = key
+        return self.preview
+
+    def go_to(self, number):
+        if self.in_graph:
+            if number not in self.graph.parents:
+                return
+            self.collapsed.difference_update(self.graph.path(number))
+            self.tree()
+            self.index = self.positions[number]
+            return
+        else:
+            row = self.board.rows[number]
+            self.history = processed(row)
+            group = row["value"]["group"]
+            self.opened.update(tuple(group[: i + 1]) for i in range(len(group)))
+        self.index = next(
+            (i for i, (target, _) in enumerate(self.tree()) if target == number), 0
+        )
+
+    def navigate_graph(self, key, target):
+        children = self.graph.branches.get(target, ())
+        parent = self.graph.primary[target]
+        if key == RIGHT and children:
+            if target in self.collapsed:
+                self.collapsed.remove(target)
+            else:
+                self.go_to(children[0])
+        elif key == LEFT:
+            if children and target not in self.collapsed:
+                self.collapsed.add(target)
+            elif parent is not None:
+                self.go_to(parent)
+            else:
+                self.focus = False
 
     def build_tree(self):
         root = {}
@@ -138,7 +305,14 @@ class Panel:
                     if expanded:
                         yield from descend(value, child)
                 else:
-                    yield key, f"{indent}D{key:02} " + value["value"]["decision"]
+                    mark = (
+                        "? "
+                        if value.get("needs_review")
+                        else "× " if value.get("retired") else ""
+                    )
+                    if is_key(value):
+                        mark = "★ " + mark
+                    yield key, f"{indent}{mark}D{key:02} " + value["value"]["decision"]
 
         rows = list(descend(root, ()))
         handled = sum(processed(r) for r in self.board.rows.values())
@@ -152,57 +326,180 @@ class Panel:
         self.count = handled if self.history else len(self.board.rows) - handled
         return rows
 
+    def review_status(self, number):
+        if len(self.last_edit) < 2 or self.last_edit[0]["id"] != number:
+            return ""
+        counts = {}
+        for old in self.last_edit[1:]:
+            row = self.board.rows.get(old["id"])
+            if not row:
+                continue
+            state = (
+                "retired"
+                if row.get("retired")
+                else (
+                    "pending"
+                    if row.get("needs_review") or row.get("correction")
+                    else "changed" if row["value"] != old["value"] else "kept"
+                )
+            )
+            counts[state] = counts.get(state, 0) + 1
+        return "   ".join(f"{count} {name}" for name, count in counts.items())
+
+    def begin(self, row, action="Edit", node=None):
+        if not self.board.enabled:
+            raise ValueError("Use /decisions on to edit this thread")
+        self.editing = row
+        self.target = node or row["id"]
+        self.also = []
+        if action == "Ask" and self.project:
+            for n in self.project.picks:
+                if n != self.target:
+                    self.also.append((n, self.board.rows[self.parts.root(n)]))
+        self.action = action
+        options = row["value"].get("options") if action == "Edit" else None
+        self.options = Picker([*options, "Other"]) if options else None
+        self.text, self.pos = "", 0
+
     def editor(self, key):
-        if key == ESC:
-            self.editing = None
+        if key in (ESC, "\x03"):
+            self.editing = self.options = None
             self.text = ""
+        elif self.options:
+            choice = self.options.choose(key)
+            if choice is not None:
+                self.options = None
+                self.text = "" if choice == "Other" else choice
+                self.pos = len(self.text)
         elif key == ENTER:
-            self.bridge.correct(self.editing, self.text)
+            if self.action == "Edit":
+                self.last_edit = self.bridge.correct(self.editing, self.text)
+                self.message = "Edit sent"
+            else:
+                if self.action == "Add":
+                    node = self.parts.add(self.target, self.editing, self.text)
+                    self.message = "Saved locally"
+                else:
+                    node = self.bridge.ask(
+                        self.parts, self.target, self.editing, self.text, self.also
+                    )
+                    self.message = "Sent to Main"
+                self.last_node = node
+                if self.project:
+                    if self.action == "Ask":
+                        self.project.picks.clear()
+                    self.project.timeline = False
+                    self.project.select(node)
             self.editing = None
             self.text = ""
-            self.message = "Suggestion sent"
         elif key in (HOME, "\x01"):
             self.pos = 0
         elif key in (END, "\x05"):
             self.pos = len(self.text)
-        elif key == LEFT:
+        elif key in (LEFT, "\x02"):
             self.pos = max(0, self.pos - 1)
-        elif key == RIGHT:
+        elif key in (RIGHT, "\x06"):
             self.pos = min(len(self.text), self.pos + 1)
         elif key in ("\x7f", "\x08") and self.pos:
             self.text = self.text[: self.pos - 1] + self.text[self.pos :]
             self.pos -= 1
-        elif key == DELETE:
+        elif key in (DELETE, "\x04"):
             self.text = self.text[: self.pos] + self.text[self.pos + 1 :]
+        elif key in ("\x1b[1;5D", "\x1b[1;3D", "\x17"):
+            start = len(self.text[: self.pos].rstrip())
+            while start and not self.text[start - 1].isspace():
+                start -= 1
+            if key == "\x17":
+                self.killed = self.text[start : self.pos]
+                self.text = self.text[:start] + self.text[self.pos :]
+            self.pos = start
+        elif key in ("\x1b[1;5C", "\x1b[1;3C"):
+            while self.pos < len(self.text) and self.text[self.pos].isspace():
+                self.pos += 1
+            while self.pos < len(self.text) and not self.text[self.pos].isspace():
+                self.pos += 1
         elif key == "\x15":
+            self.killed = self.text[: self.pos]
             self.text = self.text[self.pos :]
             self.pos = 0
+        elif key == "\x0b":
+            self.killed = self.text[self.pos :]
+            self.text = self.text[: self.pos]
+        elif key == "\x19" and self.killed:
+            self.editor(self.killed)
         elif key.isprintable() and len(key) + len(self.text) <= 1200:
             self.text = self.text[: self.pos] + key + self.text[self.pos :]
             self.pos += len(key)
 
+    def tools(self):
+        return ["Map", "Groups" if self.in_graph else "Branches"] + (
+            ["Narrow" if self.wide else "Wide"] if self.in_graph else []
+        )
+
+    def use_tool(self, key, target):
+        if key in (LEFT, RIGHT):
+            self.toolbar = (self.toolbar + (1 if key == RIGHT else -1)) % len(
+                self.tools()
+            )
+        elif key in (DOWN, END):
+            self.toolbar = None
+            self.index = len(self.tree()) - 1 if key == END else 0
+        elif key == ESC:
+            self.toolbar = None
+        elif key == ENTER:
+            option, self.toolbar = self.toolbar, None
+            if option == 0:
+                self.command("")
+            elif option == 1:
+                self.graph_mode = not self.in_graph
+                self.history = False
+                self.index = 0
+                self.tree()
+                if isinstance(target, int):
+                    self.go_to(target)
+            else:
+                self.wide = not self.wide
+
     def key(self, key):
         self.message = ""
         try:
+            if self.project:
+                self.project.key(key)
+                self.repaint()
+                return
+            rows = self.tree()
+            target = rows[self.index][0] if rows else None
             if self.editing:
                 self.editor(key)
+                self.repaint()
+                return
+            key = LIST.get(key, key)
+            if self.toolbar is not None:
+                self.use_tool(key, target)
+            elif (
+                key == HOME
+                or (key == UP and not self.index)
+                or (key == ENTER and not rows)
+            ):
+                self.toolbar = 0
+            elif self.in_graph and target and key in (LEFT, RIGHT):
+                self.navigate_graph(key, target)
             elif key in (LEFT, ESC):
                 self.focus = False
                 if key == ESC:
                     self.visible = False
-            elif key in (UP, DOWN, HOME, END):
-                rows = self.tree()
-                if key in (HOME, END):
-                    self.index = 0 if key == HOME else max(0, len(rows) - 1)
+            elif key in (UP, DOWN, END):
+                if key == END:
+                    self.index = max(0, len(rows) - 1)
                 else:
                     self.index = min(
                         max(0, len(rows) - 1),
                         max(0, self.index + (1 if key == DOWN else -1)),
                     )
-            elif key in ("\033[5~", "\033[6~"):
-                self.scroll = max(0, self.scroll + (4 if key == "\033[6~" else -4))
-            elif key in (ENTER, " ") and (rows := self.tree()):
-                target = rows[self.index][0]
+            elif key in (PGUP, PGDN):
+                step = self.page_step if self.in_graph else 4
+                self.scroll = max(0, self.scroll + (step if key == PGDN else -step))
+            elif key in (ENTER, " ") and rows:
                 if isinstance(target, tuple):
                     if key == ENTER:
                         self.opened.symmetric_difference_update([target])
@@ -212,20 +509,30 @@ class Panel:
                         self.index = 0
                 elif self.board.enabled:
                     row = self.board.rows[target]
-                    if key == " " or self.history:
+                    restore = self.history and not self.in_graph
+                    if key == " " or restore:
+                        if (
+                            self.in_graph
+                            and processed(row)
+                            and not row.get("needs_review")
+                        ):
+                            return
                         self.board.change(
-                            row, aligned=not self.history, processed=not self.history
+                            row,
+                            aligned=not restore,
+                            processed=not restore,
+                            needs_review=False,
+                            retired=False,
                         )
-                        self.message = "Restored" if self.history else "Processed"
-                        if self.history and not any(
+                        self.message = "Restored" if restore else "Processed"
+                        if restore and not any(
                             processed(r) for r in self.board.rows.values()
                         ):
                             self.history = False
                             self.index = 0
                     else:
-                        self.editing = row
-                        self.text, self.pos = "", 0
-            if key not in ("\033[5~", "\033[6~"):
+                        self.begin(row)
+            if key not in (PGUP, PGDN):
                 self.scroll = 0
         except ValueError as exc:
             self.message = str(exc)
@@ -236,7 +543,29 @@ class Panel:
     def editor_lines(self, height, cols):
         # Reserve the bottom of the panel for the editor independently of
         # the selected row. Keep the caret visible in long suggestions.
-        quote = f"> D{self.editing['id']:02} " + self.editing["value"]["decision"]
+        if self.action == "Edit":
+            quote = f"> D{self.editing['id']:02} " + self.editing["value"]["decision"]
+        else:
+            parent = (
+                self.editing["value"]["decision"]
+                if self.target > 0
+                else self.parts.items[self.target]["text"]
+            )
+            others = "".join(" + " + label(n) for n, _ in self.also)
+            quote = f"{self.action} · {label(self.target)}{others}   " + parent
+        quoted = list(prose(quote, cols))
+        max_rows = min(3, max(1, height - 12))
+        if len(quoted) > max_rows:
+            quoted = quoted[:max_rows]
+            quoted[-1] += "…"
+        block = [(BOLD, line) for line in quoted]
+        if self.options:
+            for active, prefix, choice in self.options.visible(
+                max(1, height - len(block) - 5)
+            ):
+                text = "Other (type your own)" if choice == "Other" else choice
+                block.append((ACTIVE if active else "", prefix + text))
+            return block, None
         limit = max(1, cols - 2)
         before = self.text[: self.pos]
         # Include the cell under the cursor when wrapping. A wide character
@@ -248,25 +577,40 @@ class Panel:
         lines = list(wrap(before + after, limit))
         room = min(5, max(1, height - 10))
         start = max(0, caret - room + 1)
-        quoted = list(prose(quote, cols))
-        max_rows = min(3, max(1, height - 12))
-        if len(quoted) > max_rows:
-            quoted = quoted[:max_rows]
-            quoted[-1] += "…"
-        block = [(BOLD, line) for line in quoted]
-        block.extend((INPUT, " " + line) for line in lines[start : start + room])
+        if self.project and not self.text:
+            prompt = {
+                "Ask": "Ask a question or describe the next task…",
+                "Edit": "What should change?",
+                "Add": "Add a note or file path…",
+            }[self.action]
+            block.append((INPUT + DIM, " " + prompt))
+        else:
+            block.extend((INPUT, " " + line) for line in lines[start : start + room])
         return block, (len(quoted) + caret - start, column)
 
     def shortcuts(self, rows, enabled, cols):
         if not self.focus:
+            return [(ACCENT, "→ Focus sidebar"), (DIM, "/decisions  Project graph")]
+        if self.toolbar is not None:
             return [
-                (ACCENT, "→ Focus sidebar"),
-                (DIM, "/decisions off to stop tracking"),
+                (ACCENT, "← → Choose    Enter select"),
+                (DIM, "↓ Decisions    Esc back"),
             ]
-        target = rows[self.index][0] if rows else None
         if not rows:
-            action = ""
-        elif isinstance(target, tuple):
+            return [(ACCENT, "Enter options"), (DIM, "Esc hide")]
+        target = rows[self.index][0] if rows else None
+        if self.in_graph:
+            action = (
+                "Enter edit"
+                if enabled and target
+                else "Read-only" if not enabled else ""
+            )
+            accept = "Space accept" if enabled and target in self.candidates else ""
+            return [
+                (ACCENT, pair(action, accept, cols)),
+                (DIM, pair("← Back", "Esc hide", cols)),
+            ]
+        if isinstance(target, tuple):
             action = "Enter collapse" if target in self.opened else "Enter expand"
         elif target is None:
             action = "Enter back to pending" if self.history else "Enter view processed"
@@ -277,6 +621,89 @@ class Panel:
         else:
             action = pair("Enter edit", "Space accept", cols)
         return [(ACCENT, action), (DIM, pair("← Chat", "Esc hide", cols))]
+
+    def graph_details(self, number, cols, room):
+        row = self.board.rows[number]
+        value = row["value"]
+        affected = self.affected(number)
+        parents = self.graph.parents[number]
+        state = (
+            "Needs review"
+            if row.get("needs_review")
+            else "Processed" if processed(row) else "Pending"
+        )
+        lines = [
+            (
+                REVIEW if row.get("needs_review") else ACCENT,
+                pair(
+                    f"{tag(number)} · {state}",
+                    value["group"][-1] if value["group"] else "",
+                    cols,
+                ),
+            )
+        ]
+        if parents:
+            lines.extend(
+                (DIM, s) for s in prose("From  " + "  ".join(map(tag, parents)), cols)
+            )
+        if affected:
+            lines.append((DIM, preview_ids(affected, cols)))
+        for lead, field in (
+            ("", "decision"),
+            ("Why  ", "reason"),
+            ("Impact  ", "impact"),
+        ):
+            if value[field]:
+                lines.extend(
+                    (BOLD if not lead else "", s)
+                    for s in prose(lead + value[field], cols)
+                )
+        self.page_step = max(1, room - 1)
+        self.scroll = min(self.scroll, max(0, len(lines) - room))
+        visible = lines[self.scroll : self.scroll + room]
+        if self.scroll + room < len(lines) and room >= 3:
+            visible[-1] = (DIM, "PgDn · More")
+        return visible + [("", "")] * (room - len(visible))
+
+    def graph_body(self, rows, room, cols):
+        if not rows:
+            return [(DIM, "No active decisions")] + [("", "")] * (room - 1)
+        target = rows[self.index][0]
+        self.affected(target)
+        related = self.preview_set
+        parents = self.graph.parents[target]
+        start = min(self.graph_start, self.index, max(0, len(rows) - room))
+        self.graph_start = max(start, self.index - room + 1)
+        body = []
+        for n, label in rows[self.graph_start : self.graph_start + room]:
+            row = self.board.rows[n]
+            selected = n == target and self.toolbar is None
+            style = DIM if processed(row) else ""
+            if n in related:
+                style = "\033[36m"
+            if n in parents:
+                style = BOLD
+            if row.get("needs_review"):
+                style = REVIEW
+            if selected:
+                style = ACTIVE if self.focus else ACCENT
+            extra = [
+                p for p in self.graph.parents[n] if p != self.graph.primary[n]
+            ] + self.graph.references[n]
+            badge = ""
+            if extra:
+                badge = (
+                    " ↗ "
+                    + tag(extra[0])
+                    + (f" +{len(extra)-1}" if len(extra) > 1 else "")
+                )
+            if n in self.collapsed and self.graph.branches.get(n):
+                badge += f" +{len(self.graph.branches[n])}"
+            line = ("› " if selected else "  ") + label
+            if badge and cols >= len(badge) + 12:
+                line = fit(line, cols - len(badge)) + badge
+            body.append((style, line))
+        return body + [("", "")] * (room - len(body))
 
     def render(self, height, cols):
         self.caret = None
@@ -289,23 +716,104 @@ class Panel:
         rule = (RULE, "─" * cols)
         top = [
             (ACCENT if self.focus else BOLD, pair("Decisions", state, cols)),
-            (DIM, f"{title} · {count}"),
+            (
+                DIM,
+                pair(
+                    f"{title} · {count}",
+                    (
+                        "↑ Options"
+                        if self.focus and not self.editing and not self.index
+                        else ""
+                    ),
+                    cols,
+                ),
+            ),
         ]
+        if self.composer and self.composer.caption:
+            top.append(
+                (
+                    ACCENT,
+                    ("Working · " if self.bridge.native else "Chat only · ")
+                    + self.composer.caption,
+                )
+            )
+        if self.in_graph:
+            top[1] = (
+                DIM,
+                pair(
+                    f"Graph · {count}",
+                    (
+                        "↑ Options"
+                        if self.focus and not self.editing and not self.index
+                        else ""
+                    ),
+                    cols,
+                ),
+            )
+            if height >= 13:
+                pending = len(self.candidates) - self.review_count
+                done = count - len(self.candidates)
+                top.append(
+                    (
+                        REVIEW if self.review_count else DIM,
+                        f"? {self.review_count} review   ○ {pending} open   ✓ {done}",
+                    )
+                )
+        if self.toolbar is not None:
+            top[1] = (
+                ACCENT,
+                "  ".join(
+                    ("›" if i == self.toolbar else " ") + s
+                    for i, s in enumerate(self.tools())
+                ),
+            )
+        if enabled and self.graph.suggestions and height >= 14 and not self.editing:
+            n = next(iter(self.graph.suggestions))
+            top.append(
+                (
+                    ACCENT,
+                    f"Suggested link  {tag(n)} ↔ {tag(self.graph.suggestions[n]['id'])}",
+                )
+            )
         if height >= 10:
             top.append(rule)
         if self.editing:
-            bottom, (row, column) = self.editor_lines(height, cols)
+            bottom, cursor = self.editor_lines(height, cols)
             send = "Enter send to Main" if cols >= 29 else "Enter send"
+            if self.options:
+                send = "Enter preview"
             if height >= 8:
                 bottom.extend([rule, (ACCENT, pair(send, "Esc cancel", cols))])
-            self.caret = (height - len(bottom) + row, column)
+            if cursor:
+                self.caret = (height - len(bottom) + cursor[0], cursor[1])
         else:
             bottom = self.shortcuts(rows, enabled, cols)
         if height >= 10:
             bottom.insert(0, rule)
+        if self.editing and self.action == "Edit" and height >= 12:
+            affected = self.affected(self.editing["id"])
+            if affected:
+                bottom.insert(0, (REVIEW, preview_ids(affected, cols)))
+        if self.in_graph and rows and not self.editing and height >= 15:
+            receipt = self.review_status(rows[self.index][0])
+            if receipt:
+                bottom.insert(0, (ACCENT, receipt))
         if self.message:
             if len(bottom) + 1 < height:
                 bottom.insert(0, (BOLD, self.message))
+        if self.in_graph:
+            if not self.editing and rows and height >= 15:
+                room = min(9, height // 4)
+                bottom = (
+                    [rule]
+                    + self.graph_details(rows[self.index][0], cols, room)
+                    + bottom
+                )
+            if not self.editing:
+                bottom = bottom[: max(0, height - 2)]
+            top = top[: max(0, height - len(bottom) - 1)]
+            body = self.graph_body(rows, height - len(top) - len(bottom), cols)
+            return [style + fit(s, cols) + RESET for style, s in top + body + bottom]
         content = []
         cursor = 0
         if not rows:
@@ -314,7 +822,7 @@ class Panel:
             )
         offset = max(0, self.index - height)
         for i, (target, label) in enumerate(rows[offset : self.index + height], offset):
-            selected = self.index == i
+            selected = self.index == i and self.toolbar is None
             if target is None and content and height >= 12:
                 content.append(rule)
             if selected:
@@ -330,17 +838,12 @@ class Panel:
                 row = board.rows[target]
                 value = row["value"]
                 indent = " " * min(cols // 4, 2 + len(label) - len(label.lstrip()))
-                stage = (
-                    "Suggestion sent" if row["correction"] else STAGES[value["stage"]]
-                )
-                content.append((ACCENT, indent + stage))
                 for prefix, field in (
                     ("Choice", "decision"),
                     ("Reason", "reason"),
                     ("Impact", "impact"),
-                    ("Suggestion", None),
                 ):
-                    text = value[field] if field else row["correction"]
+                    text = value[field]
                     if text and (
                         field != "decision" or len(list(wrap("  " + label, cols))) > 1
                     ):

@@ -11,9 +11,11 @@ import subprocess
 def main():
     with tempfile.TemporaryDirectory(prefix="codex-launcher-") as tmp:
         root = Path(tmp)
-        project = root / "codex-decisions"
+        project = root / "codex-decision-tree"
         binary = project / "bin"
-        shutil.copytree(Path(__file__).resolve().parents[1] / "bin", binary)
+        shutil.copytree(
+            Path(__file__).resolve().parents[1] / "bin", binary, symlinks=True
+        )
         (project / "dist/deps/websockets").mkdir(parents=True)
         (project / "plugin").mkdir()
         main = project / "plugin/main.py"
@@ -28,15 +30,22 @@ def main():
         entry = root / "codex"
         entry.symlink_to(binary / "codex")
 
-        def check(expected, *args, bypass=False, tty=True):
-            env = dict(PATH="/usr/bin:/bin", CODEX_HOME="/tmp/test home")
+        def check(
+            expected,
+            *args,
+            bypass=False,
+            tty=True,
+            home="/tmp/test home",
+            command=entry
+        ):
+            env = dict(PATH="/usr/bin:/bin", CODEX_HOME=str(home))
             if bypass:
                 env["CODEX_STOCK_ONLY"] = "1"
             if tty:
                 master, slave = pty.openpty()
                 try:
                     subprocess.run(
-                        [entry, *args],
+                        [command, *args],
                         stdin=slave,
                         stdout=slave,
                         env=env,
@@ -49,11 +58,26 @@ def main():
                     os.close(slave)
             else:
                 out = subprocess.check_output(
-                    [entry, *args], env=env, text=True
+                    [command, *args], env=env, text=True
                 ).splitlines()
             assert out == [expected, env["CODEX_HOME"], *args], (args, out)
 
         check("plugin")
+        one = "99999999-1234-4432-9988-bef000000001"
+        two = "99999999-1234-4432-9988-bef000000002"
+        store = root / "private home"
+        mark = store / "decisions" / one / "stock"
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        check("stock", "resume", one, home=store)
+        check("stock", "-m", "test", "resume", one, "Continue draft", home=store)
+        check("plugin", "resume", two, home=store)
+        check(
+            "plugin", "resume", one, home=store, command=binary / "codex-decision-tree"
+        )
+        check("plugin", "resume", one, home=store, command=binary / "codex-decisions")
+        check("plugin", "resume", one, home=root)
+        check("plugin", "fork", one, home=store)
         check("plugin", "Add an export button")
         check(
             "plugin", "--no-daemon", "-c", 'service_tier="fast"', "resume", "thread-id"

@@ -9,7 +9,7 @@ if [[ -z $target && ! -x "$entry" && ! -x "$base/dist/stock/bin/codex" ]]; then
   target=$(command -v codex || true)
 fi
 if [[ -n $target ]]; then
-  if [[ ! -x $target || -d $target || "$target" -ef "$base/bin/codex" || "$target" -ef "$base/bin/codex-decisions" ]]; then
+  if [[ ! -x $target || -d $target || "$target" -ef "$base/bin/codex" || "$target" -ef "$base/bin/codex-decision-tree" ]]; then
     echo "Pass the official standalone Codex executable to scripts/install.sh." >&2
     exit 1
   fi

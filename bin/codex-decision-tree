@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base=$(dirname "$(readlink -f -- "$0")")
+exec "$base/codex" --decisions "$@"

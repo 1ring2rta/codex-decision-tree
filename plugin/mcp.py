@@ -4,22 +4,74 @@ import json
 import socket
 import sys
 
-FIELDS = {
+REFERENCE = {
     "id": {"type": "integer", "minimum": 1},
     "revision": {"type": "integer", "minimum": 1},
-    "decision": {"type": "string", "maxLength": 240},
+}
+FIELDS = {
+    **REFERENCE,
+    "title": {
+        "type": "string",
+        "maxLength": 48,
+        "description": "Short outcome for the map, such as ‘Store locally’, ideally 2–4 words.",
+    },
+    "key": {
+        "type": "boolean",
+        "description": "Mark a choice that steers the project or constrains many later decisions. The user can override this.",
+    },
+    "links": {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 1},
+        "uniqueItems": True,
+        "description": "IDs of related decisions or revisits. These links support navigation only.",
+    },
+    "suggest_link": {
+        "type": "object",
+        "description": "Propose one missing related link for local review. Explain the specific shared rule or tradeoff. No edge is added until confirmed.",
+        "properties": {
+            "id": REFERENCE["id"],
+            "reason": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+        "required": ["id", "reason"],
+        "additionalProperties": False,
+    },
+    "depends_on": {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 1},
+        "uniqueItems": True,
+        "description": "IDs of direct causal prerequisites. Omit to preserve links on update. [] clears links.",
+    },
+    "decision": {
+        "type": "string",
+        "maxLength": 240,
+        "description": "An open choice Main made that materially affects project direction or the final deliverable.",
+    },
+    "options": {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 120},
+        "maxItems": 3,
+        "uniqueItems": True,
+        "description": "Optional short replacements for the edit picker. Prefer known alternatives with distinct outcomes for key decisions. Omit the current choice and Other. Never invent options to fill the list.",
+    },
     "group": {
         "type": "array",
         "items": {"type": "string", "maxLength": 64},
         "maxItems": 12,
     },
-    "reason": {"type": "string", "maxLength": 400},
-    "impact": {"type": "string", "maxLength": 400},
-    "stage": {"type": "string", "enum": ["planned", "running", "applied"]},
+    "reason": {
+        "type": "string",
+        "maxLength": 400,
+        "description": "Why this choice fits.",
+    },
+    "impact": {
+        "type": "string",
+        "maxLength": 400,
+        "description": "What this changes for the user.",
+    },
 }
 TOOL = {
     "name": "record_decision",
-    "description": "Only when decision tracking is ON for Main. Record choices, update by id and revision, or read a page with decisions=[] and optional after_id.",
+    "description": "Main only, when tracking is ON. Record an unspecified choice only if another viable path would materially change project direction or the final deliverable. Skip requests, progress and results. Replace a user-corrected choice using only id, revision and decision. For flagged dependents, revise the choice under its ID or review it with keep or retire. Read with decisions=[] and optional after_id.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -27,10 +79,59 @@ TOOL = {
                 "type": "array",
                 "maxItems": 32,
                 "items": {
-                    "type": "object",
-                    "properties": FIELDS,
-                    "required": ["decision", "reason", "impact", "stage"],
-                    "additionalProperties": False,
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": FIELDS,
+                            "required": ["decision", "reason", "impact"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                **REFERENCE,
+                                "decision": {
+                                    "type": "string",
+                                    "maxLength": 240,
+                                    "description": "The corrected choice in self-contained terms.",
+                                },
+                            },
+                            "required": ["id", "revision", "decision"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                **REFERENCE,
+                                "review": {
+                                    "type": "string",
+                                    "enum": ["keep", "retire"],
+                                },
+                            },
+                            "required": ["id", "revision", "review"],
+                            "additionalProperties": False,
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                **REFERENCE,
+                                **{
+                                    k: FIELDS[k]
+                                    for k in (
+                                        "key",
+                                        "links",
+                                        "suggest_link",
+                                        "depends_on",
+                                        "title",
+                                        "options",
+                                    )
+                                },
+                            },
+                            "required": ["id", "revision"],
+                            "minProperties": 3,
+                            "additionalProperties": False,
+                        },
+                    ]
                 },
             },
             "after_id": {"type": "integer", "minimum": 0},
@@ -68,7 +169,7 @@ def main():
             reply["result"] = dict(
                 protocolVersion=params["protocolVersion"],
                 capabilities={"tools": {}},
-                serverInfo={"name": "codex-decisions", "version": "1.0.0"},
+                serverInfo={"name": "codex-decision-tree", "version": "1.0.0"},
             )
         elif method == "tools/list":
             reply["result"] = {"tools": [TOOL]}

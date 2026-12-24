@@ -16,6 +16,7 @@ LINE = "─".encode()
 class Completion:
     def __init__(self):
         self.edge = None
+        self.column = None
         self.edges = {}
         self.painted = None
         self.reset()
@@ -38,6 +39,7 @@ class Completion:
                 row = int(match[1])
                 if max(2, height - 9) <= row <= height:
                     self.edge = row - 1
+                    self.column = int(match[2])
         if active and self.edge and b"/" in data:
             for match in SELECTED.finditer(data):
                 row = int(match[1])
@@ -65,7 +67,7 @@ class Completion:
             row, width, selected = target
             lead = "› " if selected else "  "
             hint = (
-                "open sidebar · Enter" if selected else "review decisions · /dec + Tab"
+                "project graph · Enter" if selected else "review decisions · /dec + Tab"
             )
             text = fit(lead + NAME.ljust(15) + hint, width)
             style = "\033[7;1m" if selected else "\033[36m"

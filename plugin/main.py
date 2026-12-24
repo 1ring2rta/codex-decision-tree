@@ -1,4 +1,4 @@
-"""Run the stock local TUI and stock app-server over a private Unix socket."""
+"""Run the stock local TUI and private App Server over a private Unix socket."""
 
 import asyncio
 import os
@@ -46,6 +46,97 @@ def arguments(args):
     return client, server
 
 
+def native_args(args, thread, picker=False):
+    """Keep launch options but never replay a prompt, fork, image or picker."""
+    options = []
+    positionals = []
+    take = None
+    for index, arg in enumerate(args):
+        if take:
+            if take == "value" or picker:
+                options.append(arg)
+            take = None
+        elif arg == "--":
+            positionals.extend(args[index + 1 :])
+            break
+        elif arg in ("-i", "--image"):
+            if picker:
+                options.append(arg)
+            take = "image"
+        elif arg.startswith(("--image=", "-i")):
+            if picker:
+                options.append(arg)
+        elif arg in (
+            "--last",
+            "--all",
+            "--include-non-interactive",
+        ):
+            continue
+        elif arg in (
+            "-c",
+            "--config",
+            "--enable",
+            "--disable",
+            "-m",
+            "--model",
+            "-C",
+            "--cd",
+            "-p",
+            "--profile",
+            "-a",
+            "--ask-for-approval",
+            "-s",
+            "--sandbox",
+            "--local-provider",
+        ):
+            options.append(arg)
+            take = "value"
+        elif arg.startswith("-"):
+            options.append(arg)
+        else:
+            positionals.append(arg)
+    if picker:
+        # No turn has been submitted yet. Preserve an initial prompt exactly once.
+        if positionals[:1] == ["resume"]:
+            positionals = positionals[1:]
+        if positionals and "--last" not in args:
+            positionals = positionals[1:]
+        return (
+            options + ["resume", thread] + (["--", *positionals] if positionals else [])
+        )
+    # The adapter owns a private server. Avoid handing a previously private
+    # thread to a persistent daemon that keeps it locked after Ctrl+D.
+    if "--no-daemon" not in options:
+        options.append("--no-daemon")
+    return options + (["resume", thread] if thread else [])
+
+
+def identity(exe):
+    stat = exe.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+
+
+def backend(exe, package=HERE.parent / "dist/composer"):
+    """Reject stale private hosts without spawning a second CLI to probe versions."""
+    try:
+        stock = Path(exe).resolve(strict=True)
+        server = package / "bin/codex"
+        if not server.is_file() or not os.access(server, os.X_OK):
+            return exe
+        binding = json.loads((package / "binding.json").read_text())
+        manifest = json.loads((stock.parent.parent / "codex-package.json").read_text())
+        if binding == {
+            "protocol": 1,
+            "stock": identity(stock),
+            "server": identity(server),
+            "package": manifest,
+        }:
+            return str(server)
+    except (OSError, ValueError, TypeError):
+        pass
+    return exe
+
+
 async def run(exe, args):
     client, server = arguments(args)
     term = Terminal()
@@ -55,6 +146,8 @@ async def run(exe, args):
         .absolute()
     )
     bridge = Bridge(home, term.panel)
+    bridge.reopen = os.environ.pop("CODEX_DECISIONS_REOPEN", None) == "1"
+    bridge.redirect = term.redirect_picker
     term.panel.bridge = bridge
     with TemporaryDirectory(prefix="decisions-", dir="/tmp") as private:
         path = private + "/cli.sock"
@@ -68,12 +161,19 @@ async def run(exe, args):
             + "}"
         )
         server += ["-c", config]
+        process = backend(exe)
+        bridge.native = process != exe
+        env = os.environ.copy()
+        projection_path = private + "/context.sock"
+        if bridge.native:
+            env["CODEX_DECISIONS_SOCKET"] = projection_path
         app = await asyncio.create_subprocess_exec(
-            exe,
+            process,
             "app-server",
             "--listen",
             "stdio://",
             *server,
+            env=env,
             stdin=-1,
             stdout=-1,
             stderr=-3,
@@ -83,6 +183,8 @@ async def run(exe, args):
         try:
             async with await asyncio.start_unix_server(
                 bridge.tool, tool_path, limit=512 * 1024
+            ), await asyncio.start_unix_server(
+                bridge.projection, projection_path, limit=4096
             ), unix_serve(
                 lambda ws: bridge.relay(ws, app),
                 path,
@@ -92,7 +194,10 @@ async def run(exe, args):
                 max_size=128 * 1024 * 1024,
             ):
                 try:
-                    return await term.run([exe, "--remote", "unix://" + path, *client])
+                    result = await term.run(
+                        [exe, "--remote", "unix://" + path, *client]
+                    )
+                    return result, term.handoff
                 finally:
                     app.stdin.close()
         finally:
@@ -105,4 +210,8 @@ async def run(exe, args):
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(run(sys.argv[1], sys.argv[2:])))
+    exe, args = sys.argv[1], sys.argv[2:]
+    status, handoff = asyncio.run(run(exe, args))
+    if handoff is not None and status in (0, "picker"):
+        os.execv(exe, [exe, *native_args(args, handoff, picker=status == "picker")])
+    sys.exit(status)
