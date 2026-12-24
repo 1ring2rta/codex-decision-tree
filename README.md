@@ -7,27 +7,32 @@ Review and correct consequential choices while Codex is working. Decisions adds 
 Suppose you ask for an export button. Codex decides to use CSV, which would flatten nested records. You can see that choice while there is still time to change it.
 
 ```text
-  Conversation                          │ Decisions   ON
+  Conversation                          │ Decisions                                ● ON
                                         │ Pending · 1
+                                        │ ─────────────────────────────────────────────
   › Add an export button.               │   ▾ Export
                                         │     ▾ Format
                                         │ ›     D01 Use CSV only
-                                        │ Planned
-                                        │ Reason  Easy to open in spreadsheets
-                                        │ Impact  Nested fields may be lost
+                                        │       Planned
+                                        │       Reason  Easy to open in spreadsheets
+                                        │       Impact  Nested fields may be lost
                                         │
-  › Draft of my next message…           │ Enter open/edit · Space accept
-                                        │ ← Chat · Esc hide
+                                        │ ─────────────────────────────────────────────
+  › Draft of my next message…           │ Enter edit                       Space accept
+                                        │ ← Chat                               Esc hide
 ```
 
-Press **Enter** on D01. The first line quotes the decision. Type your suggestion on the second line.
+Press **Enter** on D01 to open the editor at the bottom of the sidebar. The list stays in place above it. The first line quotes the decision. The terminal cursor moves to the highlighted input on the next line so input methods can position their candidate windows there.
 
 ```text
+─────────────────────────────────────────────
 > D01 Use CSV only
-[Suggestion] Also export JSON
+ Also export JSON
+─────────────────────────────────────────────
+Enter send to Main                 Esc cancel
 ```
 
-Press **Enter** again to send a separate user message to the main agent. The message includes the decision ID and revision. Your chat draft stays in place. **Space** accepts a decision locally without sending a message or authorizing any action.
+Press **Enter** again to send a separate user message to the main agent. The message includes the decision ID and revision. Your chat draft stays in place. The entry moves to **Processed** immediately. **Space** accepts a decision locally and moves it to the same list without sending a message or authorizing any action. Only **Space** counts as agreement.
 
 ## Install
 
@@ -48,7 +53,7 @@ The installer creates a link and installs the pinned Python dependency under `di
 
 ## Controls
 
-Type commands into an empty chat composer. Tracking starts off for a new thread.
+Type commands into an empty chat composer. Tracking starts off for a new thread. Type `/` to see `/decisions` below the built-in matches. Press **↑** from the first match and **Enter** to open it. You can also type `/dec` and press **Enter** to open the sidebar or **Tab** to complete the name before adding ` on` or ` off`.
 
 | Input | Result |
 | --- | --- |
@@ -59,8 +64,8 @@ Type commands into an empty chat composer. Tracking starts off for a new thread.
 | **↑ / ↓** · **Home / End** | Move through the visible tree. |
 | **Enter** on a group | Expand or collapse it. Nested groups start collapsed. |
 | **Enter** on a decision | Edit a suggestion. Press **Enter** to send or **Esc** to cancel. |
-| **Space** on a pending decision | Accept it and move it to **Accepted**. |
-| **Enter** on **Accepted**, then **Enter** on an entry | Restore that entry to the pending list. |
+| **Space** on a pending decision | Accept it and move it to **Processed**. |
+| **Enter** on **Processed**, then **Enter** on an entry | Restore that entry to the pending list. |
 | **Page Up / Page Down** | Scroll through longer details. |
 | **Esc** in the sidebar | Hide the sidebar while tracking continues. |
 
@@ -69,14 +74,15 @@ At 100 columns or wider the panel stays alongside the conversation. In a narrowe
 ## How it works
 
 - The launcher runs the stock TUI and a private local [Codex App Server](https://developers.openai.com/codex/app-server/). The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
+- The launcher draws one selectable row at the bottom of the slash menu. The built-in commands keep their default selection. The extra row is available only when the adapter is running. The full command works independently of menu rendering.
 - The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It chooses the groups and supplies a choice, reason, impact and stage. The module never runs a monitoring agent or parses assistant prose. Recording depends on the model following the instructions.
 - The tool checks the thread ID supplied by Codex. The MCP adapter stays registered for the lifetime of the local server. Calls for a different thread or a disabled board are rejected. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
-- Corrections use `turn/steer` with the active turn ID or `turn/start` when idle. An entry shows **Awaiting Main** until the agent updates that revision. Acceptance is a local organizational action.
+- Corrections use `turn/steer` with the active turn ID or `turn/start` when idle. The sidebar moves a submitted correction to **Processed** before the agent replies. The agent can update that entry in place. If submission fails, the entry returns to **Pending** unless a newer edit has superseded it.
 - Each board uses `$CODEX_HOME/decisions/<thread-id>/board.sqlite3`, defaulting to `~/.codex/decisions/`. This is local plaintext data. The original [Rust patch](https://github.com/1ring2rta/codex-decisions/tree/ce6d047) used the same append-only event format. There is no migration step.
 
 ## Compatibility
 
-The same module has been exercised against the unmodified Linux x86-64 builds of **0.179.0** and **0.180.0**. It follows the configured executable across upgrades. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
+The current slash menu and sidebar editor have been tested on the unmodified Linux x86-64 build of **0.179.0** in both regular mode and Code Mode. The [earlier adapter](https://github.com/1ring2rta/codex-decisions/tree/82b6fe6) was also tested on **0.180.0**. The launcher follows the configured executable across upgrades. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
 
 Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 

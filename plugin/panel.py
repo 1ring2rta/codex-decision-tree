@@ -1,19 +1,28 @@
 """Terminal-independent panel model. Navigation keys never pass through to Codex."""
 
+import re
 import unicodedata
-from board import STAGES
+from board import STAGES, processed
 from bridge import ERRORS
 
 ESC, ENTER, UP, DOWN, RIGHT, LEFT = "\033", "\r", "\033[A", "\033[B", "\033[C", "\033[D"
 HOME, END, DELETE = "\033[H", "\033[F", "\033[3~"
 RESET = "\033[0m"
-ACCENT, DIM, BOLD, ACTIVE = "\033[1;36m", "\033[90m", "\033[1m", "\033[30;46m"
+ACCENT, DIM, BOLD = "\033[1;36m", "\033[38;5;245m", "\033[1m"
+RULE = "\033[38;5;240m"
+ACTIVE = "\033[1;48;5;235;38;5;123m"
+INPUT = "\033[48;5;237;38;5;255m"
 
 
 def width(ch):
     if unicodedata.combining(ch):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def pair(left, right, cols):
+    gap = cols - sum(map(width, left + right))
+    return left + " " * gap + right if gap > 0 else left
 
 
 def wrap(text, limit):
@@ -28,6 +37,29 @@ def wrap(text, limit):
         line += ch
         used += size
     yield line
+
+
+def prose(text, limit):
+    # Keep short words together in read-only text. The editable field
+    # uses exact cell wrapping so typing never moves earlier words.
+    limit = max(1, limit)
+    line, used = "", 0
+    for token in re.findall(r"[!-~]+|.", text):
+        if unicodedata.category(token[0]).startswith("C"):
+            continue
+        size = len(token) if token.isascii() else width(token)
+        if used and used + size > limit:
+            yield line.rstrip()
+            line, used = "", 0
+        if not line and token.isspace():
+            continue
+        while size > limit and len(token) > 1:
+            yield token[:limit]
+            token, size = token[limit:], size - limit
+        line += token
+        used += size
+    if line:
+        yield line.rstrip()
 
 
 def fit(text, limit):
@@ -51,6 +83,7 @@ class Panel:
         self.opened = set()
         self.cache_key = None
         self.editing = None
+        self.caret = None
         self.message = ""
         self.text = ""
         self.repaint()
@@ -88,7 +121,7 @@ class Panel:
     def build_tree(self):
         root = {}
         for key, row in sorted(self.board.rows.items()):
-            if row["aligned"] != self.history:
+            if processed(row) != self.history:
                 continue
             node = root
             for part in row["value"]["group"]:
@@ -108,15 +141,15 @@ class Panel:
                     yield key, f"{indent}D{key:02} " + value["value"]["decision"]
 
         rows = list(descend(root, ()))
-        aligned = sum(r["aligned"] for r in self.board.rows.values())
-        if self.history or aligned:
+        handled = sum(processed(r) for r in self.board.rows.values())
+        if self.history or handled:
             rows.append(
                 (
                     None,
-                    "↩ Back to pending" if self.history else f"✓ Accepted  {aligned}",
+                    "↩ Back to pending" if self.history else f"✓ Processed  {handled}",
                 )
             )
-        self.count = aligned if self.history else len(self.board.rows) - aligned
+        self.count = handled if self.history else len(self.board.rows) - handled
         return rows
 
     def editor(self, key):
@@ -127,7 +160,7 @@ class Panel:
             self.bridge.correct(self.editing, self.text)
             self.editing = None
             self.text = ""
-            self.message = "Sent · awaiting Main"
+            self.message = "Suggestion sent"
         elif key in (HOME, "\x01"):
             self.pos = 0
         elif key in (END, "\x05"):
@@ -180,10 +213,12 @@ class Panel:
                 elif self.board.enabled:
                     row = self.board.rows[target]
                     if key == " " or self.history:
-                        self.board.change(row, aligned=not row["aligned"])
-                        self.message = "Restored" if self.history else "Accepted"
+                        self.board.change(
+                            row, aligned=not self.history, processed=not self.history
+                        )
+                        self.message = "Restored" if self.history else "Processed"
                         if self.history and not any(
-                            r["aligned"] for r in self.board.rows.values()
+                            processed(r) for r in self.board.rows.values()
                         ):
                             self.history = False
                             self.index = 0
@@ -198,102 +233,131 @@ class Panel:
             self.message = "Could not update this decision"
         self.repaint()
 
+    def editor_lines(self, height, cols):
+        # Reserve the bottom of the panel for the editor independently of
+        # the selected row. Keep the caret visible in long suggestions.
+        quote = f"> D{self.editing['id']:02} " + self.editing["value"]["decision"]
+        limit = max(1, cols - 2)
+        before = self.text[: self.pos]
+        # Include the cell under the cursor when wrapping. A wide character
+        # at the right margin can move the cursor onto the next line.
+        after = self.text[self.pos :] or " "
+        prefix = list(wrap(before + after[0], limit))
+        caret = len(prefix) - 1
+        column = 1 + sum(map(width, prefix[-1][:-1]))
+        lines = list(wrap(before + after, limit))
+        room = min(5, max(1, height - 10))
+        start = max(0, caret - room + 1)
+        quoted = list(prose(quote, cols))
+        max_rows = min(3, max(1, height - 12))
+        if len(quoted) > max_rows:
+            quoted = quoted[:max_rows]
+            quoted[-1] += "…"
+        block = [(BOLD, line) for line in quoted]
+        block.extend((INPUT, " " + line) for line in lines[start : start + room])
+        return block, (len(quoted) + caret - start, column)
+
+    def shortcuts(self, rows, enabled, cols):
+        if not self.focus:
+            return [
+                (ACCENT, "→ Focus sidebar"),
+                (DIM, "/decisions off to stop tracking"),
+            ]
+        target = rows[self.index][0] if rows else None
+        if not rows:
+            action = ""
+        elif isinstance(target, tuple):
+            action = "Enter collapse" if target in self.opened else "Enter expand"
+        elif target is None:
+            action = "Enter back to pending" if self.history else "Enter view processed"
+        elif not enabled:
+            action = "Read-only"
+        elif self.history:
+            action = "Enter restore"
+        else:
+            action = pair("Enter edit", "Space accept", cols)
+        return [(ACCENT, action), (DIM, pair("← Chat", "Esc hide", cols))]
+
     def render(self, height, cols):
+        self.caret = None
         board = self.board
         enabled = board.enabled
         rows = self.tree()
         count = self.count
-        title = "Accepted" if self.history else "Pending"
-        state = "ON" if enabled else "OFF · read-only"
+        title = "Processed" if self.history else "Pending"
+        state = "● ON" if enabled else "OFF · read-only"
+        rule = (RULE, "─" * cols)
         top = [
-            (ACCENT if self.focus else BOLD, "Decisions   " + state),
+            (ACCENT if self.focus else BOLD, pair("Decisions", state, cols)),
             (DIM, f"{title} · {count}"),
         ]
+        if height >= 10:
+            top.append(rule)
         if self.editing:
-            help_text = "Enter send · Esc cancel"
-        elif self.focus:
-            help_text = (
-                ("Enter restore" if self.history else "Enter open/edit · Space accept")
-                if enabled
-                else "Enter expand · read-only"
-            )
+            bottom, (row, column) = self.editor_lines(height, cols)
+            send = "Enter send to Main" if cols >= 29 else "Enter send"
+            if height >= 8:
+                bottom.extend([rule, (ACCENT, pair(send, "Esc cancel", cols))])
+            self.caret = (height - len(bottom) + row, column)
         else:
-            help_text = "→ Focus sidebar"
-        bottom = [
-            (ACCENT, help_text),
-            (
-                DIM,
-                (
-                    "← Chat · Esc hide"
-                    if self.focus
-                    else "/decisions off to stop tracking"
-                ),
-            ),
-        ]
+            bottom = self.shortcuts(rows, enabled, cols)
+        if height >= 10:
+            bottom.insert(0, rule)
         if self.message:
-            bottom.insert(0, (BOLD, self.message))
+            if len(bottom) + 1 < height:
+                bottom.insert(0, (BOLD, self.message))
         content = []
         cursor = 0
-        if not count:
+        if not rows:
             content.append(
                 (DIM, "No decisions yet" if enabled else "/decisions on to start")
             )
         offset = max(0, self.index - height)
         for i, (target, label) in enumerate(rows[offset : self.index + height], offset):
             selected = self.index == i
+            if target is None and content and height >= 12:
+                content.append(rule)
             if selected:
                 cursor = len(content)
-            if selected and self.editing:
-                quote = (
-                    f"> D{self.editing['id']:02} " + self.editing["value"]["decision"]
+            style = BOLD if isinstance(target, tuple) else DIM if target is None else ""
+            content.append(
+                (
+                    ACTIVE if selected and self.focus and not self.editing else style,
+                    ("› " if selected else "  ") + label,
                 )
-                content.extend((BOLD, s) for s in wrap(quote, cols))
-            else:
-                content.append(
-                    (
-                        ACTIVE if selected and self.focus else "",
-                        ("› " if selected else "  ") + label,
-                    )
-                )
+            )
             if selected and isinstance(target, int):
-                row = self.editing or board.rows[target]
+                row = board.rows[target]
                 value = row["value"]
-                if self.editing:
-                    bottom[-1] = (DIM, "Sends a user message to Main")
-                    before = "[Suggestion] " + self.text[: self.pos]
-                    cursor = len(content) + len(list(wrap(before + "▏", cols))) - 1
-                    content.extend(
-                        ("", s)
-                        for s in wrap(before + "▏" + self.text[self.pos :], cols)
-                    )
-                else:
-                    content.append(
-                        (
-                            ACCENT,
-                            (
-                                "Awaiting Main"
-                                if row["correction"]
-                                else STAGES[value["stage"]]
-                            ),
-                        )
-                    )
-                    for prefix, field in (
-                        ("Choice", "decision"),
-                        ("Reason", "reason"),
-                        ("Impact", "impact"),
-                        ("Suggestion", None),
+                indent = " " * min(cols // 4, 2 + len(label) - len(label.lstrip()))
+                stage = (
+                    "Suggestion sent" if row["correction"] else STAGES[value["stage"]]
+                )
+                content.append((ACCENT, indent + stage))
+                for prefix, field in (
+                    ("Choice", "decision"),
+                    ("Reason", "reason"),
+                    ("Impact", "impact"),
+                    ("Suggestion", None),
+                ):
+                    text = value[field] if field else row["correction"]
+                    if text and (
+                        field != "decision" or len(list(wrap("  " + label, cols))) > 1
                     ):
-                        text = value[field] if field else row["correction"]
-                        if text and (
-                            field != "decision"
-                            or len(list(wrap("  " + label, cols))) > 1
-                        ):
-                            content.extend(
-                                ("", s) for s in wrap(prefix + "  " + text, cols)
-                            )
+                        available = cols - len(indent)
+                        lead = prefix + "  "
+                        if available - len(lead) < 12:
+                            text, lead = lead + text, ""
+                        for line in prose(text, available - len(lead)):
+                            content.append(("", indent + lead + line))
+                            lead = " " * len(lead)
+                if i + 1 < len(rows) and rows[i + 1][0] is not None and height >= 14:
+                    content.append(("", ""))
+        if len(top) + len(bottom) >= height:
+            top = top[: max(0, height - len(bottom) - 1)]
         room = max(1, height - len(top) - len(bottom))
         start = min(
-            max(0, cursor + self.scroll - (room - 1 if self.editing else 2)),
+            max(0, cursor + self.scroll - min(2, room - 1)),
             max(0, len(content) - room),
         )
         body = content[start : start + room]

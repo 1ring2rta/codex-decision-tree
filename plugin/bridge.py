@@ -7,7 +7,7 @@ import sqlite3
 from uuid import uuid4
 from websockets.exceptions import ConnectionClosed
 
-from board import Board, RULES, OFF, clean
+from board import Board, RULES, OFF, clean, processed
 
 CONTEXT = "codex_decisions"
 THREADS = {"thread/start", "thread/resume", "thread/fork"}
@@ -101,14 +101,10 @@ class Bridge:
         data = json.loads(raw)
         method, req = data.get("method"), data.get("id")
         if not method and req in self.submissions:
-            board, old, edit = self.submissions.pop(req)
             if "error" in data:
-                try:
-                    board.change(edit, correction=old["correction"])
-                except ERRORS:
-                    pass
-                if board is self.board:
-                    self.ui.notice("Send failed. Check the thread.")
+                self.reject(req)
+            else:
+                self.submissions.pop(req)
             return False
         if not method and req in self.pending:
             generation = self.pending.pop(req)
@@ -148,6 +144,16 @@ class Bridge:
         finally:
             writer.close()
 
+    def reject(self, req):
+        board, old, edit = self.submissions.pop(req)
+        try:
+            board.change(edit, correction=old["correction"], processed=processed(old))
+        except ERRORS:
+            # Never overwrite a later edit or a reply already incorporated by Main.
+            pass
+        if board is self.board:
+            self.ui.notice("Send failed. Check the thread.")
+
     def correct(self, row, text):
         if (
             not self.writer
@@ -157,8 +163,8 @@ class Bridge:
         ):
             raise ValueError("Busy. Please retry shortly.")
         text = clean(text, 1200)
-        edit = self.board.change(row, correction=text)
-        msg = f"> D{edit['id']:02} {row['value']['decision']} (revision {edit['revision']})\n[Suggestion] {text}"
+        edit = self.board.change(row, correction=text, processed=True)
+        msg = f"> D{edit['id']:02} {row['value']['decision']} (revision {edit['revision']})\n{text}"
         params = dict(
             threadId=self.board.thread,
             input=[dict(type="text", text=msg, text_elements=[])],
@@ -168,16 +174,14 @@ class Bridge:
         self.context(params)
         req = "decisions-" + str(uuid4())
         self.submissions[req] = self.board, row, edit
-        self.writer.write(
-            encode(
-                dict(
-                    id=req,
-                    method="turn/steer" if self.turn else "turn/start",
-                    params=params,
-                )
-            )
-            + b"\n"
+        request = dict(
+            id=req, method="turn/steer" if self.turn else "turn/start", params=params
         )
+        try:
+            self.writer.write(encode(request) + b"\n")
+        except (OSError, RuntimeError) as exc:
+            self.reject(req)
+            raise ValueError("Send failed. Check the thread.") from exc
 
     async def relay(self, ws, app):
         if self.writer is not None:
@@ -213,6 +217,8 @@ class Bridge:
             pass
         finally:
             self.writer = None
+            for req in list(self.submissions):
+                self.reject(req)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

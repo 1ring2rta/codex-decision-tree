@@ -11,6 +11,12 @@ RULES = """Decision tracking is ON. Main must briefly use the codex_decisions MC
 OFF = "Decision tracking is OFF. Do not use record_decision."
 
 
+def processed(row):
+    # Earlier boards only stored explicit agreement. A correction now also
+    # leaves the pending list, without implying agreement with the choice.
+    return row.get("processed", row["aligned"])
+
+
 def clean(text, limit):
     if (
         not isinstance(text, str)
@@ -147,6 +153,7 @@ class Board:
                 "total": len(self.rows),
                 "records": [
                     {
+                        "processed": processed(r),
                         **{
                             k: r[k] for k in ("id", "revision", "aligned", "correction")
                         },
@@ -161,6 +168,7 @@ class Board:
             rows = self.rows.copy()
             for number, revision, value in changes:
                 aligned = False
+                handled = False
                 if number:
                     old = rows.get(number)
                     if not old or old["revision"] != revision:
@@ -171,6 +179,7 @@ class Board:
                     aligned = (
                         old["aligned"] and value["decision"] == old["value"]["decision"]
                     )
+                    handled = processed(old)
                 else:
                     old = next(
                         (
@@ -191,6 +200,7 @@ class Board:
                     value=value,
                     correction=None,
                     aligned=aligned,
+                    processed=handled,
                 )
                 self.append(db, rows[number])
                 saved.append(dict(id=number, revision=revision + 1))

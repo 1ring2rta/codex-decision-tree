@@ -10,19 +10,29 @@ import termios
 import tty
 
 from bridge import ERRORS
-from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, RESET, fit
+from completion import Completion
+from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, DELETE, RESET, fit
 
 COMMANDS = ("/decisions", "/decisions on", "/decisions off")
+MASK_OTHER = re.compile("[^" + re.escape("".join(COMMANDS)) + "]")
+COMMAND_LIMIT = 32
+WORD_MASK = bytes(32 if i in b" \t\r\n" else 63 for i in range(256))
 PASTE, PASTE_END = "\033[200~", "\033[201~"
+# Terminals can answer color and capability queries while the user types.
+REPLY = re.compile(r"\033(?:\]|P).*?(?:\x07|\033\\)", re.DOTALL)
 CSI = re.compile(r"\033(?:\[[0-?]*[ -/]*[@-~]|O.)")
 KEYS = {
     "\033OH": HOME,
     "\033OF": END,
     "\033OD": LEFT,
     "\033OC": RIGHT,
+    "\033OA": "\033[A",
+    "\033OB": "\033[B",
     "\033[1~": HOME,
     "\033[4~": END,
     "\033[13u": ENTER,
+    "\033[13;1u": ENTER,
+    "\033[27;1;13~": ENTER,
     "\033[27u": ESC,
     "\033[127u": "\x7f",
     "\033[1;1C": RIGHT,
@@ -48,13 +58,16 @@ class Terminal:
         self.master = None
         self.queue = bytearray()
         self.decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
-        self.keys = self.command = ""
+        self.keys = ""
+        self.mask = bytearray()
         self.paste = None
         self.timeout = None
         self.notice_timer = None
-        self.left = self.right = 0
+        self.left = 0
         self.size = None
         self.paint = b""
+        self.caret = b""
+        self.completion = Completion()
         self.lines = []
         self.hint = ""
         self.pending_draw = False
@@ -84,6 +97,7 @@ class Terminal:
         if self.size != size:
             self.paint = b""
             self.lines = []
+            self.completion = Completion()
             if self.size and self.size[2] and not side:
                 emit(1, b"\x1b[2J")
             old = self.size
@@ -92,10 +106,18 @@ class Terminal:
                 termios.tcsetwinsize(self.master, (height, cols - 1))
             termios.tcsetwinsize(self.master, (height, cols))
         out = []
+        caret = b""
         if side:
             for i, line in enumerate(self.panel.render(height, side - 3)):
-                out.append(f"\033[{i+1};{width-side+1}H\033[0;90m│ {RESET}{line}")
-        hint = self.command or (self.panel.message if not side else "")
+                # Cover the last cell too when the editor overlays chat.
+                margin = " " if self.overlay else ""
+                out.append(
+                    f"\033[{i+1};{width-side+1}H\033[0;90m│ {RESET}{line}{margin}"
+                )
+            if self.panel.caret is not None:
+                row, col = self.panel.caret
+                caret = f"\033[{row+1};{width-side+3+col}H\033[?25h".encode()
+        hint = self.panel.message if not side else ""
         if not hint and self.hint:
             emit(1, f"\0337\033[{height};1H\033[{cols-1}X\0338".encode())
         self.hint = hint
@@ -114,8 +136,24 @@ class Terminal:
         if self.lines != out:
             self.paint = self.frame(out) if out else b""
             self.lines = out
-        if changed:
-            emit(1, self.frame(changed))
+        menu = self.menu_frame()
+        if changed or caret != self.caret or menu:
+            self.present((self.frame(changed) if changed else b"") + menu, caret)
+
+    def menu_frame(self, refresh=False):
+        query = self.command if self.panel.board and not self.panel.focus else ""
+        return self.completion.draw(query, self.size[1], refresh)
+
+    def present(self, data, caret):
+        # The host IME follows the terminal cursor, not a painted glyph.
+        # Give every child write its original cursor (including for DSR),
+        # then put the real cursor back in the suggestion field.
+        if self.caret:
+            data = b"\0338" + data
+        if caret:
+            data += b"\0337" + caret
+        self.caret = caret
+        emit(1, data)
 
     @staticmethod
     def frame(lines):
@@ -137,12 +175,18 @@ class Terminal:
         if not data:
             self.loop.remove_reader(self.master)
             return
+        if self.size and (
+            self.completion.edge is None or self.command or b"\x1b[?25h" in data
+        ):
+            self.completion.observe(data, self.size[0], bool(self.command))
         if self.paint:
             if self.size[2] and not self.hint and not self.overlay and b"K" in data:
                 data = EOL.sub(self.bound_erase, data)
-            if self.overlay or ERASE.search(data):
+            if self.hint or self.overlay or ERASE.search(data):
                 data += self.paint
-        emit(1, data)
+        if self.size and (self.command or self.completion.painted):
+            data += self.menu_frame(refresh=True)
+        self.present(data, self.caret)
 
     def send(self, s):
         writable = not self.queue
@@ -165,8 +209,18 @@ class Terminal:
         else:
             self.loop.remove_writer(self.master)
 
+    @property
+    def right(self):
+        return len(self.mask) - self.left
+
+    @property
+    def command(self):
+        if len(self.mask) <= COMMAND_LIMIT and self.mask.startswith(b"/"):
+            return self.mask.decode("ascii")
+        return ""
+
     def chat(self, raw, key):
-        # Track only cursor distances, never the contents of the draft.
+        # The composer owns the actual draft.
         if key == RIGHT and not self.right and self.panel.visible:
             try:
                 self.panel.board.refresh()
@@ -176,25 +230,34 @@ class Terminal:
                 self.panel.notice("Cannot read decisions")
             return
         if key in (HOME, "\x01"):
-            self.right += self.left
             self.left = 0
         elif key in (END, "\x05"):
-            self.left += self.right
-            self.right = 0
+            self.left = len(self.mask)
         elif key == LEFT and self.left:
             self.left -= 1
-            self.right += 1
         elif key == RIGHT and self.right:
-            self.right -= 1
             self.left += 1
-        elif key in ("\x7f", "\b"):
-            self.left = max(0, self.left - 1)
+        elif key in ("\x7f", "\b") and self.left:
+            self.left -= 1
+            del self.mask[self.left]
+        elif key == DELETE and self.right:
+            del self.mask[self.left]
         elif key == "\x15":
+            del self.mask[: self.left]
             self.left = 0
+        elif key == "\x17" and self.left:
+            # Ctrl-W deletes the word left of the cursor.
+            end = self.left
+            while end and self.mask[end - 1] == ord(" "):
+                end -= 1
+            start = self.mask.rfind(b" ", 0, end) + 1
+            del self.mask[start : self.left]
+            self.left = start
         elif key in (ENTER, "\x03", "\t"):
-            self.left = self.right = 0
+            self.mask.clear()
+            self.left = 0
         elif key.isprintable():
-            self.left += len(key)
+            self.track_text(key)
         self.send(raw)
 
     def handle(self, raw):
@@ -206,28 +269,41 @@ class Terminal:
         if self.panel.focus:
             self.panel.key(key)
             return
-        if self.command:
-            if key == ENTER and self.command in COMMANDS:
-                arg = self.command.partition(" ")[2]
-                self.command = ""
-                self.panel.command(arg)
-                return
-            if key in (ESC, "\x15", "\x03", "\x7f", "\b"):
-                self.command = self.command[:-1] if key in ("\x7f", "\b") else ""
-                self.repaint()
-                return
-            if any(cmd.startswith(self.command + key) for cmd in COMMANDS):
-                self.command += key
-                self.repaint()
-                return
-            prefix, self.command = self.command, ""
-            self.repaint()
-            self.chat(prefix, prefix)
-        if key == "/" and self.left + self.right == 0:
-            self.command = "/"
+        if self.hint:
+            self.panel.notice("")
+        if self.panel.board and self.command and self.completion.handle(self, key):
             self.repaint()
             return
+        # Codex owns the composer and its built-in commands.
+        if key == ENTER and (command := self.command):
+            name = " ".join(command.split())
+            if name in COMMANDS:
+                self.submit_command(name.partition(" ")[2])
+                return
         self.chat(raw, key)
+        if self.panel.board and (self.command or self.completion.painted):
+            self.repaint()
+
+    def submit_command(self, arg):
+        # Erase only the matched command, even after an inline edit.
+        self.send((END if self.right else "") + "\x7f" * len(self.mask))
+        self.mask.clear()
+        self.left = 0
+        self.completion.reset()
+        self.panel.command(arg)
+
+    def track_text(self, text):
+        if not self.mask and text.startswith("/"):
+            self.completion.reset()
+        # Keep command matching bounded, but never lose word boundaries
+        # in a longer draft. Ctrl-W must still be able to empty the composer.
+        mask = text.encode("ascii", "replace").translate(WORD_MASK)
+        slash = self.mask.startswith(b"/") if self.left else text.startswith("/")
+        if slash and self.left < COMMAND_LIMIT:
+            prefix = text[: COMMAND_LIMIT - self.left]
+            mask = MASK_OTHER.sub("?", prefix).encode("ascii") + mask[len(prefix) :]
+        self.mask[self.left : self.left] = mask
+        self.left += len(mask)
 
     def input(self):
         data = os.read(0, 65536)
@@ -251,20 +327,23 @@ class Terminal:
                 self.paste = None
                 if self.panel.focus:
                     self.panel.key(" ".join(pasted.splitlines()))
-                elif (
-                    not self.command
-                    and not self.left + self.right
-                    and pasted in COMMANDS
-                ):
-                    self.command = pasted
-                    self.repaint()
                 else:
-                    self.send(self.command + PASTE + pasted + PASTE_END)
-                    self.left += len(self.command) + len(pasted)
-                    self.command = ""
+                    self.track_text(pasted)
+                    self.send(PASTE + pasted + PASTE_END)
+                    if self.panel.board and (self.command or self.completion.painted):
+                        self.repaint()
                 continue
             raw = self.keys[0]
             if raw == ESC:
+                if self.keys.startswith(("\033]", "\033P")):
+                    reply = REPLY.match(self.keys)
+                    if reply:
+                        self.send(reply[0])
+                        self.keys = self.keys[reply.end() :]
+                        continue
+                    if not expired:
+                        self.timeout = self.loop.call_later(0.04, self.consume, True)
+                        return
                 match = CSI.match(self.keys)
                 if match:
                     raw = match[0]
@@ -272,8 +351,7 @@ class Terminal:
                     self.timeout = self.loop.call_later(0.04, self.consume, True)
                     return
             elif (
-                self.panel.editing
-                or (not self.panel.focus and not self.command and self.left)
+                self.panel.editing or (not self.panel.focus and self.left)
             ) and raw.isprintable():
                 # Batch ordinary typing and large unbracketed pastes.
                 raw = re.match(r"[^\x00-\x1f\x7f]+", self.keys)[0]
