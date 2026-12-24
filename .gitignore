@@ -1,0 +1,9 @@
+/dist/
+__pycache__/
+.env
+.env.*
+*.sqlite*
+*.log
+*.jsonl
+/target/
+/.codex/

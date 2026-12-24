@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Select the local TUI without replacing any file in the managed Codex package.
+set -euo pipefail
+base=$(dirname "$(dirname "$(readlink -f -- "$0")")")
+stock="$base/dist/stock"
+if [[ ! -x "$stock/bin/codex" || "$stock/bin/codex" -ef "$0" ]]; then
+  echo 'Link dist/stock to your official standalone Codex package or run bin/codex-decisions directly.' >&2
+  exit 1
+fi
+builtin_cli() {
+  exec "$stock/bin/codex" "$@"
+}
+if [[ ${CODEX_STOCK_ONLY:-0} == 1 ]]; then builtin_cli "$@"; fi
+
+# Look at the first positional argument, respecting values of global options.
+# Do not consume, reorder or reinterpret arguments forwarded to the stock CLI.
+skip=0
+for arg in "$@"; do
+  if (( skip )); then skip=0; continue; fi
+  case "$arg" in
+    --) break ;;
+    --remote|--remote=*|--remote-auth-token-env|--remote-auth-token-env=*|--cloud|--env|--env=*|-V|--version|-h|--help)
+      builtin_cli "$@" ;;
+    -c|--config|--enable|--disable|-m|--model|-i|--image|-C|--cd|-p|--profile|-a|--ask-for-approval|-s|--sandbox|--local-provider|--add-dir)
+      skip=1 ;;
+    -*) continue ;;
+    resume|fork|agents) continue ;;
+    exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|app-server-daemon|remote-control|completion|update|doctor|sandbox|debug|queue|archive|delete|migrate-rollouts|migrate-nfs-db|unarchive|exec-server|features|help|apply|cloud|protocol|stdio-to-uds|command-runner|windows-sandbox-setup)
+      builtin_cli "$@" ;;
+    *) break ;;
+  esac
+done
+
+# A new upstream release must not silently run against an older local backend.
+if [[ ! -x "$base/dist/current/bin/codex" || ! -x "$base/bin/codex-decisions" ]] ||
+   ! cmp -s "$stock/codex-package.json" "$base/dist/current/codex-package.json"; then
+  if [[ -t 2 ]]; then
+    echo 'Decisions 未匹配当前 Codex 版本，已切回官方 CLI。' >&2
+  fi
+  builtin_cli "$@"
+fi
+exec "$base/bin/codex-decisions" "$@"
