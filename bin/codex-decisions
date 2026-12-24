@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Local interactive CLI only. Keep upstream's executable, updater and daemon untouched.
 set -euo pipefail
-base=$(dirname "$(dirname "$(readlink -f -- "$0")")")
-exe="$base/dist/current/bin/codex"
-if [[ ! -x $exe ]]; then
-  echo "请先运行 $base/scripts/build.sh" >&2
-  exit 1
-fi
-# Let a user-provided CODEX_HOME take precedence, exactly as in the stock CLI.
-# A patched TUI must talk to the matching embedded core.
-args=()
-while (( $# )); do
-  case "$1" in
-    --) args+=("$@"); break ;;
-    --no-daemon) shift; continue ;;
-    --remote|--remote=*) echo 'Decisions 目前仅支持本地会话。远程会话请使用 codex。' >&2; exit 2 ;;
-  esac
-  args+=("$1")
-  shift
-done
-exec "$exe" --no-daemon -c check_for_update_on_startup=false "${args[@]}"
+base=$(dirname "$(readlink -f -- "$0")")
+exec "$base/codex" "$@"

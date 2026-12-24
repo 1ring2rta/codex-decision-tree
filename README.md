@@ -1,97 +1,99 @@
 # Codex Decisions
 
-[中文说明](README.zh-CN.md) · [Upstream feature request](https://github.com/openai/codex/issues/70469) · [How it works](#how-it-works) · [Build](#build) · [Tests](#tests)
+Review and correct consequential choices while Codex is working. Decisions adds an opt-in right sidebar to the official Codex CLI on Linux. It runs locally, without patching or rebuilding Codex.
 
-A terminal sidebar that lets you inspect and correct choices Codex makes on your behalf while a task is running. This is an independent **source patch for Codex CLI 0.179.0**. The current sidebar labels are in Chinese.
+[Upstream feature proposal](https://github.com/openai/codex/issues/70469) · [Install](#install) · [Controls](#controls) · [Compatibility](#compatibility) · [Tests](#tests)
 
-Suppose you ask Codex to add an export button. It chooses CSV and starts flattening nested fields. You would prefer JSON. With tracking enabled, Codex can put that choice in a side panel before writing the exporter.
+Suppose you ask for an export button. Codex decides to use CSV, which would flatten nested records. You can see that choice while there is still time to change it.
 
 ```text
-  Conversation                    │ Decisions
-                                  │ 待对齐 · 1  ON
-  › Add an export button.         │   ▾ 导出                       1
-                                  │     ▾ 格式                     1
-  › Draft of my next message…     │ ›     D01 只保留 CSV        拟定
-                                  │   依据  方便表格读取
-                                  │   影响  会丢失嵌套字段
-                                  │
-                                  │ Enter 纠正 · Space 对齐 · ← 返回
+  Conversation                          │ Decisions   ON
+                                        │ Pending · 1
+  › Add an export button.               │   ▾ Export
+                                        │     ▾ Format
+                                        │ ›     D01 Use CSV only
+                                        │ Planned
+                                        │ Reason  Easy to open in spreadsheets
+                                        │ Impact  Nested fields may be lost
+                                        │
+  › Draft of my next message…           │ Enter open/edit · Space accept
+                                        │ ← Chat · Esc hide
 ```
 
-Select the entry and press **Space** to accept it silently, or **Enter** to edit. A second Enter sends your correction to the main conversation as its own user message. The draft in the chat composer stays intact.
+Press **Enter** on D01. The first line quotes the decision. Type your suggestion on the second line.
 
-## Use
+```text
+> D01 Use CSV only
+[Suggestion] Also export JSON
+```
 
-After [building](#build), run `bin/codex-decisions` or `bin/codex-decisions resume`. Use a local, full-screen workspace. The native layout needs at least 100 available columns to show both panes at once.
+Press **Enter** again to send a separate user message to the main agent. The message includes the decision ID and revision. Your chat draft stays in place. **Space** accepts a decision locally without sending a message or authorizing any action.
 
-| Input | Effect |
-| --- | --- |
-| `/decisions on` | Enable tracking for this thread and show the sidebar. |
-| `/decisions` | Focus the sidebar. With tracking off, inspect saved entries in read-only mode. |
-| `/decisions off` | Stop recording and close the tab. Retain history. |
-| **→** at the end of a draft, **←** in the sidebar | Move focus between the composer and the sidebar. Editing, popups and Vim bindings keep their normal behavior. |
-| **↑ / ↓**, **Enter** on a group | Navigate and expand or collapse a group. New groups start collapsed. |
-| **Enter** on an entry | Edit a correction. Type to replace the selected text. Enter sends, Esc cancels. |
-| **Space** on an entry | Move it to the accepted list locally. Enter on an accepted entry restores it. |
-| **PgUp / PgDn** | Read long details. |
-| **Esc** while browsing | Hide the sidebar without stopping tracking. |
+## Install
 
-New threads start with tracking off. Resuming a tracked thread restores the sidebar. A correction can steer ongoing work or enter the normal input queue. It cannot undo an action that already ran. Accepting an entry sends no message and grants no permissions.
-
-## How it works
-
-* The [main agent tool](src/tool.rs) asks the model to log consequential choices left open by the prompt. The model picks its own group paths and can batch related choices. Tool instructions and calls use context. There is no separate monitoring agent.
-* The [panel](src/panel.rs) shows a short rationale, impact and model-reported progress. A correction contains the entry ID, revision and the user's text. It stays pending until the model revises that entry. The model may miss a decision or report an incorrect status.
-* The [store](src/store.rs) keeps a local SQLite event log and an enable flag in `$CODEX_HOME/decisions/<thread-id>/`. Revision checks reject stale edits. Hiding, accepting or disabling retains history. Recorded content can be read by the model through the tool. Corrections also enter regular chat history. Keep secrets out of both.
-
-## Build
-
-The tested environment is Linux x86-64 with Rust 1.99.1, Python 3.12, a C/C++ toolchain, CMake, Git, curl, binutils and tmux. Allow about 35 GB of temporary disk space for the build. You need the matching [official standalone release](https://github.com/openai/codex/releases/tag/rust-v0.179.0) for the helper executables and resources. Its package root contains `codex-package.json`, `bin/`, `codex-resources/` and `codex-path/`.
+Use Linux, an official standalone Codex executable, Bash, Python 3.11 or later with pip, and a UTF-8 terminal. Pass the executable path you normally use for updates. A stable symlink to the managed package works well.
 
 ```sh
 git clone https://github.com/1ring2rta/codex-decisions.git
 cd codex-decisions
-export CODEX_STOCK=/absolute/path/to/standalone/bin/codex
-scripts/build.sh
-bin/codex-decisions
-```
-
-The script downloads and verifies the pinned source archive, applies the integration patch, prepares upstream's pinned V8 inputs and builds a development binary. It runs isolated tests before selecting the package under `dist/current`. The temporary build directory is printed at startup. The launcher uses the matching embedded backend with `--no-daemon` and disables its own startup update check. It honors the caller's `CODEX_HOME`.
-
-For optional integration with an existing standalone installation, link `dist/stock` to the **official package directory**. Use its moving `current` directory if available. Try the wrapper before changing your shell configuration.
-
-```sh
-ln -s /absolute/path/to/standalone/current dist/stock
+scripts/install.sh /absolute/path/to/official/bin/codex
 bin/codex
-CODEX_STOCK_ONLY=1 bin/codex
 ```
 
-The wrapper routes local sessions to the patched build while the package manifests match. Updates, login, remote sessions and commands such as `exec` go through the official binary. An unmatched upgrade falls back to that binary. The build leaves the managed installation untouched.
+The installer creates a link and installs the pinned Python dependency under `dist/`. It leaves the upstream package, shell profile and Codex configuration files alone. To use the regular `codex` command in this shell, run `export PATH="$PWD/bin:$PATH"` from the checkout. To use a different executable for one invocation, set `CODEX_DECISIONS_CLI` to its absolute path.
 
-## Source patch
+- **Bypass once** with `CODEX_STOCK_ONLY=1 bin/codex`.
+- **Disable the module** with `touch dist/disabled`. Remove that flag to re-enable it.
+- **Uninstall** by removing the checkout's `bin` directory from your PATH and deleting the checkout. Existing decision history remains in your Codex home.
 
-The Rust files and [integration patch](codex-0.179.0.patch) are versioned together. To inspect all changes as one diff, use an unmodified [rust-v0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0) source tree.
+## Controls
 
-```sh
-scripts/export-patch.sh > /tmp/codex-decisions.patch
-git -C /path/to/codex apply --stat /tmp/codex-decisions.patch
-git -C /path/to/codex apply --check /tmp/codex-decisions.patch
-```
+Type commands into an empty chat composer. Tracking starts off for a new thread.
 
-This export contains only the Rust changes. The [build preparation script](scripts/prepare.sh) separately synchronizes local crate versions in the release lockfile.
+| Input | Result |
+| --- | --- |
+| `/decisions on` | Enable tracking for this thread and show the sidebar. The next turn carries the recording instructions. |
+| `/decisions` | Open and focus the sidebar. While tracking is off, history is read-only. |
+| `/decisions off` | Stop recording and hide the sidebar. Keep the saved entries. |
+| **→** at the end of a draft · **←** in the sidebar | Switch focus between chat and the sidebar. |
+| **↑ / ↓** · **Home / End** | Move through the visible tree. |
+| **Enter** on a group | Expand or collapse it. Nested groups start collapsed. |
+| **Enter** on a decision | Edit a suggestion. Press **Enter** to send or **Esc** to cancel. |
+| **Space** on a pending decision | Accept it and move it to **Accepted**. |
+| **Enter** on **Accepted**, then **Enter** on an entry | Restore that entry to the pending list. |
+| **Page Up / Page Down** | Scroll through longer details. |
+| **Esc** in the sidebar | Hide the sidebar while tracking continues. |
 
-Use the pinned release for builds. A patch-only check passed on 0.178.0. The patch does **not** apply cleanly to [upstream main at c38deaa](https://github.com/openai/codex/commit/c38deaad741577294d6fc4769532ec6c3d07dc79), where the input loop and event dispatch have changed.
+At 100 columns or wider the panel stays alongside the conversation. In a narrower terminal **→** opens it over the right edge and **←** returns the space to chat.
+
+## How it works
+
+- The launcher runs the stock TUI and a private local [Codex App Server](https://developers.openai.com/codex/app-server/). The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
+- The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It chooses the groups and supplies a choice, reason, impact and stage. The module never runs a monitoring agent or parses assistant prose. Recording depends on the model following the instructions.
+- The tool checks the thread ID supplied by Codex. The MCP adapter stays registered for the lifetime of the local server. Calls for a different thread or a disabled board are rejected. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
+- Corrections use `turn/steer` with the active turn ID or `turn/start` when idle. An entry shows **Awaiting Main** until the agent updates that revision. Acceptance is a local organizational action.
+- Each board uses `$CODEX_HOME/decisions/<thread-id>/board.sqlite3`, defaulting to `~/.codex/decisions/`. This is local plaintext data. The original [Rust patch](https://github.com/1ring2rta/codex-decisions/tree/ce6d047) used the same append-only event format. There is no migration step.
+
+## Compatibility
+
+The same module has been exercised against the unmodified Linux x86-64 builds of **0.179.0** and **0.180.0**. It follows the configured executable across upgrades. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
+
+Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 
 ## Tests
 
+Run from an installed checkout. The terminal tests use isolated temporary homes, an isolated tmux server and a scripted localhost Responses provider. They exercise the real TUI, including mid-turn steering. They do not assess a live model's judgment.
+
 ```sh
+python3 tests/core.py
 python3 tests/launcher.py
-python3 tests/terminal.py bin/codex-decisions
-python3 tests/terminal.py bin/codex-decisions --enable code_mode_only
+python3 tests/terminal.py bin/codex
+python3 tests/terminal.py bin/codex --enable code_mode_only
+python3 tests/perf.py /absolute/path/to/official/bin/codex bin/codex
 ```
 
-The launcher test uses temporary stand-ins for both packages. The terminal tests run the real TUI on a private tmux socket with an isolated home directory and a scripted localhost Responses endpoint. They cover grouped entries, corrections during and between turns, draft preservation, acceptance and restoration, off mode, resume, a narrow terminal, tool readback and thread isolation. Four Rust store tests run during the build. The scripted model exercises the mechanics, without measuring how often a live model notices an assumption.
+The performance probe compares stock, tracking off and tracking on at 148 × 38. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The backend inherits the original environment.
 
-## Attribution
+## License
 
-This project modifies the [OpenAI Codex CLI](https://github.com/openai/codex) tool registry, state and terminal UI. The patch and additional Rust files are maintained here independently. Upstream licensing and attribution are retained in [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
