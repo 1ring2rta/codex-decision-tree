@@ -213,7 +213,7 @@ Move above the first row or press **Home** to reach sidebar options. Use **← /
 
 ## How it works
 
-- The launcher runs the stock TUI and a private local [Codex App Server](https://developers.openai.com/codex/app-server/). The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
+- The launcher runs the stock TUI and starts a private local [Codex App Server](https://developers.openai.com/codex/app-server/) for each connection. The startup session picker and the selected chat each initialize their own server. The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
 - The launcher draws one selectable row at the bottom of the slash menu. The built-in commands keep their default selection. The extra row is available only when the adapter is running. The full command works independently of menu rendering.
 - The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It can choose nested groups. It decides whether there are other reasonable approaches without having to list them. The module uses no monitoring agent or semantic parser. Recording depends on the model following the instructions.
 - The tool checks the thread ID supplied by Codex. The MCP adapter stays registered for the lifetime of the private server, which exits during a native handoff. Calls for a different thread or a disabled board are rejected. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
@@ -222,7 +222,7 @@ Move above the first row or press **Home** to reach sidebar options. Use **← /
 
 ## Compatibility
 
-The current project graph, slash menu and sidebar editor have been tested on the unmodified Linux x86-64 build of **0.179.0** in both regular mode and Code Mode. The [earlier adapter](https://github.com/1ring2rta/codex-decision-tree/tree/82b6fe6) was also tested on **0.180.0**. The launcher follows the configured executable across upgrades. It checks both executable identities, the standalone manifest and the local protocol version before using a private server. A mismatch automatically selects the portable mode. Native thread goal syntax follows the current Codex model catalog. Catalogs offering Persistent mode may interpret `/goal <text>` as a literal user message. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
+The project graph, slash menu, sidebar editor and startup resume picker have been tested with the official Linux x86-64 CLI **0.179.0** and **0.180.0** in both regular mode and Code Mode. The 0.180.0 tests used portable mode. The launcher follows the configured executable across upgrades. It checks both executable identities, the standalone manifest and the local protocol version before using a private server. A mismatch automatically selects the portable mode. Native thread goal syntax follows the current Codex model catalog. Catalogs offering Persistent mode may interpret `/goal <text>` as a literal user message. Future changes to the experimental App Server context fields, MCP thread metadata, terminal escapes or keyboard handling may require adapter changes. This is an independent launcher, outside the built-in Codex plugin catalog.
 
 Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 
@@ -238,6 +238,7 @@ python3 tests/compose.py
 python3 tests/preview.py
 python3 tests/launcher.py
 python3 tests/terminal.py bin/codex
+python3 tests/terminal.py bin/codex --test-resume
 python3 tests/terminal.py bin/codex --test-trial
 python3 tests/terminal.py bin/codex --enable code_mode_only
 python3 tests/terminal.py bin/codex --portable

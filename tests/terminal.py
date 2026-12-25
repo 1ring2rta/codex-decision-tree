@@ -188,7 +188,7 @@ def tmux(*args, check=True):
     ).stdout
 
 
-def start(*args, reopen=False):
+def start(*args, reopen=False, pick=None):
     command = [
         "env",
         "-i",
@@ -222,6 +222,11 @@ def start(*args, reopen=False):
         + shlex.join(command)
         + "; echo shell-returned; sleep 10",
     )
+    if pick:
+        # The picker closes its connection before opening the selected chat.
+        wait_for("Resume a previous session")
+        wait_for(pick)
+        key("Enter")
     wait_for("gpt-5.4")
     time.sleep(0.6)
 
@@ -238,6 +243,16 @@ def cursor():
 
 
 def check_exit(*, inline=False):
+    # The final text can be painted before the TUI receives turn/completed.
+    # Ctrl+D during that window disconnects a live task instead of exiting.
+    for _ in range(50):
+        if "esc to interrupt" not in screen():
+            time.sleep(0.12)
+            if "esc to interrupt" not in screen():
+                break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("Turn still running before Ctrl+D")
     key("C-d")
     wait_for("shell-returned", timeout=12)
     contents = screen()
@@ -263,7 +278,10 @@ def check_exit(*, inline=False):
 def wait_for(text, timeout=10):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
-        if text in screen():
+        contents = screen()
+        if "rejected initialize: Already initialized" in contents:
+            raise AssertionError("App Server rejected a second initialize")
+        if text in contents:
             return
         time.sleep(0.12)
     raise AssertionError("missing " + text)
@@ -987,6 +1005,33 @@ def test():
     )
 
 
+def test_resume_picker():
+    start(reopen=True)
+    send("/decisions on")
+    wait_for("Pending")
+    send("create-item")
+    wait_for("Local response 2")
+    wait_for("▸ Export")
+    thread = next((home / "decisions").iterdir())
+    check_exit()
+    tmux("kill-server")
+    time.sleep(0.6)
+
+    start("resume", reopen=True, pick="create-item")
+    wait_for("▸ Export")
+    send("/decisions")
+    wait_for("Project graph")
+    wait_for("Use CSV only")
+    assert len(requests) == 2
+    key("Escape")
+    send("read-records")
+    wait_for("Local response 4")
+    assert "Use CSV only" in json.dumps(requests[-1]["input"][-1])
+    assert list((home / "decisions").iterdir()) == [thread]
+    check_exit()
+    print("PASS  startup resume picker, saved graph and decision tool after reconnect")
+
+
 def test_trial():
     sys.path.insert(0, str(binary.parent.parent / "plugin"))
     from board import Board
@@ -1091,6 +1136,9 @@ def test_trial():
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).absolute()
     opts = sys.argv[2:]
+    resume_mode = "--test-resume" in opts
+    if resume_mode:
+        opts.remove("--test-resume")
     trial_mode = "--test-trial" in opts
     if trial_mode:
         opts.remove("--test-trial")
@@ -1154,7 +1202,9 @@ trust_level = "trusted"
 """
     )
     try:
-        if trial_mode:
+        if resume_mode:
+            test_resume_picker()
+        elif trial_mode:
             test_trial()
         elif compose or portable:
             test_compose()

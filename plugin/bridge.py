@@ -506,6 +506,11 @@ class Bridge:
             pass
         finally:
             self.writer = None
+            # Request IDs and negotiated capabilities belong to this connection.
+            self.pending.clear()
+            self.experimental = False
+            self.tracking = False
+            self.foreign_context = {}
             self.questions.clear()
             self.answers.clear()
             for req in list(self.submissions):

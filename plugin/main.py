@@ -172,46 +172,51 @@ async def run(exe, args, trial=None):
         projection_path = private + "/context.sock"
         if bridge.native:
             env["CODEX_DECISIONS_SOCKET"] = projection_path
-        app = await asyncio.create_subprocess_exec(
-            process,
-            "app-server",
-            "--listen",
-            "stdio://",
-            *server,
-            env=env,
-            stdin=-1,
-            stdout=-1,
-            stderr=-3,
-            start_new_session=True,
-            limit=128 * 1024 * 1024,
-        )
-        try:
-            async with await asyncio.start_unix_server(
-                bridge.tool, tool_path, limit=512 * 1024
-            ), await asyncio.start_unix_server(
-                bridge.projection, projection_path, limit=4096
-            ), unix_serve(
-                lambda ws: bridge.relay(ws, app),
-                path,
-                close_timeout=0.15,
-                ping_interval=None,
-                compression=None,
-                max_size=128 * 1024 * 1024,
-            ):
+        # The resume picker and the selected chat use separate WebSockets.
+        # A stdio App Server accepts only one initialize over its lifetime.
+        # Wait for the old connection to release the bridge before reusing it.
+        connection = asyncio.Lock()
+
+        async def serve_client(ws):
+            async with connection:
+                app = await asyncio.create_subprocess_exec(
+                    process,
+                    "app-server",
+                    "--listen",
+                    "stdio://",
+                    *server,
+                    env=env,
+                    stdin=-1,
+                    stdout=-1,
+                    stderr=-3,
+                    start_new_session=True,
+                    limit=128 * 1024 * 1024,
+                )
                 try:
-                    result = await term.run(
-                        [exe, "--remote", "unix://" + path, *client]
-                    )
-                    return result, term.handoff
+                    await bridge.relay(ws, app)
                 finally:
                     app.stdin.close()
-        finally:
-            app.stdin.close()
-            try:
-                await asyncio.wait_for(app.wait(), 0.25)
-            except TimeoutError:
-                app.terminate()
-                await app.wait()
+                    try:
+                        await asyncio.wait_for(app.wait(), 0.25)
+                    except TimeoutError:
+                        if app.returncode is None:
+                            app.terminate()
+                        await app.wait()
+
+        async with await asyncio.start_unix_server(
+            bridge.tool, tool_path, limit=512 * 1024
+        ), await asyncio.start_unix_server(
+            bridge.projection, projection_path, limit=4096
+        ), unix_serve(
+            serve_client,
+            path,
+            close_timeout=0.15,
+            ping_interval=None,
+            compression=None,
+            max_size=128 * 1024 * 1024,
+        ):
+            result = await term.run([exe, "--remote", "unix://" + path, *client])
+            return result, term.handoff
 
 
 def launch(exe, args):
