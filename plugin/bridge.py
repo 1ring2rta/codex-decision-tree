@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import sqlite3
+from pathlib import Path
 from uuid import UUID, uuid4
 from websockets.exceptions import ConnectionClosed
 
@@ -45,6 +46,9 @@ class Bridge:
         self.has_history = False
         self.reopen = False
         self.redirect = None
+        self.cwd = Path.cwd()
+        self.trial = None
+        self.draft_trial = None
 
     def select(self, thread):
         if self.board and self.board.thread == thread:
@@ -57,6 +61,10 @@ class Bridge:
         self.tracking = False
         try:
             if thread:
+                if self.trial:
+                    trial, self.trial = self.trial, None
+                    trial.attach(thread)
+                    self.draft_trial = trial
                 self.board = Board(self.home, thread)
                 if self.board.enabled:
                     self.composer = Composer(self.board)
@@ -77,6 +85,8 @@ class Bridge:
         instructions = RULES if active else OFF
         if active and self.composer:
             instructions += "\n" + SCOPE
+        if active and self.board.trial:
+            instructions += "\nThis is an independent decision trial. Work only in its checkout. Verify the selected alternative against the actual files. Do not alter another checkout or merge the trial automatically."
         if active and self.board.consume_organize():
             instructions += "\n" + ORGANIZE
         params["additionalContext"] = {
@@ -169,10 +179,17 @@ class Bridge:
             if "error" in data:
                 self.reject(req)
             else:
-                board, before = self.submissions.pop(req)
-                turn = ((data.get("result") or {}).get("turn") or {}).get("id")
-                if self.composer and turn and self.board is board:
-                    self.composer.start(turn, (before[0]["id"],))
+                board, _, number, steered = self.submissions.pop(req)
+                turn = steered or ((data.get("result") or {}).get("turn") or {}).get(
+                    "id"
+                )
+                if (
+                    self.composer
+                    and turn
+                    and self.board is board
+                    and (not steered or self.composer.turn == steered)
+                ):
+                    self.composer.start(turn, (number,))
             return False
         if not method and req in self.pending:
             generation, source = self.pending.pop(req)
@@ -187,6 +204,7 @@ class Bridge:
                         )
                     except ERRORS:
                         self.ui.notice("Could not copy the parent map")
+                self.cwd = Path(thread.get("cwd") or self.cwd)
                 self.select(thread["id"])
                 self.has_history = bool(
                     thread.get("turns")
@@ -228,6 +246,9 @@ class Bridge:
             self.turn = params["turn"]["id"]
             if self.composer:
                 self.composer.start(self.turn)
+            if self.draft_trial and self.draft_trial.data["draft"] == self.board.thread:
+                self.draft_trial.bind(self.board.thread)
+                self.draft_trial = None
         elif method == "item/completed" and self.composer:
             item = params.get("item", {})
             if (
@@ -239,10 +260,16 @@ class Bridge:
         elif method == "turn/completed" and params["turn"]["id"] == self.turn:
             self.turn = None
             if self.composer:
-                self.composer.finish(
+                previous = self.composer.work
+                notice = self.composer.finish(
                     params["turn"]["id"], params["turn"].get("status") == "completed"
                 )
-                if self.ui.project:
+                if notice:
+                    self.ui.notice(notice)
+                elif self.composer.work != previous:
+                    self.ui.last_node = self.composer.work[0]
+                    self.ui.repaint()
+                elif self.ui.project:
                     self.ui.repaint()
         elif method == "thread/closed":
             self.select(None)
@@ -303,14 +330,17 @@ class Bridge:
             writer.close()
 
     def reject(self, req):
-        board, before = self.submissions.pop(req)
+        board, before, _, _ = self.submissions.pop(req)
+        if not before:
+            if board is self.board:
+                self.ui.notice("Review was not sent. Try again.")
+            return
         try:
             board.rollback(before)
         except ERRORS:
             # Never overwrite a later edit or a reply already incorporated by Main.
             pass
         if board is self.board:
-            self.ui.last_edit = []
             self.ui.notice("Send failed. Check the thread.")
 
     def ready(self):
@@ -375,11 +405,42 @@ class Bridge:
             raise ValueError("Send failed. Check the thread.") from exc
         return node
 
-    def correct(self, row, text):
+    def review(self, number, pending):
+        self.ready()
+        self.board.refresh()
+        source = self.board.rows[number]
+        for row in pending:
+            self.board.check(row["id"], row["revision"])
+        message = "Continue the unresolved decision review and check the affected implementation."
+        if source.get("merge_repo"):
+            message = "Review the trial merged into the original checkout. Verify its staged changes and affected decisions. Leave the changes uncommitted."
+        params = self.envelope("Review", number, message)
+        self.event(
+            params,
+            dict(
+                action="review",
+                id=number,
+                revision=source["revision"],
+                checkout=source.get("merge_repo"),
+                decision=source["value"]["decision"],
+                review=[
+                    dict(
+                        id=r["id"],
+                        revision=r["revision"],
+                        correction=r["correction"],
+                        decision=r["value"]["decision"],
+                    )
+                    for r in pending
+                ],
+            ),
+        )
+        self.submit_review(params, [], number)
+
+    def correct(self, row, text, *, expected=None):
         self.ready()
         text = clean(text, 1200)
         params = self.envelope("Edit", row["id"], text)
-        before = self.board.correct(row, text)
+        before = self.board.correct(row, text, expected=expected)
         self.event(
             params,
             dict(
@@ -392,10 +453,13 @@ class Bridge:
                 ],
             ),
         )
+        return self.submit_review(params, before, row["id"])
+
+    def submit_review(self, params, before, number):
         if self.turn:
             params["expectedTurnId"] = self.turn
         req = "decisions-" + str(uuid4())
-        self.submissions[req] = self.board, before
+        self.submissions[req] = self.board, before, number, self.turn
         request = dict(
             id=req, method="turn/steer" if self.turn else "turn/start", params=params
         )

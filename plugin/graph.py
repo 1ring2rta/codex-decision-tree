@@ -5,6 +5,8 @@ from functools import cached_property
 import hashlib
 import json
 
+from context_selector import dependency_groups
+
 
 def tag(number):
     return f"D{number:02}"
@@ -153,41 +155,9 @@ class Graph:
             dict.fromkeys(refs + parents[1:] + cross + parents[:1] + children + lineage)
         )
 
-    def groups(self, parents, children):
-        """Strongly connected components in topological order, including isolated choices."""
-        # Condense feedback loops with two iterative DFS passes (Kosaraju).
-        visited, finished = set(), []
-        for start in self.timeline:
-            if start in visited:
-                continue
-            stack = [(start, False)]
-            while stack:
-                node, leaving = stack.pop()
-                if leaving:
-                    finished.append(node)
-                elif node not in visited:
-                    visited.add(node)
-                    stack.append((node, True))
-                    stack.extend((child, False) for child in children.get(node, ()))
-        components = []
-        while finished:
-            start = finished.pop()
-            if start not in visited:
-                continue
-            component = []
-            pending = [start]
-            while pending:
-                n = pending.pop()
-                if n in visited:
-                    visited.remove(n)
-                    component.append(n)
-                    pending.extend(parents[n])
-            components.append(component)
-        return components
-
     @cached_property
     def components(self):
-        return self.groups(self.parents, self.children)
+        return dependency_groups(self.timeline, self.parents, self.children)
 
     @cached_property
     def standalone(self):
@@ -201,7 +171,7 @@ class Graph:
     def path_groups(self):
         if self.path_parents == self.parents:
             return self.components
-        return self.groups(self.path_parents, self.path_children)
+        return dependency_groups(self.timeline, self.path_parents, self.path_children)
 
     @cached_property
     def frontier(self):

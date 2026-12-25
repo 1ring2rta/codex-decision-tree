@@ -130,7 +130,16 @@ class Project:
         self.picks = {}
         self.route_key = None
         self.seen = None
+        self.refresh_alternatives()
         self.sync()
+
+    def refresh_alternatives(self):
+        from trials import alternatives
+
+        self.routes_by_id = defaultdict(list)
+        for trial in alternatives(self.board):
+            if not trial.data.get("archived") and trial.data["state"] != "merged":
+                self.routes_by_id[trial.root].append((trial.name, trial.data["text"]))
 
     def sync(self):
         self.panel.tree()
@@ -371,6 +380,14 @@ class Project:
                 if verb == "add_link"
                 else "Suggestion dismissed"
             )
+        elif action == "trials":
+            from trial_view import Alternatives
+
+            ui.dialog = Alternatives(ui, row)
+        elif action == "review":
+            from impact import Impact
+
+            ui.dialog = Impact(ui, self.board.review_before(n))
         elif action == "enable":
             ui.command("on")
         elif action in ("work", "unfocus"):
@@ -711,6 +728,8 @@ class Project:
         ui.caret = None
         self.bar = None
         self.sync()
+        if ui.dialog:
+            return ui.dialog.render(ui, height, width)
         if self.reading:
             return self.read_all(height, width)
         graph = self.graph
@@ -783,7 +802,13 @@ class Project:
         elif ui.editing:
             editor, cursor = ui.editor_lines(max(3, height - 3), width - 4)
             footer = [(style, "  " + s) for style, s in editor]
-            verb = "Enter save locally" if ui.action == "Add" else "Enter send to Main"
+            verb = (
+                "Enter save locally"
+                if ui.action in ("Add", "Trial")
+                else "Enter send to Main"
+            )
+            if ui.confirm_edit():
+                verb = "Enter review impact"
             if ui.options:
                 verb = "↑↓ Choose   Enter preview"
             footer.append((ACCENT, f"  {verb}   Esc cancel"))
@@ -823,6 +848,18 @@ class Project:
                 receipt = ui.review_status(self.node)
                 if receipt:
                     footer.append((TEAL, "  Review   " + receipt))
+                routes = self.routes_by_id.get(self.node, [])
+                if routes and height >= 19:
+                    for i, (name, text) in enumerate(routes[:2]):
+                        edge = "└─" if i == len(routes) - 1 else "├─"
+                        footer.append((SKY, f"    {edge} {name}   {text}"))
+                    if len(routes) > 2:
+                        footer.append(
+                            (
+                                DIM,
+                                f"    └─ +{len(routes)-2}   More actions → Explore alternatives",
+                            )
+                        )
             if not size:
                 action = (
                     "Turn on tracking"

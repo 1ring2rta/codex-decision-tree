@@ -18,6 +18,15 @@ def plain(text):
     )
 
 
+def create_table(db):
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS components (
+        id INTEGER PRIMARY KEY, root INTEGER NOT NULL, parent INTEGER NOT NULL,
+        text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', also TEXT NOT NULL DEFAULT '[]'
+    )"""
+    )
+
+
 class Components:
     """A decision owns each branch. Never include material in the MCP decision log."""
 
@@ -54,12 +63,7 @@ class Components:
             current = self.board.check(root, row["revision"])
             if row["id"] != root or current.get("retired"):
                 raise ValueError("The selected decision changed")
-            db.execute(
-                """CREATE TABLE IF NOT EXISTS components (
-                id INTEGER PRIMARY KEY, root INTEGER NOT NULL, parent INTEGER NOT NULL,
-                text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', also TEXT NOT NULL DEFAULT '[]'
-            )"""
-            )
+            create_table(db)
             if "also" not in {
                 r[1] for r in db.execute("PRAGMA table_info(components)")
             }:

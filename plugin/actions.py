@@ -38,9 +38,9 @@ class Actions:
                     "work",
                     "Work from here" if count == 1 else f"Work from {count} cards",
                     (
-                        f"Chat and /goal will use {names}. Return to the Codex prompt."
+                        f"Chat and /goal will use {names}, then follow new decisions."
                         if view.panel.bridge.native
-                        else f"Chat only · Attach {names}. Full history stays visible."
+                        else f"Chat only · Use {names}, then follow new decisions. Full history stays visible."
                     ),
                 )
             )
@@ -115,6 +115,13 @@ class Actions:
             if node > 0:
                 more.append(
                     (
+                        "trials",
+                        "Explore alternatives",
+                        "Compare choices locally or try one in a separate Git worktree.",
+                    )
+                )
+                more.append(
+                    (
                         "mark",
                         "Remove key mark" if is_key(row) else "Mark as key",
                         "Your choice takes priority over the automatic mark.",
@@ -133,7 +140,7 @@ class Actions:
                     more,
                     "More actions",
                     (
-                        "Notes, selection and key marks."
+                        "Notes, selection, alternatives and key marks."
                         if node > 0
                         else "Notes and selection."
                     ),
@@ -142,6 +149,14 @@ class Actions:
         else:
             options.append(
                 ("enable", "Turn on tracking", "Enable decisions for this chat.")
+            )
+        if enabled and node > 0 and row.get("review_span"):
+            options.append(
+                (
+                    "review",
+                    "Review changes",
+                    "See downstream results or continue an unfinished review.",
+                )
             )
         browse = [("read", "Read all", "Scroll through choices, notes and replies.")]
         if not view.timeline:
@@ -179,7 +194,7 @@ class Actions:
                 (
                     "frontier",
                     "Next frontier",
-                    "Jump between the ends of paths in the rightmost column.",
+                    "Jump between branch ends at any depth.",
                 )
             )
         options.append(

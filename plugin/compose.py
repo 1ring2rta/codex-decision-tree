@@ -11,12 +11,14 @@ from context_selector import (
     Reply,
     Selection,
     dependency_order,
+    follow_work,
     select_context,
 )
 from graph import fingerprint, is_key
 
 
 PORTABLE_WINDOW = 32000
+MAX_WORK = 8
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,7 @@ class Composer:
         self.turn = None
         self.epoch = None
         self.focus = ()
+        self.created = None
         self.owned = {}
         self.reply = ""
         self.cache = None
@@ -146,13 +149,16 @@ class Composer:
         if any(n < 0 for n in nodes):
             self.parts.refresh()
         with self.board.write() as db:
-            if len(nodes) > 8 or self.valid(nodes) != nodes:
+            if len(nodes) > MAX_WORK or self.valid(nodes) != nodes:
                 raise ValueError("Selection changed. Open the map again.")
             db.execute("CREATE TABLE IF NOT EXISTS working(nodes TEXT NOT NULL)")
             db.execute("DELETE FROM working")
             if nodes:
                 db.execute("INSERT INTO working VALUES(?)", (packed(nodes),))
         self.work = nodes
+        # An explicit choice during a turn always wins, including reselecting
+        # the same card or switching back to full conversation.
+        self.created = None
         self.cache = None
 
     def start(self, turn, once=None):
@@ -160,10 +166,12 @@ class Composer:
             self.turn = turn
             self.epoch = None
             self.focus = self.valid(self.work)
+            self.created = {} if self.focus else None
             self.owned = {}
             self.reply = ""
             self.cache = None
         if once is not None:
+            self.created = None
             if any(n < 0 for n in once):
                 self.parts.refresh()
             self.focus = self.valid(once)
@@ -176,39 +184,80 @@ class Composer:
         for item in saved:
             n = item["id"]
             row = self.board.rows[n]
+            if (
+                self.created is not None
+                and n not in before
+                and tuple(row.get("derived_from", ())) == self.focus
+            ):
+                self.created[n] = None
             if active(row) and (
                 n not in before or fingerprint(row) != fingerprint(before[n])
             ):
                 self.owned[n] = fingerprint(row)
 
+    def advance(self, db):
+        """Compare against the saved selection under the board write lock."""
+        work = self.valid(self.work)
+        if not work or work != self.focus:
+            return ()
+        saved = db.execute("SELECT nodes FROM working").fetchone()
+        if not saved or self.valid(json.loads(saved[0])) != work:
+            return ()
+        new = (
+            n
+            for n in self.created
+            if active(self.board.rows.get(n)) and not self.board.rows[n]["correction"]
+        )
+        parents = (
+            self.index.parents
+            if self.index_seq == self.board.seq
+            else decision_parents(self.board.rows)
+        )
+        nodes = follow_work(parents, work, new)
+        if nodes == work:
+            return ()
+        if len(nodes) <= MAX_WORK:
+            db.execute("UPDATE working SET nodes=?", (packed(nodes),))
+        return nodes
+
     def finish(self, turn, success):
         if turn != self.turn:
             return
         try:
-            if not success or self.epoch is None or not self.board.enabled:
+            if not success or not self.board.enabled:
                 return
-            owners = {
-                n: fingerprint(self.board.rows[n])
-                for n in map(self.parts.root, self.valid(self.focus))
-                if active(self.board.rows[n])
-            }
-            owners.update(self.owned)
-            if not owners:
+            owners = {}
+            if self.epoch is not None:
+                owners = {
+                    n: fingerprint(self.board.rows[n])
+                    for n in map(self.parts.root, self.valid(self.focus))
+                    if active(self.board.rows[n])
+                }
+                owners.update(self.owned)
+            if not owners and not self.created:
                 return
             with self.board.write() as db:
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS turn_sources(
-                    turn TEXT PRIMARY KEY, owners TEXT NOT NULL, excerpt TEXT NOT NULL,
-                    epoch INTEGER NOT NULL)"""
-                )
-                db.execute(
-                    "INSERT OR REPLACE INTO turn_sources(turn,owners,excerpt,epoch) VALUES(?,?,?,?)",
-                    (turn, packed(owners), plain(self.reply[:400]), self.epoch),
-                )
-            self.history_version += 1
+                if owners:
+                    db.execute(
+                        """CREATE TABLE IF NOT EXISTS turn_sources(
+                        turn TEXT PRIMARY KEY, owners TEXT NOT NULL, excerpt TEXT NOT NULL,
+                        epoch INTEGER NOT NULL)"""
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO turn_sources(turn,owners,excerpt,epoch) VALUES(?,?,?,?)",
+                        (turn, packed(owners), plain(self.reply[:400]), self.epoch),
+                    )
+                nodes = self.advance(db) if self.created else ()
+            if owners:
+                self.history_version += 1
+            if len(nodes) > MAX_WORK:
+                return f"Working position unchanged · {len(nodes)} cards exceed the limit of {MAX_WORK}"
+            if nodes:
+                self.work = nodes
         finally:
             self.turn = None
             self.focus = ()
+            self.created = None
             self.owned = {}
             self.cache = None
             self.reply = ""

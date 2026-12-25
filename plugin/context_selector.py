@@ -44,6 +44,79 @@ def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref])
         queue.extend(parents[ref])
 
 
+def dependency_groups(nodes, parents, children):
+    """Strongly connected components in topological order, including isolated choices."""
+    # Condense feedback loops with two iterative DFS passes (Kosaraju).
+    visited, finished = set(), []
+    for start in nodes:
+        if start in visited:
+            continue
+        stack = [(start, False)]
+        while stack:
+            node, leaving = stack.pop()
+            if leaving:
+                finished.append(node)
+            elif node not in visited:
+                visited.add(node)
+                stack.append((node, True))
+                stack.extend((child, False) for child in children.get(node, ()))
+    components = []
+    while finished:
+        start = finished.pop()
+        if start not in visited:
+            continue
+        component = []
+        pending = [start]
+        while pending:
+            n = pending.pop()
+            if n in visited:
+                visited.remove(n)
+                component.append(n)
+                pending.extend(parents[n])
+        components.append(component)
+    return components
+
+
+def follow_work(
+    parents: Mapping[Ref, Sequence[Ref]],
+    work: Sequence[Ref],
+    created: Iterable[Ref],
+) -> tuple[Ref, ...]:
+    """Advance a completed turn to its own new tips, in creation order.
+
+    The host supplies live cards created from this work and excludes temporary
+    requests. Existing leaves elsewhere on the map cannot redirect the user.
+    """
+    if not work:
+        return ()
+    new = tuple(dict.fromkeys(n for n in created if n in parents))
+    if not new:
+        return tuple(work)
+    if len(new) == len(work) == 1 and work[0] in parents:
+        # The common linear case needs no traversal, even on a deep map.
+        return new
+
+    # Walk only the new paths. A group with no successor on these paths is
+    # a tip, even when its members depend on one another in a feedback loop.
+    reachable = set(dependency_order(parents, new))
+    children = {}
+    for n in reachable:
+        for parent in parents[n]:
+            if parent in reachable:
+                children.setdefault(parent, []).append(n)
+    tips = set()
+    for group in dependency_groups(reachable, parents, children):
+        members = set(group)
+        if not any(c not in members for n in group for c in children.get(n, ())):
+            tips.update(members)
+
+    # Explicit edges identify the particular branch that moved. With only
+    # provenance, the whole working group advanced. Keep attached material.
+    separate = not reachable.isdisjoint(work)
+    keep = (n for n in work if n not in parents or (separate and n not in reachable))
+    return tuple(n for n in new if n in tips) + tuple(keep)
+
+
 def select_context(
     index: DecisionIndex,
     roots: Iterable[Ref],

@@ -3,6 +3,8 @@
 import asyncio
 import os
 import json
+from contextlib import ExitStack
+import sqlite3
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -137,7 +139,7 @@ def backend(exe, package=HERE.parent / "dist/composer"):
     return exe
 
 
-async def run(exe, args):
+async def run(exe, args, trial=None):
     client, server = arguments(args)
     term = Terminal()
     home = (
@@ -147,6 +149,9 @@ async def run(exe, args):
     )
     bridge = Bridge(home, term.panel)
     bridge.reopen = os.environ.pop("CODEX_DECISIONS_REOPEN", None) == "1"
+    if trial:
+        bridge.trial = None if trial.data["thread"] else trial
+        bridge.reopen = False
     bridge.redirect = term.redirect_picker
     term.panel.bridge = bridge
     with TemporaryDirectory(prefix="decisions-", dir="/tmp") as private:
@@ -178,7 +183,7 @@ async def run(exe, args):
             stdout=-1,
             stderr=-3,
             start_new_session=True,
-            limit=128 * 1024 * 1024
+            limit=128 * 1024 * 1024,
         )
         try:
             async with await asyncio.start_unix_server(
@@ -209,9 +214,42 @@ async def run(exe, args):
                 await app.wait()
 
 
-if __name__ == "__main__":
-    exe, args = sys.argv[1], sys.argv[2:]
-    status, handoff = asyncio.run(run(exe, args))
+def launch(exe, args):
+    trial = None
+    with ExitStack() as stack:
+        if args[:1] == ["--trial"]:
+            from trials import Trial
+
+            if len(args) != 2:
+                raise SystemExit("Usage: codex-decision-tree --trial THREAD/NUMBER")
+            try:
+                home = (
+                    Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+                    .expanduser()
+                    .absolute()
+                )
+                trial = Trial.find(home, args[1])
+                stack.enter_context(trial.locked())
+                trial.prepare(Path.cwd())
+                os.environ["CODEX_HOME"] = str(home)
+                for key in (
+                    "GIT_DIR",
+                    "GIT_WORK_TREE",
+                    "GIT_INDEX_FILE",
+                    "GIT_COMMON_DIR",
+                ):
+                    os.environ.pop(key, None)
+                os.chdir(trial.tree)
+                os.environ["PWD"] = str(trial.tree)
+                thread = trial.data["thread"]
+                args = ["resume", thread] if thread else []
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                raise SystemExit(f"Cannot open trial: {exc}") from exc
+        status, handoff = asyncio.run(run(exe, args, trial))
     if handoff is not None and status in (0, "picker"):
         os.execv(exe, [exe, *native_args(args, handoff, picker=status == "picker")])
     sys.exit(status)
+
+
+if __name__ == "__main__":
+    launch(sys.argv[1], sys.argv[2:])

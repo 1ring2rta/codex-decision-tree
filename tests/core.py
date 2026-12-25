@@ -524,6 +524,9 @@ class TestGraph(unittest.TestCase):
         ui.key(ENTER)
         ui.key(" only")
         ui.key(ENTER)
+        self.assertIn("Review impact", "".join(v.render(24, 82)))
+        self.bridge.writer.write.assert_not_called()
+        ui.key(ENTER)
         req = json.loads(self.bridge.writer.write.call_args.args[0])
         self.assertEqual(
             req["params"]["input"][0]["text"], "Edit D01\n" + options[0] + " only"
@@ -972,6 +975,9 @@ class TestGraph(unittest.TestCase):
         ui.key(ENTER)
         ui.key("Update")
         ui.key(ENTER)
+        self.assertIn("Downstream review · 3", "".join(view.render(24, 106)))
+        self.bridge.writer.write.assert_not_called()
+        ui.key(ENTER)
         self.assertEqual(ui.review_status(3), "3 pending")
         self.board.record(
             {
@@ -986,6 +992,72 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(ui.review_status(3), "1 kept   1 retired   1 changed")
         self.assertIn("1 kept", "".join(view.render(24, 106)))
         self.assertFalse(ui.review_status(1))
+
+    def test_impact_guard_and_resumed_review(self):
+        ui = self.ui
+        ui.command("")
+        ui.project.select(3)
+        self.choose("edit")
+        ui.key("Keep draft")
+        ui.key(ENTER)
+        self.board.record(
+            dict(decisions=[dict(CHOICE, decision="New downstream", depends_on=[3])])
+        )
+        ui.key(ENTER)
+        self.assertIn("Impact changed", ui.message)
+        self.bridge.writer.write.assert_not_called()
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Keep draft")
+        ui.key(ENTER)
+        self.assertIn("D08", "".join(ui.project.render(40, 82)))
+        ui.key(ENTER)
+        request = next(iter(self.bridge.submissions))
+        self.bridge.server(encode(dict(id=request, result={})))
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(id=3, revision=2, decision="Updated"),
+                    dict(id=4, revision=2, review="keep"),
+                ]
+            )
+        )
+        self.bridge.select(None)
+        self.bridge.select(self.board.thread)
+        ui.command("")
+        ui.project.select(3)
+        self.choose("review")
+        self.assertIn("D04   kept", "".join(ui.project.render(25, 65)))
+        ui.key(ENTER)
+        req = json.loads(self.bridge.writer.write.call_args.args[0])
+        event = json.loads(
+            req["params"]["additionalContext"]["decision_event"]["value"]
+        )
+        self.assertEqual(event["action"], "review")
+        self.assertEqual([r["id"] for r in event["review"]], [5, 8, 6])
+        self.bridge.reject(req["id"])
+        self.assertEqual(ui.review_status(3), "1 kept   3 pending")
+
+    def test_existing_correction_stays_out_of_review(self):
+        ui = self.ui
+        self.board.correct(self.board.rows[6], "Already being edited")
+        ui.command("")
+        ui.project.select(4)
+        self.choose("edit")
+        ui.key("New rule")
+        ui.key(ENTER)
+        self.assertIn("Already being edited · D06", "".join(ui.project.render(28, 80)))
+        ui.key(ENTER)
+        self.assertEqual(self.board.rows[6]["correction"], "Already being edited")
+        self.assertFalse(self.board.rows[6]["needs_review"])
+
+    def test_later_edit_owns_overlapping_review(self):
+        from impact import Impact
+
+        self.board.correct(self.board.rows[3], "First edit")
+        self.board.correct(self.board.rows[4], "Independent edit")
+        receipt = Impact(self.ui, self.board.review_before(3))
+        self.assertEqual([r["id"] for r in receipt.pending(self.ui)], [3, 5])
+        self.assertIn("D04   superseded", "".join(receipt.render(self.ui, 28, 80)))
 
     def test_graph_validity_and_atomicity(self):
         board = self.board
@@ -1281,7 +1353,7 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
     async def test_native_keys_stay_in_chat(self):
         term = Terminal()
         term.send = Mock()
-        term.panel.board = Mock(enabled=True, rows={}, seq=0)
+        term.panel.board = Mock(enabled=True, rows={}, seq=0, trial=None)
         term.panel.visible = True
         keys = "\033[17~\x14\x18" + RIGHT + "\x18s\x18z"
         term.keys = keys
@@ -1403,7 +1475,7 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
     async def test_small_changes(self):
         term = Terminal()
         term.master = 99
-        term.panel.board = Mock(enabled=True, rows={}, seq=0)
+        term.panel.board = Mock(enabled=True, rows={}, seq=0, trial=None)
         term.panel.visible = True
         with patch("terminal.emit") as emit, patch(
             "terminal.termios.tcgetwinsize", return_value=(38, 148)

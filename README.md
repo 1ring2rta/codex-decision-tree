@@ -23,9 +23,10 @@ The main agent records a decision only when you left a choice open and another r
   Chat and /goal will use D01. Return to the Codex prompt.
 ```
 
-- **Work from here** returns to the native composer with a working position. Type the next instruction as usual. Moving around the graph leaves this position alone.
+- **Work from here** returns to the native composer. Keep typing as usual. The working position follows new decisions automatically. Browsing leaves it alone.
 - **Ask once** saves a question and reply under the card without changing the working position.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
+- **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
 - **Accept locally** moves the decision to **Processed** without sending a message or authorizing work.
 
 ```text
@@ -37,7 +38,7 @@ The main agent records a decision only when you left a choice open and another r
   ↑↓ Choose   Enter preview   Esc cancel
 ```
 
-Choosing an option fills the editor. You can revise the draft, press **Esc** to cancel, or press **Enter** to send it. The correction immediately replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
+Choosing an option fills the editor. Revise the draft and press **Enter**. A key decision or one with dependents opens an impact preview. Other edits go straight to Main. Once submitted, the correction replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
 
 ## Install
 
@@ -116,7 +117,11 @@ Use **Explore project → Read all** to scroll through every choice, note and sa
 
 ### Work from any card
 
-Select D03 and press **Enter → Work from here**. The sidebar shows **Working · D03**. Type your next instruction in the regular Codex composer. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card. The selection persists until you change it or choose **Use full conversation**. The edges stay intact.
+Select D03 and press **Enter → Work from here**. The sidebar shows **Working · D03**. Type your next instruction in the regular Codex composer. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card.
+
+The working position follows new decisions at the end of a successful turn. If D03 leads to parallel decisions D05 and D06, the sidebar changes to **Working · D05 + D06**. A new D07 that depends on both advances the selection to **D07**. If D07 depends only on D05, D06 stays selected alongside D07. The next request uses the updated position, including after resume.
+
+An interrupted turn, **Ask once**, an edit or a review leaves your working position alone. An explicit selection made during a turn wins. Choose **Use full conversation** to leave the selection empty. If a turn would require more than eight cards, the sidebar reports it and keeps your previous selection.
 
 For example, selecting D03 in the diagram includes D02 and D01. Selecting D04 alone leaves out D02. Combining D03 and D04 includes both choices and one copy of each prerequisite of D03. The preview in the actions menu shows the context IDs. Cycles terminate. Only solid dependency edges add prerequisites. Dotted references remain available for navigation.
 
@@ -131,7 +136,7 @@ All cards share one Codex thread, goal and working directory. With a compatible 
 | Action | Effect |
 | --- | --- |
 | Browse, select for later or open the menu | Local only. No model call. |
-| Work from here | Bind the next turn and subsequent turns to these IDs. The current turn keeps its starting selection. |
+| Work from here | Set the starting cards and follow their new branches. The current turn keeps its starting selection. |
 | Type in chat | The original user message stays intact. A separate untrusted data item carries current decisions, revisions and prerequisites. |
 | Edit decision | The correction replaces the previous choice. The edit event carries the earlier revision and review IDs. Decisions awaiting review contribute their ID and status only. |
 | Use full conversation | Stop projecting the input. Codex uses its current native history, including any native compaction. |
@@ -146,9 +151,29 @@ The private server sends only a protocol number, thread ID, turn ID, window size
 
 ### Edit and review
 
-Editing D01 in the example highlights D02 and D03 for review. The editor previews the affected IDs. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Material, references, chronology and key marks never trigger review on their own. No project files are automatically rolled back.
+Editing D01 in the example highlights D02 and D03 for review. **Review impact** shows the previous and proposed choices, direct and indirect dependents, and cards outside this review. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Pending corrections keep their own review. **Esc** returns to the draft. **Enter → Apply & continue** checks the revisions again and sends the edit to Main.
 
-The main agent can keep, revise or retire a flagged choice and update its connections. Select the source of the latest edit to see how many dependents are still pending, kept, changed or retired. A question leaves the original decision and its review state intact. Actual updates require Main to call the tool. Retired entries remain restorable under **Groups → Processed**. Unresolved reviews show **?**. A failed edit submission restores the original choice and flags unless newer edits supersede them.
+Main receives the previous choice and review IDs, checks the affected implementation and tests within the requested scope, and can keep, revise or retire each flagged decision. **Review changes** on the edited card shows the current result against the previous version, including after resume. **Continue review** sends only unresolved choices. Updates require Main to call the tool. Check chat for implementation results and blockers. A completed decision review alone says nothing about test results.
+
+A question leaves the original decision and its review state intact. Retired entries remain restorable under **Groups → Processed**. Unresolved reviews show **?**. A rejected edit submission restores the original choice and flags unless newer edits supersede them. No project files are automatically rolled back.
+
+### Try an alternative
+
+1. Choose a decision, then **Enter → More actions → Explore alternatives → New alternative**. Save a choice such as SQLite. Repeat for PostgreSQL. To try a different combination, use **Select to combine** on other decisions or notes before saving. Saving captures the map at that revision, the selected cards and their selected note or discussion paths. This step requires neither Git nor a model call.
+2. Choose **Open trial**. In tmux, press **Enter** to open a new window from the current repository. Outside tmux, or if your chat is above several repositories, run the displayed `codex-decision-tree --trial THREAD/NUMBER` command from the intended Git checkout with the same `CODEX_HOME`.
+3. Type your instruction at the regular Codex prompt. Each trial starts from the repository's **committed HEAD at first launch** in a detached worktree. It gets a separate thread, an independent decision map with the proposed choice, and the saved working selection. The original chat, native goal, reply index and uncommitted files stay behind. **Resume trial** returns to the same worktree. Worktrees share Git history, Codex settings and credentials. Use them only with repositories and tools you trust.
+
+Return to the original decision to compare the routes.
+
+| Action | Result |
+| --- | --- |
+| **Use decision only** | Preview and submit the saved proposal as an edit. No trial files are copied. |
+| **Preview merge** | Inspect the target, commits, file statistics and decision changes before pressing **Enter**. **Esc** leaves both checkouts unchanged. |
+| **Archive alternative** | Set a trial aside. **Restore alternative** reopens it. Both actions preserve the worktree and history. |
+
+To merge, commit the intended changes in the trial and exit its session first. Both checkouts must be clean. The adapter rechecks both tips, the decision revisions and patch applicability. An overlapping change can block the merge. A successful merge stages the committed difference in the original checkout, imports changed decisions, remaps new IDs and requests review by Main. Trial discussions remain separate. Inspect `git diff --cached` before committing. If review delivery fails, the staged files and decision update stay available. Use **Review changes** to continue.
+
+Trial worktrees live under `$CODEX_HOME/decisions/THREAD/trials/NUMBER/worktree`. Keep that directory outside the target Git repository. Merging and archiving never delete files from the trial. To keep its detached commits independently, create a Git branch there before removing a worktree.
 
 ## Controls
 
@@ -208,10 +233,12 @@ Run from an installed checkout. The terminal tests use isolated temporary homes,
 ```sh
 python3 -IS tests/selector.py
 python3 tests/core.py
+python3 tests/alternatives.py
 python3 tests/compose.py
 python3 tests/preview.py
 python3 tests/launcher.py
 python3 tests/terminal.py bin/codex
+python3 tests/terminal.py bin/codex --test-trial
 python3 tests/terminal.py bin/codex --enable code_mode_only
 python3 tests/terminal.py bin/codex --portable
 python3 tests/perf.py /absolute/path/to/official/bin/codex bin/codex

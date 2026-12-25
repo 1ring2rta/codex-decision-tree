@@ -53,6 +53,12 @@ A reply with missing attribution, an unknown owner or a missing version is prese
 
 For a prepared index, traversal takes time proportional to the reachable decisions and their outgoing prerequisite edges, plus the number of reply ownership references inspected. The menu uses the same traversal against its cached graph. It never reads reply text to preview the selection.
 
+## Following new work
+
+`follow_work(parents, work, created)` computes the next working position independently of the host. The host passes only live decisions created from this selection during a successful normal turn. An empty working position stays empty. Temporary questions, edits and reviews never advance it. The adapter saves the result at the turn boundary, alongside any reply attribution, after checking that the user's selection still matches.
+
+The function finds terminal groups among the new decisions by walking their explicit prerequisites. It keeps parallel tips in creation order and treats a cycle as one group. If new paths include some working decisions as prerequisites, the other parallel working decisions stay selected. If none do, the new tips replace the original working decisions. Selected notes and discussion cards remain attached. A work origin identifies where a new decision came from and adds no prerequisite of its own.
+
 ## Graph preview
 
 The [Context panel](../plugin/preview.py) passes the cursor and explicitly selected cards to the same `Composer.plan` used for native requests. It shows the ordered decisions that fit the host budget, including review and ID-only markers. The comparison uses the saved working position as its baseline. Moving the cursor leaves the working position, active turn and cached request intact.

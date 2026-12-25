@@ -42,6 +42,123 @@ class TestCompose(unittest.TestCase):
         )
         self.c = Composer(b)
 
+    def add(self, text, *deps, origins=None):
+        c, b = self.c, self.board
+        before = b.rows.copy()
+        result = b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=text,
+                        reason="Reason",
+                        impact="Impact",
+                        depends_on=list(deps),
+                    )
+                ]
+            ),
+            origins=c.focus if origins is None else origins,
+        )
+        c.changed(before, result["saved"])
+        return result["saved"][0]["id"]
+
+    def test_follow_across_batches_and_resume(self):
+        c = self.c
+        c.use([4])
+        c.project("main", 128000)
+        self.add("First", 4)
+        self.add("Second", 4)
+        self.add("Joined", 7, 8)
+        self.add("Independent")
+        self.assertEqual(c.project("main", 128000)["context"]["work"], ["D04"])
+        c.finish("main", True)
+        self.assertEqual(c.work, (9, 10))
+        self.assertEqual(Composer(self.board).work, (9, 10))
+        self.assertEqual(c.project("next", 128000)["context"]["work"], ["D09", "D10"])
+        n = self.add("Advance only the second", 10)
+        self.assertEqual(self.board.rows[n]["derived_from"], [9, 10])
+        c.finish("next", True)
+        self.assertEqual(c.work, (n, 9))
+        self.assertEqual(Composer(self.board).work, c.work)
+
+    def test_no_jump_for_other_turns_or_changes(self):
+        b, c = self.board, self.c
+        c.start("unfocused")
+        self.add("Full history")
+        c.finish("unfocused", True)
+        self.assertFalse(c.work)
+        c.use([6])
+        for i, (once, success) in enumerate(
+            [((6,), True), ((1,), True), (None, False)]
+        ):
+            c.start(str(i), once)
+            self.add(f"Temporary {i}")
+            c.finish(str(i), success)
+            self.assertEqual(c.work, (6,))
+        c.start("metadata")
+        before = b.rows.copy()
+        result = b.record(dict(decisions=[dict(id=1, revision=1, key=True)]))
+        c.changed(before, result["saved"])
+        self.add("Full history")
+        self.add("Elsewhere", origins=[4])
+        c.finish("metadata", True)
+        self.assertEqual(c.work, (6,))
+        c.start("flagged")
+        self.add("Needs review", 6)
+        b.correct(b.rows[6], "Change")
+        c.finish("flagged", True)
+        self.assertEqual(Composer(b).work, (6,))
+
+    def test_manual_selection_during_work_wins(self):
+        c = self.c
+        for i, targets in enumerate([(6,), (4,), ()]):
+            c.use([6])
+            c.start(str(i))
+            self.add(f"Automatic {i}")
+            c.use(targets)
+            c.finish(str(i), True)
+            self.assertEqual(Composer(self.board).work, targets)
+        c.use([6])
+        c.start("another writer")
+        self.add("Candidate")
+        Composer(self.board).use([4])
+        c.finish("another writer", True)
+        self.assertEqual(Composer(self.board).work, (4,))
+
+    def test_portable_follow_retains_material_and_does_not_index_replies(self):
+        c, b = self.c, self.board
+        note = Components(b).add(4, b.rows[4], "Keep this")
+        c.use([4, note])
+        c.start("portable")
+        n = self.add("Derived without dependency")
+        c.finish("portable", True)
+        self.assertEqual(Composer(b).work, (n, note))
+        self.assertIn("Keep this", packed(c.context(c.work, 32000)[1]))
+        self.assertFalse(c.history(0).replies)
+        c.start("too many")
+        for i in range(8):
+            self.add(f"Another route {i}")
+        self.assertIn("limit", c.finish("too many", True))
+        self.assertEqual(Composer(b).work, (n, note))
+
+    def test_steered_correction_has_only_temporary_focus(self):
+        ui = Panel(Mock())
+        ui.bridge = bridge = Bridge(self.home, ui)
+        bridge.select(self.board.thread)
+        bridge.writer = Mock()
+        bridge.writer.is_closing.return_value = False
+        self.c = c = bridge.composer
+        self.board = bridge.board
+        c.use([4])
+        bridge.turn = "in-progress"
+        c.start(bridge.turn)
+        bridge.correct(self.board.rows[6], "Revised")
+        req = next(iter(bridge.submissions))
+        bridge.server(encode(dict(id=req, result={"turnId": bridge.turn})))
+        self.assertEqual(c.focus, (6,))
+        self.add("One-shot result", 6)
+        c.finish(bridge.turn, True)
+        self.assertEqual(Composer(self.board).work, (4,))
+
     def test_closure_cycle_diamond_merge_and_browse(self):
         c = self.c
         c.use((4, 6, 4))

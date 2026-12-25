@@ -82,7 +82,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "graph-fixture",
                 "auto-pressure",
                 "derived-fixture",
+                "fork-work-fixture",
+                "join-work-fixture",
                 "Edit D03",
+                "Review D01",
             )
         ):
             row = dict(fixture, options=["Also export JSON", "Use JSON only"])
@@ -91,8 +94,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
             elif "Edit D01" in txt:
                 row = dict(id=1, revision=2, decision="Export CSV and JSON")
             batch = [] if "read-records" in txt or "auto-pressure" in txt else [row]
-            if "graph-fixture" in txt:
+            if "Review D01" in txt:
+                batch = [dict(id=1, revision=2, review="keep")]
+            elif "graph-fixture" in txt:
                 batch = graph_choices()
+            elif "fork-work-fixture" in txt:
+                batch = [
+                    dict(fixture, decision="Include local names", depends_on=[8]),
+                    dict(fixture, decision="Publish case aliases", depends_on=[8]),
+                ]
+            elif "join-work-fixture" in txt:
+                batch = [
+                    dict(fixture, decision="Ship a single manifest", depends_on=[9, 10])
+                ]
             elif "derived-fixture" in txt or "auto-pressure" in txt:
                 batch = [
                     dict(
@@ -329,6 +343,14 @@ def check_graph(thread):
     wait_for("Affects 3  D04 D05 D06")
     wait_for("> D03 Lowercase tags")
     send("Preserve tag case")
+    wait_for("Review impact")
+    wait_for("Downstream review · 3")
+    assert len(requests) == 12
+    key("Escape")
+    wait_for("Enter review")
+    key("Enter")
+    wait_for("Enter Apply")
+    key("Enter")
     assert review_ready.wait(5)
     wait_for("? 3 review")
     assert "decision_event" in json.dumps(requests[-1]["input"])
@@ -368,6 +390,24 @@ def check_graph(thread):
     key("Home")
     choose("Explore project", "Next key decision")
     wait_for("D03   ★ KEY · Main")
+    choose("Review changes")
+    wait_for("D04   kept")
+    wait_for("D05   retired")
+    wait_for("D06   changed")
+    key("Escape")
+    choose("More actions", "Explore alternatives")
+    wait_for("New alternative")
+    key("Enter")
+    wait_for("Describe an alternative")
+    send("Keep original tags as metadata")
+    wait_for("T01 saved locally")
+    key("Enter")
+    wait_for("Use decision only")
+    key("Down", "Enter")
+    wait_for("Review impact")
+    key("Escape", "Escape", "Escape")
+    wait_for("D03   ★ KEY · Main")
+    assert len(requests) == 14
     choose("More actions", "Remove key mark")
     wait_for("D03   DECISION · You")
     choose("More actions", "Let Main mark key decisions")
@@ -491,6 +531,8 @@ def projection(req):
 
 
 def check_derived():
+    working = "Chat only · " if portable else "Working · "
+    wait_for(working + "D08")
     wait_for("Suggested link")
     count = len(requests)
     send("/decisions")
@@ -507,6 +549,26 @@ def check_derived():
     assert "Suggested link" not in screen()
     assert len(requests) == count
     key("Escape")
+    wait_for(working + "D08")
+    send("fork-work-fixture")
+    wait_for(working + "D09 + D10")
+    if not portable:
+        # The currently running turn stays on D08, including tool follow-ups.
+        assert projection(requests[-1])["work"] == ["D08"]
+    send("join-work-fixture")
+    wait_for(working + "D11")
+    if portable:
+        assert "Include local names" in json.dumps(requests[-2]["input"][-6:])
+    else:
+        assert projection(requests[-1])["work"] == ["D09", "D10"]
+    send("read-next-position")
+    wait_for(f"Local response {count+5}")
+    if portable:
+        assert "Ship a single manifest" in json.dumps(requests[-1]["input"][-6:])
+    else:
+        context = projection(requests[-1])
+        assert context["work"] == ["D11"]
+        assert [d["id"] for d in context["choices"]] == ["D11", "D09", "D10", "D08"]
 
 
 def check_horizontal_scroll():
@@ -651,7 +713,7 @@ def test_compose():
     check_derived()
     send("/goal native-goal-probe")
     assert waiting.wait(12), "Expected an automatic /goal continuation"
-    assert projection(requests[-1])["work"] == ["D01"]
+    assert projection(requests[-1])["work"] == ["D11"]
     assert "Continue working toward the active thread goal" in json.dumps(
         requests[-1]["input"]
     )
@@ -925,9 +987,113 @@ def test():
     )
 
 
+def test_trial():
+    sys.path.insert(0, str(binary.parent.parent / "plugin"))
+    from board import Board
+    from components import Components
+    from trials import save, Trial, git
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Base",
+        ],
+        check=True,
+    )
+    start()
+    send("/decisions on")
+    wait_for("Pending")
+    send("create-item Parent chat sentinel")
+    wait_for("Local response 2")
+    check_exit()
+    tmux("kill-session", "-t", "test")
+    requests.clear()
+    board = Board(home, next((home / "decisions").iterdir()).name)
+    board.record(dict(decisions=[dict(fixture, decision="Parent-only detail")]))
+    trial = save(board, board.rows[1], "Use TSV in this trial", [], Components(board))
+    with (home / "config.toml").open("a") as config:
+        config.write(f'\n[projects."{trial.tree}"]\ntrust_level = "trusted"\n')
+    start("--trial", trial.token, reopen=True)
+    wait_for("Working · D01")
+    key("C-d")
+    wait_for("shell-returned", timeout=12)
+    tmux("kill-session", "-t", "test")
+    for i in range(2):
+        start("--trial", trial.token, reopen=True)
+        wait_for("Working · D01")
+        assert len(requests) == i
+        send(f"trial-message-{i}")
+        wait_for(f"Local response {i+1}")
+        payload = json.dumps(requests[-1]["input"])
+        assert (
+            "Use TSV in this trial" in payload and "Parent-only detail" not in payload
+        )
+        assert "Parent chat sentinel" not in payload
+        assert "trial-message-0" in payload
+        thread = Trial.find(home, trial.token).data["thread"]
+        assert thread and thread != board.thread
+        if i:
+            assert thread == initial
+        initial = thread
+        check_exit()
+        tmux("kill-session", "-t", "test")
+    (trial.tree / "result.tsv").write_text("name\tvalue\n")
+    git(trial.tree, "add", "result.tsv")
+    git(
+        trial.tree,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "Trial",
+    )
+    start("resume", board.thread)
+    send("/decisions")
+    wait_for("Enter Actions")
+    key("Home")
+    wait_for("T01   Use TSV in this trial")
+    choose("More actions", "Explore alternatives")
+    wait_for("New alternative")
+    key("Down", "Enter")
+    wait_for("Preview merge")
+    key("Down", "Down", "Enter")
+    wait_for("Stage files")
+    wait_for("result.tsv")
+    assert not (repo / "result.tsv").exists()
+    key("Enter")
+    wait_for("Decision review complete")
+    assert git(repo, "show", ":result.tsv") == b"name\tvalue\n"
+    assert "Review D01" in json.dumps(requests[-2]["input"][-1])
+    assert "trial-message-0" not in json.dumps(requests[-2]["input"])
+    board.refresh()
+    assert board.rows[1]["value"]["decision"] == "Use TSV in this trial"
+    assert not board.rows[1].get("needs_review")
+    key("Escape", "Escape")
+    wait_for("Local response 4")
+    check_exit()
+    print(
+        "PASS  isolated trial, exit before first message, resume, stage files and review in the original thread"
+    )
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).absolute()
     opts = sys.argv[2:]
+    trial_mode = "--test-trial" in opts
+    if trial_mode:
+        opts.remove("--test-trial")
     portable = "--portable" in opts
     if portable:
         opts.remove("--portable")
@@ -988,7 +1154,9 @@ trust_level = "trusted"
 """
     )
     try:
-        if compose or portable:
+        if trial_mode:
+            test_trial()
+        elif compose or portable:
             test_compose()
         else:
             test()

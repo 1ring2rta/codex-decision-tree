@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
-from context_selector import DecisionIndex, Reply, select_context
+from context_selector import DecisionIndex, Reply, follow_work, select_context
 
 
 class SelectionPolicy(unittest.TestCase):
@@ -87,6 +87,51 @@ class SelectionPolicy(unittest.TestCase):
         parents[0] = (10000,)
         plan = select_context(DecisionIndex(parents, {}), [10000])
         self.assertEqual(plan.order, tuple(range(10000, -1, -1)))
+        self.assertEqual(follow_work(parents, [0], [9999, 10000]), (9999, 10000))
+
+    def test_follow_parallel_tips_and_join_without_inheriting_origins(self):
+        parents = {
+            37: (),
+            39: (37,),
+            40: (39,),
+            41: (39,),
+            42: (),
+            43: (41, 42),
+            44: (),
+        }
+        self.assertEqual(follow_work(parents, [40], [41, 42]), (41, 42))
+        self.assertEqual(follow_work(parents, [41, 42], [43]), (43,))
+        self.assertEqual(follow_work(parents, [40], [42, 43, 41]), (43,))
+        self.assertEqual(follow_work(parents, [40, 41], [43]), (43, 40))
+        self.assertEqual(follow_work(parents, [40], [44]), (44,))
+        self.assertFalse(follow_work(parents, [], [43]))
+        self.assertEqual(follow_work(parents, [40], []), (40,))
+
+    def test_follow_loops_and_transitive_paths(self):
+        parents = {
+            "first": (),
+            "a": ("b", "first"),
+            "b": ("a",),
+            "middle": ("b",),
+            "last": ("middle", "missing"),
+            "other": (),
+        }
+        self.assertEqual(follow_work(parents, ["first"], ["b", "a"]), ("b", "a"))
+        self.assertEqual(
+            follow_work(parents, ["first", "other"], ["a", "last"]), ("last", "other")
+        )
+        self.assertEqual(
+            follow_work(parents, ["first", "note"], ["last", "missing"]),
+            ("last", "note"),
+        )
+
+    def test_follow_single_step_skips_dependency_walk(self):
+        class NoWalk(dict):
+            def __getitem__(self, key):
+                raise AssertionError("walking the map for a single step")
+
+        parents = NoWalk(first=(), next=("first",))
+        self.assertEqual(follow_work(parents, ["first"], ["next"]), ("next",))
 
 
 if __name__ == "__main__":

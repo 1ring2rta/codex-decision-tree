@@ -595,7 +595,8 @@ class Terminal:
                 pasted, _, self.keys = self.paste.partition(PASTE_END)
                 self.paste = None
                 if self.panel.focus:
-                    self.panel.key(" ".join(pasted.splitlines()))
+                    if not self.panel.dialog:
+                        self.panel.key(" ".join(pasted.splitlines()))
                 else:
                     self.track_text(pasted)
                     self.send(PASTE + pasted + PASTE_END)

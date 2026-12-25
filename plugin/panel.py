@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from board import processed
+from board import clean, processed
 from bridge import ERRORS
 from graph import Graph, tag, is_key
 from compose import Composer
@@ -113,11 +113,11 @@ class Panel:
 
     def select(self, board):
         self.project = None
+        self.dialog = None
         self.board = board
         self.stock_requested = False
         self.parts = Components(board) if board else None
         self.last_node = None
-        self.last_edit = []
         self.action = "Edit"
         self.visible = bool(board and board.enabled)
         self.focus = self.history = False
@@ -327,22 +327,17 @@ class Panel:
         return rows
 
     def review_status(self, number):
-        if len(self.last_edit) < 2 or self.last_edit[0]["id"] != number:
+        from impact import outcome
+
+        before = self.board.review_before(number)
+        if len(before) < 2:
             return ""
         counts = {}
-        for old in self.last_edit[1:]:
+        for old in before[1:]:
             row = self.board.rows.get(old["id"])
             if not row:
                 continue
-            state = (
-                "retired"
-                if row.get("retired")
-                else (
-                    "pending"
-                    if row.get("needs_review") or row.get("correction")
-                    else "changed" if row["value"] != old["value"] else "kept"
-                )
-            )
+            state = outcome(old, row)
             counts[state] = counts.get(state, 0) + 1
         return "   ".join(f"{count} {name}" for name, count in counts.items())
 
@@ -357,12 +352,27 @@ class Panel:
                 if n != self.target:
                     self.also.append((n, self.board.rows[self.parts.root(n)]))
         self.action = action
-        options = row["value"].get("options") if action == "Edit" else None
+        options = row["value"].get("options") if action in ("Edit", "Trial") else None
         self.options = Picker([*options, "Other"]) if options else None
         self.text, self.pos = "", 0
 
+    def send_edit(self, before, text):
+        self.bridge.correct(before[0], text, expected=before)
+        self.message = "Edit sent"
+        self.editing = self.dialog = None
+        self.text = ""
+
+    def confirm_edit(self):
+        return self.action == "Edit" and (
+            is_key(self.editing) or bool(self.affected(self.editing["id"]))
+        )
+
     def editor(self, key):
         if key in (ESC, "\x03"):
+            if self.action == "Trial":
+                from trial_view import Alternatives
+
+                self.dialog = Alternatives(self, self.editing)
             self.editing = self.options = None
             self.text = ""
         elif self.options:
@@ -372,9 +382,30 @@ class Panel:
                 self.text = "" if choice == "Other" else choice
                 self.pos = len(self.text)
         elif key == ENTER:
+            if self.action == "Trial":
+                from trial_view import Alternatives
+                from trials import save
+
+                trial = save(
+                    self.board, self.editing, self.text, self.project.picks, self.parts
+                )
+                self.dialog = Alternatives(self, self.editing, trial.number)
+                self.editing = None
+                self.text = ""
+                self.message = f"{trial.name} saved locally"
+                return
             if self.action == "Edit":
-                self.last_edit = self.bridge.correct(self.editing, self.text)
-                self.message = "Edit sent"
+                from impact import Impact
+
+                text = clean(self.text, 1200)
+                self.board.refresh()
+                before = self.board.impact(self.editing)
+                self.tree()
+                if self.confirm_edit():
+                    self.dialog = Impact(self, before, text)
+                else:
+                    self.send_edit(before, text)
+                return
             else:
                 if self.action == "Add":
                     node = self.parts.add(self.target, self.editing, self.text)
@@ -463,6 +494,10 @@ class Panel:
     def key(self, key):
         self.message = ""
         try:
+            if self.dialog:
+                self.dialog.key(self, key)
+                self.repaint()
+                return
             if self.project:
                 self.project.key(key)
                 self.repaint()
@@ -582,6 +617,7 @@ class Panel:
                 "Ask": "Ask a question or describe the next task…",
                 "Edit": "What should change?",
                 "Add": "Add a note or file path…",
+                "Trial": "Describe an alternative decision…",
             }[self.action]
             block.append((INPUT + DIM, " " + prompt))
         else:
@@ -707,6 +743,8 @@ class Panel:
 
     def render(self, height, cols):
         self.caret = None
+        if self.dialog:
+            return self.dialog.render(self, height, cols)
         board = self.board
         enabled = board.enabled
         rows = self.tree()
@@ -715,7 +753,18 @@ class Panel:
         state = "● ON" if enabled else "OFF · read-only"
         rule = (RULE, "─" * cols)
         top = [
-            (ACCENT if self.focus else BOLD, pair("Decisions", state, cols)),
+            (
+                ACCENT if self.focus else BOLD,
+                pair(
+                    (
+                        f"Decisions · Trial T{board.trial:02}"
+                        if board.trial
+                        else "Decisions"
+                    ),
+                    state,
+                    cols,
+                ),
+            ),
             (
                 DIM,
                 pair(
@@ -780,6 +829,8 @@ class Panel:
         if self.editing:
             bottom, cursor = self.editor_lines(height, cols)
             send = "Enter send to Main" if cols >= 29 else "Enter send"
+            if self.confirm_edit():
+                send = "Enter review"
             if self.options:
                 send = "Enter preview"
             if height >= 8:
