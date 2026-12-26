@@ -2,7 +2,43 @@
 
 Explore a project through the choices Codex made on your behalf. The full-screen map lets you follow a dependency, compare ideas and continue from a specific decision. A compact sidebar keeps pending choices within reach in the official Codex CLI on Linux. It runs locally. The portable launcher uses the official CLI. An optional private App Server lets the map shape each model request, including automatic goal continuations.
 
-[Upstream feature proposal](https://github.com/openai/codex/issues/70469) · [Install](#install) · [Decision graph](#decision-graph) · [Controls](#controls) · [Compatibility](#compatibility) · [Tests](#tests)
+[Quick start](#quick-start) · [Upstream feature proposal](https://github.com/openai/codex/issues/70469) · [Install](#install) · [Decision graph](#decision-graph) · [Controls](#controls) · [Compatibility](#compatibility) · [Tests](#tests)
+
+## We held out the wrong thing
+
+I got **98.48%** validation accuracy with logistic regression. Then I noticed the first entry in the decision sidebar.
+
+> D01 · Split by window
+
+I’d asked Codex to train an activity classifier on [UCI HAR](https://doi.org/10.24432/C54S4K). I’d left out who would be carrying the phone.
+
+![Codex CLI with the decision sidebar open. D01 splits recordings by window, so the same user can appear in training and validation.](docs/validation/assets/sidebar.png)
+
+Each row covers 2.56 seconds of motion. With a random split, part of my walk could teach the model how to recognize the rest of my walk. I wanted to know how well it would work for someone who’d just installed the app.
+
+We built **Codex Decision Tree** so I could go back to that choice. I opened `/decisions`, selected D01 and chose **Edit decision**.
+
+> Split by person. Hold out three people per fold.
+
+Codex dropped the window shuffle. The 561 features and the scoring rule stayed the same.
+
+![The revised graph shows the split by person, the original accuracy metric and the original features. The shuffle has been retired.](docs/validation/assets/after.png)
+
+I retrained the model. Across the same 7,352 windows, accuracy fell to **93.85%**.
+
+Participant 14 had 59 windows labeled “walking.” The first model got 57 right. Once I held that person out, the classifier called **all 59** “upstairs.”
+
+![Participant 14. Correct walking predictions fell from 57 out of 59 to zero.](docs/validation/assets/walks.png)
+
+I checked the other 20 participants. Between them they had 1,167 walking windows.
+
+The model didn’t call a single one “upstairs.”
+
+*[UCI HAR](https://doi.org/10.24432/C54S4K) by Reyes-Ortiz et al. ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Terminal replay with scripted replies. Scores from the [training run](docs/validation/).*
+
+[Download the interactive article](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/article.html) · [PDF](docs/validation/article.pdf) · [Reproduce the results](docs/validation/)
+
+## Quick start
 
 Start with `/decisions`. Choose **Turn on tracking** in an empty map, then describe your project in chat. Reopen the map with `/decisions`. Move with the **arrow keys**, press **Enter** for actions and **Esc** to go back.
 
