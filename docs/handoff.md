@@ -159,12 +159,21 @@ fresh=$(mktemp)
 
 The new assignment is `current`. It carries `result_status: "withdrawn"` without the old score. Pass this packet to the next worker. After review, use `--attach "$fresh"` with the withdrawn plan.
 
+### While a worker is running
+
+Suppose you start `--attach` and wait for a worker to send a line on stdin. If you pause scoring in the plan file before the line arrives, the command refuses the result. If you pause only the independent labels task, the score can still come back. The returned standalone plan keeps that pause.
+
+With a regular plan file, the command checks the assignment after receiving the packet and summary, then again after any file checks. An edit during a saved-thread write rolls back the result and its pending reviews together. The command retries against the updated plan. If edits continue, run `--check` again. The command cannot lock an external plan against changes after its last comparison.
+
+A plan read from stdin or a pipe is a single snapshot. For `--recheck`, pass a regular plan file or `-` for stdin. Use stdin for only one of the plan, packet and summary.
+
 ### Check the actual files
 
 Run `--verify-inputs` only with a trusted current plan, from the corresponding project root. It works with `--check` and `--attach`. The command first requires a current assignment, then opens the distinct `allowed_read` files on that path. It ignores citations, old patch locations, output directories and paths supplied only by the returning packet.
 
 * Pin each regular file with `sha256`. For a ZIP, supply the archive digest, an individual digest for every selected member, or both. A whole-file check streams all archive bytes. The member check decompresses only the exact names listed. With member digests alone, unrelated members can change.
 * `checked_by` shows which digest covered each member. The check supports stored and deflated ZIP entries. Encrypted entries, duplicate names for a selected member, symlinks, changed contents, missing digests and empty read scopes cannot pass.
+* Once the last input has been read, the command checks each file's identity again without hashing its contents twice. If a file was replaced while another was being read, the check returns `unverified`. Retry with the current files.
 * Verification describes the bytes observed during the check. It cannot freeze files or establish that the worker used them correctly. Inspect the answer before accepting it. Ordinary model requests never re-open these inputs.
 
 ### Use a saved thread
@@ -178,6 +187,8 @@ Run from the project directory so historical file hints match the working direct
 ```
 
 The graph must be enabled under the current `CODEX_HOME`. The command reads the thread’s local board, leaves the working position alone and exits without launching Codex. It follows the same decision and quotation selector used by Main. A pending edit or review holds dependent paths. A note brings its ancestors. A discussion with sources outside the selection gets a status in place of its contents. Joint patch hints require all their sources.
+
+Suppose someone [moves the reference ahead of the metric](../tests/return_order.py) while a worker draws a chart. Main and new workers see the reference first. The original assignment still passes `--check`. The check rebuilds it from the live graph in the order the worker saw. Removing the reference, changing a score or moving the output directory still requires a fresh check. Standalone JSON plans keep their declared order.
 
 To save a result for Main, send a **decision** assignment. A note or discussion can contain narrower material, so a `C` assignment cannot publish a result to its parent. Use the following example only on a thread where D04 actually represents the calculation.
 
@@ -203,6 +214,23 @@ current=$(mktemp)
 Changing a prerequisite, user rule or earlier result can make a later summary inapplicable. The [request selector](context-selector.md#returned-results) also updates which earlier replies a native request can use. The portable mode keeps the official conversation history.
 
 If you withdraw a score while Main is preparing a decision that depends on it, the [write check](context-selector.md#if-an-input-changes-while-main-is-working) rejects the whole batch. Main can reconsider it with the updated inputs. The label audit can keep moving on its own branch.
+
+### Open the changed inputs
+
+In [this example](../tests/return_changes.py), D05 is a chart and D06 is a label audit. While the chart is being drawn, the target on D03 changes from 90% to 94%. Checking the original assignment points to the report on D03. The versions of D04 and D05 also changed because they depend on D03.
+
+Now issue a new assignment and change a rounding rule on D02 and D04. The score on D02 needs to be calculated again. In a terminal, the check prints a shortcut below the JSON. Here `$thread` stands for the saved thread ID.
+
+```text
+D05 · User rules D02, D04 · Reports D02 · Preview current inputs
+  bin/codex-decision-tree --at $thread/D02+D04
+```
+
+Opening the address previews both cards. D05 and D06 remain the working points until you send an ordinary message. The audit can continue independently.
+
+For scripts, read `preview_at` from the JSON when `--check` exits with status 1 and reports `changed`. Each entry in `changes` names a field. Where possible, `owners` lists the cards in the current selection. On reports, `added` and `unavailable` distinguish arrivals and losses from replacements. `path_versions` comes last. IDs outside the selection contribute only to a count.
+
+The preview opens the assigned card if a rule applies to the whole project, more than eight inputs changed or the check cannot identify a source. Standalone plans and mismatched threads or workspaces have no preview address. A preview never accepts a result.
 
 ### When a saved choice uses a result
 
@@ -238,6 +266,8 @@ Suppose D02 holds the measured score and D03 interprets it. Main receives the sc
 Open **Review changes** on D05 and choose **Continue review**. Main can revise the axis under D05, keep it if it stands independently, or retire it. A fresh score alone never settles the review. If Main relies on a replacement measurement, it cites that version in a full decision update.
 
 Resume the same thread in another working directory and the axis reads **Unavailable here** in Context. The other directory can have its own D02 score. D06 still applies. Return to the original directory and the axis comes back at the same revision if its score is still valid. Changing directories alone never opens a review.
+
+For a saved thread, `blocked[].by` lists the decisions that need a report from elsewhere and any joins you can repair here. A hundred later cards that inherit the same hold add no copies of that reason. Explicit pauses, waits for evidence and separate pending reviews still appear. [Follow one long path](../tests/workspace_blockers.py) and check that the independent worker gets the same packet as when selected alone.
 
 This works in saved threads in both modes. It depends on Main citing the results it actually used. Choices without citations, including those written by older clients, keep their existing behavior. The graph never infers a citation from matching numbers. These checks govern graph selection. Historic tool messages and the portable chat history remain in the thread. [Follow the terminal test](../tests/cited_result.py) across directories, withdrawal, compaction, restart and repair.
 

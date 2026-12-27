@@ -848,6 +848,80 @@ class ReviewReports(ReviewProject):
             self.assertEqual(board.seq, seq)
         self.assertEqual(self.reports(self.call(review_id=receipt)), [("D03", REPORT)])
 
+    def test_mixed_review_reads_only_local_files_quotes_and_prerequisites(self):
+        other = self.root / "copy"
+        other.mkdir()
+        local_rule = "Label every column."
+        held_rule = "Verify every exported record."
+        input_rule = "Compare against the reference file."
+        self.seed(
+            dict(quote=local_rule, nodes=[2]),
+            dict(quote=held_rule, nodes=[4]),
+            dict(quote=input_rule, nodes=[3]),
+        )
+        self.accept()
+        self.cite()
+        original = self.board
+        self.b.cwd = self.cwd = other
+        self.b.select(self.thread)
+        self.b.tracking = True
+        b = self.board = self.b.board
+        self.c = self.b.composer
+        # A local path can predate a cross-directory citation. It must not
+        # become a file hint for the other checkout's part of a review.
+        self.save("caption.py", "available", (2,))
+        self.save("export.py", "held", (4,))
+        self.save("shared.py", "shared", (2, 4))
+        self.begin("chat", (self.other,))
+        (summary,) = self.call(self.replace(1, "Hold out entire households"))["reviews"]
+        owner = summary["review_id"]
+        self.assertEqual(summary["review"][1]["reason"], "other_workspace")
+        self.assertNotIn("Exporter", str(summary))
+        packet = self.call(review_id=owner)
+        files = self.call(patch_cursor=packet["patch_cursor"])
+        self.assertEqual(
+            files["past_patches"], [dict(path="caption.py", nodes=["D02"])]
+        )
+        rules = self.call(intent_cursor=packet["intent_cursor"])
+        self.assertEqual([r["quote"] for r in rules["intents"]], [local_rule])
+        current = self.call(review_cursor="current")["open_reviews"]
+        self.assertEqual(current[0]["unavailable_count"], 1)
+        self.finish()
+        ui = SimpleNamespace(board=b, message="")
+        dialog = Impact(ui, b.review_before(1))
+        self.assertIn("Continue review", dialog.footer(ui, 60))
+        params = {}
+        launch = self.b.repair_event(params, b.rows[1], dialog.pending(ui))
+        extra = params["additionalContext"]
+        event = json.loads(extra["decision_event"]["value"])
+        self.assertEqual(event["unavailable_count"], 1)
+        self.assertEqual(event["review_count"], 2)
+        self.assertEqual(event["review"], [dict(id=2, revision=2)])
+        state = json.loads(extra["decision_continuity"]["value"])
+        self.assertEqual([r["id"] for r in state["before_review"]], [2])
+        self.assertEqual(state["past_patches"], files["past_patches"])
+        self.assertIn(local_rule, str(state))
+        for text in (
+            held_rule,
+            input_rule,
+            "shared.py",
+            "export.py",
+            "Exporter",
+            REPORT,
+        ):
+            self.assertNotIn(text, str((params, packet, files, rules)))
+        self.b.turn = "continue"
+        self.b.start_review("continue", launch)
+        self.call(self.keep(2))
+        self.assertEqual(self.call(review_cursor="current")["open_reviews"], [])
+        self.assertEqual(self.call(review_id=owner).keys(), {"total", "records"})
+        self.assertNotIn("Continue review", dialog.footer(ui, 60))
+        with self.assertRaisesRegex(ValueError, "original working directory"):
+            self.b.repair_event({}, b.rows[1], dialog.pending(ui))
+        original.refresh()
+        self.assertEqual(original.reviews.pending(1), [4])
+        self.assertEqual(original.rows[4]["result_refs"], b.rows[4]["result_refs"])
+
     def test_review_cursor_shows_only_citations_on_the_current_path(self):
         self.accept()
         other = self.add_choice("Independent check")

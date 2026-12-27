@@ -24,6 +24,8 @@ def describe(n, row):
     """Only show the current choice. A preview cannot supply a cited result."""
     item = dict(id=label(n), revision=row["revision"])
     if row.get("result_hold"):
+        if ref := row.get("workspace_repair"):
+            item["workspace_repair"] = ref.copy()
         return dict(item, status="unavailable")
     if row.get("needs_review"):
         return dict(item, status="needs_review")

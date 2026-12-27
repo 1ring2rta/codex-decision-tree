@@ -174,16 +174,30 @@ class ContextPreview:
         roots = {view.parts.root(n) for n in self.nodes}
         entries, review, details, unavailable = [], [], [], []
         visible = inline_nodes(data)
+        blockers = {
+            view.parts.root(work): causes
+            for work, causes in plan.selection.work_blockers.items()
+        }
         for n, item in zip(visible, data["choices"]):
             status = item.get("status")
             value = view.board.rows[n]["value"]
             if status == "unavailable":
                 unavailable.append(item["id"])
-                text = (
-                    "Result in original directory"
-                    if item.get("reason") == "other_workspace"
-                    else "Result changed"
-                )
+                if "workspace_repair" in item:
+                    text = "Repair dependencies"
+                elif item.get("workspace_source"):
+                    text = "Cites a report in another directory"
+                elif n in blockers:
+                    text = "Blocked by " + names(blockers[n], 20)
+                elif item.get("reason") == "other_workspace":
+                    cause = view.board.workspace_paths.nearest.get(n)
+                    text = (
+                        f"Blocked by {label(cause)}"
+                        if cause
+                        else "Result in original directory"
+                    )
+                else:
+                    text = "Result changed"
                 shade = REVIEW
             elif status == "needs_review":
                 review.append(n)
@@ -480,6 +494,8 @@ class ContextPreview:
         if size:
             counts.append(f"{size} decision" + ("" if size == 1 else "s"))
             counts.append(f"{len(ui.candidates)} pending")
+        if ui.held:
+            counts.append(f"{len(ui.held)} unavailable")
         if ui.review_count:
             counts.append(f"{ui.review_count} to review")
         if pending := view.board.intent_reviews:
@@ -624,7 +640,9 @@ class ContextPreview:
             origin = view.board.rows[source]
             value = origin["value"]
             caption = value.get("title") or value["decision"]
-            if origin.get("needs_review"):
+            if source in ui.held:
+                caption = "Original working directory"
+            elif origin.get("needs_review"):
                 caption = "Also awaiting review"
             notes.append((REVIEW, f"Review from {label(source)}   " + caption))
         if view.node > 0 and (receipt := ui.review_status(view.node)):

@@ -196,6 +196,13 @@ TOOL = {
                 "minimum": 0,
                 "description": "Read decisions=[] with after_id=0 for the map, or add review_id for one review. Continue with next_after_id until absent. Finish any record_cursor before relying on that choice.",
             },
+            "workspace_repair": {
+                "type": "object",
+                "description": "With decisions=[] alone, copy workspace_repair from an unavailable join. Preview IDs to keep, connect directly or disconnect in this directory. Finish record_cursor pages before comparing. A read changes nothing. Apply only on explicit user request.",
+                "properties": REFERENCE,
+                "required": ["id", "revision"],
+                "additionalProperties": False,
+            },
             "record_cursor": {
                 "type": "string",
                 "maxLength": 32,
@@ -308,7 +315,7 @@ TOOL = {
             "decision_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": "With decisions=[] alone, read choices, cited agent_results and remaining dependencies. Follow decision_cursor until absent. Prerequisites in a review are read-only. Only its pending choices may cite review_only results.",
+                "description": "With decisions=[] alone, read choices, cited agent_results, work_blockers and remaining dependencies. Follow decision_cursor until absent. Prerequisites in a review are read-only. Only its pending choices may cite review_only results.",
             },
             "intent_cursor": {
                 "type": "string",
@@ -341,7 +348,7 @@ TOOL = {
             "review_id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "With decisions=[] and review_id, read pending records. Continue via after_id=next_after_id. Read prerequisites in live_context or via decision_cursor. lost_results identifies citations that no longer support that choice, even if a newer report has the same ID. All pages share one intent_cursor. intent_batch supplies its first page when present. Chat rewrites can supply patch_cursor. Only pending records can be resolved by review_id.",
+                "description": "With decisions=[] and review_id, read pending records. Continue via after_id=next_after_id. Long reviews group other_workspace records under unavailable_count and unavailable_example. Return to the original directory to resolve them. Read prerequisites in live_context or via decision_cursor. lost_results identifies citations that no longer support that choice, even if a newer report has the same ID. All pages share one intent_cursor. intent_batch supplies its first page when present. Chat rewrites can supply patch_cursor. Only pending records can be resolved by review_id.",
             },
         },
         "required": ["decisions"],

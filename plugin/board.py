@@ -28,7 +28,7 @@ from context_pages import (
 from context_selector import review_prerequisites
 from decision_index import cited_reports, lost_results
 from patch_paths import PathIndex
-from record_pages import RecordPages
+from record_pages import RecordPages, preview_repair
 from workspaces import WorkspacePaths
 from graph import (
     Graph,
@@ -588,7 +588,7 @@ class Board:
                 row = self.rows[n]
                 if not row.get("needs_review") and not row.get("correction"):
                     rows[n] = dict(row, needs_review=True, result_hold="result_changed")
-        return self.hold_foreign(rows, self.workspace_paths.held), lost
+        return self.hold_foreign(rows, self.workspace_paths), lost
 
     @cached_property
     def workspace_paths(self):
@@ -597,17 +597,37 @@ class Board:
         )
 
     @staticmethod
-    def hold_foreign(rows, held):
+    def hold_foreign(rows, paths):
         """A review already in progress does not transfer to another checkout."""
-        if not held:
+        if not paths.held:
             return rows
         visible = rows.copy()
-        for n in held:
-            if not rows[n].get("correction"):
-                visible[n] = dict(
-                    rows[n], needs_review=True, result_hold="other_workspace"
-                )
+        for n in paths.held:
+            # An unfinished correction needs its original inputs too. Preserve
+            # the edit, revision and receipt in the shared journal.
+            visible[n] = dict(rows[n], needs_review=True, result_hold="other_workspace")
+            if n in paths.foreign:
+                visible[n]["workspace_source"] = True
+        for n in paths.repairable:
+            visible[n]["workspace_repair"] = dict(id=n, revision=rows[n]["revision"])
         return visible
+
+    def workspace_repair(self, number, revision):
+        """Read only the public edges of a repairable decision at this revision."""
+        self.refresh()
+        self.check(number, revision)
+        plan = self.workspace_paths.plan(number)
+        if plan is None:
+            raise ValueError("No workspace repair for this decision here.")
+        return plan
+
+    def local_pending(self, source):
+        """Only actionable choices contribute inputs to this review here."""
+        pending = self.reviews.pending(source)
+        if not self.foreign_citations:
+            return pending
+        held = self.workspace_paths.held
+        return [n for n in pending if n not in held]
 
     def check_review_workspace(self, number, *, edit=None):
         if not self.foreign_citations or number not in self.workspace_paths.held:
@@ -910,7 +930,10 @@ class Board:
     @cached_property
     def record_pages(self):
         return RecordPages(
-            self.selection_rows, self.review_losses, repair=self.workspace_paths.repair
+            self.selection_rows,
+            self.review_losses,
+            stored=self.rows,
+            repair=self.workspace_paths.repair,
         )
 
     def check_review_changes(self, review, changes, *, explicit_id):
@@ -946,7 +969,7 @@ class Board:
                 return page.read_results
             # A navigation change can rotate every cursor. Intersect what
             # Main read with what this receipt would still return today.
-            pending = self.reviews.pending(source)
+            pending = self.local_pending(source)
             inputs = review_prerequisites(LiveParents(self.rows), (source, *pending))
             return page.matching_results(
                 self, cited_reports(self, source, pending, inputs)
@@ -1053,6 +1076,20 @@ class Board:
             raise ValueError(
                 "Use reply_cursor or compare_replies in the active native request"
             )
+        if "workspace_repair" in args:
+            ref = args["workspace_repair"]
+            if (
+                set(args) != {"decisions", "workspace_repair"}
+                or args["decisions"] != []
+                or not isinstance(ref, dict)
+                or set(ref) != {"id", "revision"}
+                or any(type(v) is not int or v <= 0 for v in ref.values())
+            ):
+                raise ValueError(
+                    "Use decisions=[] and workspace_repair with id and revision alone"
+                )
+            plan = self.workspace_repair(ref["id"], ref["revision"])
+            return preview_repair(self, plan)
         if "record_cursor" in args:
             if set(args) != {"decisions", "record_cursor"} or args["decisions"] != []:
                 raise ValueError("Use decisions=[] and record_cursor alone")
@@ -1470,8 +1507,16 @@ class Board:
                 if len(groups) > 32:
                     result["omitted_review_count"] = len(groups) - 32
                     groups = dict(list(groups.items())[:32])
-                held = set(affected_by_inputs(rows, self.foreign_citations))
-                visible = self.hold_foreign(rows, held)
+                visible = rows
+                if self.foreign_citations:
+                    local = {
+                        n
+                        for n in (self.citing | cited) - self.foreign_citations
+                        if rows[n].get("result_refs") and not rows[n].get("retired")
+                    }
+                    visible = self.hold_foreign(
+                        rows, WorkspacePaths(rows, local, self.foreign_citations)
+                    )
                 result["reviews"] = review_summaries(visible, groups, losses=lost)
             # A no-op metadata edit can share a batch with a change to
             # the card's inputs. Return a usable revision for its last write.

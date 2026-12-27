@@ -37,9 +37,11 @@ jobs:
           python3 -IS tests/branch_test.py
           python3 -IS tests/graph_request.py
           python3 -IS tests/handoff_test.py
+          python3 -IS tests/handoff_changes_test.py
           python3 -IS tests/result_test.py
           python3 -IS tests/workspace_paths_test.py
           python3 -IS tests/verify_inputs_test.py
+          python3 -IS tests/plan_file_test.py
           python3 -IS tests/recall.py
           python3 -IS tests/reply_detail_test.py
           python3 -IS tests/patch_path_test.py
@@ -221,3 +223,15 @@ jobs:
           python3 tests/review_reconnect.py bin/codex --portable --settled --enable code_mode_only
           python3 tests/terminal.py bin/codex --portable
           python3 tests/terminal.py bin/codex --test-resume
+          python3 tests/workspace_review.py bin/codex --compose --portable
+          python3 tests/workspace_review.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/workspace_repair.py bin/codex --compose --portable
+          python3 tests/workspace_repair.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/workspace_blockers.py bin/codex --compose --portable
+          python3 tests/workspace_blockers.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/workspace_routes.py bin/codex --compose --portable
+          python3 tests/workspace_routes.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/return_order.py bin/codex --compose --portable
+          python3 tests/return_order.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/return_changes.py bin/codex --compose --portable
+          python3 tests/return_changes.py bin/codex --compose --portable --enable code_mode_only

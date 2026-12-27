@@ -1135,6 +1135,59 @@ class Results(unittest.TestCase):
         accept("a", None)
         self.assertEqual(active(), set())
 
+    def test_reorder_two_joins_including_a_cycle_while_a_result_is_in_flight(self):
+        b = self.board
+        b.record(
+            dict(
+                decisions=[
+                    choice("Compare fits", 9, 10),
+                    choice("Estimate weights", 8),
+                    choice("Check residuals", 8),
+                    choice("Plot on the cover", 8, 7),
+                ]
+            )
+        )
+        self.plan["work"] = ["D08", "D09", "D10", "D11"]
+        self.summary("D09", "Initial weights")
+        self.summary("D10", "Residuals")
+        fit, cover = self.send("D08"), self.send("D11")
+        original = deepcopy(fit)
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=8, revision=1, depends_on=[10, 9]),
+                    dict(id=11, revision=1, depends_on=[7, 8]),
+                ]
+            )
+        )
+        live = self.send("D08")
+        self.assertEqual(live["agent_results"], fit["agent_results"][::-1])
+        self.assertEqual(check(self.plan, cover)["status"], "current")
+        self.assertEqual(check(self.plan, fit)["status"], "current")
+        self.assertEqual(self.send("D08"), live)
+        self.assertEqual(original, fit)
+        for field in ("agent_results", "choices", "dependency_groups"):
+            invalid = deepcopy(fit)
+            invalid[field].append(invalid[field][0])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                change_result(self.plan, invalid, "Duplicate")
+        for parents in ([{}, "D10"], ["D10", "D10"], ["D09", "D11"], "D09"):
+            invalid = deepcopy(fit)
+            invalid["choices"][0]["depends_on"] = parents
+            with self.assertRaisesRegex(ValueError, "changed"):
+                change_result(self.plan, invalid, "Changed graph")
+        invalid = deepcopy(fit)
+        invalid["agent_results"].reverse()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            change_result(self.plan, invalid, "Reordered evidence only")
+        change_result(self.plan, fit, "Compared")
+        self.assertEqual(check(self.plan, cover)["status"], "changed")
+        self.summary("D10", "Updated residuals")
+        self.assertEqual(
+            [r["text"] for r in self.send("D08")["agent_results"]],
+            ["Updated residuals", "Initial weights"],
+        )
+
     def test_saved_cycle_replacement_and_paged_reads(self):
         b = self.board
         b.record(dict(decisions=[choice("Score", 9), choice("Fit weights", 8)]))

@@ -28,6 +28,10 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Confirming a choice after its dependencies change | `plugin/reviews.py`, `graph.py`, `board.py` | `python3 -IS tests/review_reconnect_test.py` and `python3 tests/review_reconnect.py bin/codex --local --strict` |
 | Changing an approved rule’s inputs | `plugin/graph.py`, `reviews.py` | `python3 tests/review_reconnect.py bin/codex --settled --strict` |
 | Opening the thread in another directory | `plugin/workspaces.py`, `board.py`, `trials.py` | `python3 -IS tests/workspace_paths_test.py` and `python3 tests/cited_result.py bin/codex --compose` |
+| Resuming a mixed review after compaction | `plugin/record_pages.py`, `compose.py`, `impact.py` | `python3 tests/workspace_review.py bin/codex --compose` |
+| Repairing an older join across working directories | `plugin/workspaces.py`, `board.py`, `impact.py` | `python3 tests/workspace_repair.py bin/codex --compose` |
+| Tracing a blocked path and handing off independent work | `plugin/context_selector.py`, `workspaces.py`, `handoff.py` | `python3 tests/workspace_blockers.py bin/codex --compose` |
+| Matching each selected export to its blocking inputs | `plugin/context_selector.py`, `compose.py`, `context_pages.py` | `python3 tests/workspace_routes.py bin/codex --compose` |
 | Retrying a stale approval in an open review | `plugin/board.py`, `bridge.py`, `impact.py` | `python3 -IS tests/review_stale_test.py` and `python3 tests/review_stale.py bin/codex --edit --strict` |
 | Changing a shared user rule during review | `plugin/intent.py`, `board.py`, `compose.py` | `python3 -IS tests/review_constraint_test.py` and `python3 tests/review_constraint.py bin/codex --graph` |
 | Resuming a review from a downstream card | `plugin/context_selector.py`, `context_pages.py`, `actions.py` | `python3 tests/review_path.py bin/codex` |
@@ -45,6 +49,9 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Changing a shared rule on one branch | `plugin/intent.py`, `compose.py`, `trials.py` | `python3 tests/branch_intent.py bin/codex` |
 | Withdrawal and reinstatement after compaction | `plugin/intent.py`, `compose.py`, `board.py` | `python3 tests/release_history.py bin/codex` |
 | Inspecting or rechecking a single assignment | `plugin/handoff.py`, `context_selector.py` | `python3 -IS tests/handoff_test.py` and the [offline example](docs/handoff.md) |
+| Reordering inputs while a worker runs | `plugin/handoff.py` | `python3 tests/return_order.py bin/codex --compose` with and without `--portable` |
+| Opening the inputs that changed during a task | `plugin/handoff_changes.py`, `handoff.py` | `python3 -IS tests/handoff_changes_test.py` and `python3 tests/return_changes.py bin/codex --compose` with and without `--portable` |
+| Editing a plan during a return or withdrawal | `plugin/handoff.py` | `python3 -IS tests/plan_file_test.py` |
 | Returning evidence to the next model request | `plugin/agent_results.py`, `compose.py`, `context_pages.py` | `python3 -IS tests/result_test.py` and `python3 tests/return_result.py bin/codex --compose` |
 | Revisiting a choice after its evidence changes | `plugin/decision_index.py`, `board.py`, `graph.py` | `python3 -IS tests/result_test.py` and `python3 tests/cited_result.py bin/codex --compose` with and without `--portable` |
 | Checking selected files after a result was accepted | `plugin/verify_inputs.py`, `handoff.py` | `python3 -IS tests/verify_inputs_test.py` and `python3 tests/recheck_result.py bin/codex --compose --portable` |

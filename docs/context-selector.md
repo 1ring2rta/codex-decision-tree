@@ -47,13 +47,46 @@ After a commit, replacing or withdrawing a result can reopen a cited choice and 
 
 The map belongs to a thread. Accepted results belong to a working directory within that thread. Opening the same thread elsewhere temporarily marks a cited choice and its causal descendants as `unavailable` with reason `other_workspace`. A preview, a page read and a handoff all use this view without changing the map.
 
+On a blocked path, Main sees the working cards and cited inputs first. The selector then brings forward one cause per affected endpoint, followed by the available choices. It follows dependencies to the nearest decision that cites a report from another directory (`workspace_source`) or offers a repair (`workspace_repair`). At equal distance it prefers a repair, then the lower ID. Shared causes appear once. If the cause needs a page, `decision_cursor` brings its prerequisites forward too. Every selected dependency remains reachable.
+
+The [export example](../tests/workspace_routes.py) has three exports and one independent task. Each export inherits a different set of blockers. A short selection could look like this.
+
+```json
+{
+  "work": ["D10", "D11", "D12", "D05"],
+  "work_blockers": [
+    {"id": "D10", "by": ["D03"]},
+    {"id": "D11", "by": ["D06"]},
+    {"id": "D12", "by": ["D06", "D03", "D08"]}
+  ]
+}
+```
+
+D11 reaches D03 through D06. Main can inspect D06 first. D12 also reaches D03 on a separate path, so both appear. The first ID matches the graph shortcut. Other IDs follow in ascending order. A working card that cites a report or offers a repair already carries its own marker in `choices`. A selected note uses its C number and inherits its owner's blockers. D05 can proceed independently.
+
+After the selected inputs and reports, the request uses spare room for these lists. A partial list carries `total`. Follow `decision_cursor` and append each `by` list to its matching `id` until the cursor ends. Entire rows can appear on later pages. Only an actual `agent_results` entry can support a citation. Check the graph again after a repair, since a newly available input can make a later join repairable.
+
+This also applies to an edit that Main has yet to confirm. The user's original message remains in the conversation. The graph keeps the edit's wording, revision and review ID for the return trip. In a mixed review Main can finish the local choices using their own prerequisites, file history and user constraints. Once only unavailable choices remain, the review reappears in the original directory.
+
 To edit the choice, change its inputs or accept it, return to the original working directory. The adapter checks this inside the write transaction, even if the second checkout has a result at the same ID with the same text. A rejected write saves none of its changes. You can still add navigation links, mark key decisions and continue an independent branch.
 
 The [workspace check](../plugin/workspaces.py) uses the final dependencies in the batch. It rejects a new choice that needs an unavailable input. It also checks existing joins. For instance, a release might already depend on a chart and a table. If the chart cites a result in one directory, citing a result from another directory in the table would make the release unusable in both. The error identifies the affected card. A trial merge checks the remapped IDs before applying the patch.
 
-Older maps can contain these joins. In a directory that owns one of the reports, a record marked `other_workspace` may include `repair_depends_on`. This lists the inputs that keep the local path, including a direct edge to an existing cited source when necessary. To split the join, submit just its `id`, current `revision` and that exact list as `depends_on`. The choice keeps its text and citation versions. A missing or withdrawn report still needs review. Reading the suggestion saves nothing.
-
 Back in the original directory, the selector checks the saved version. A current citation needs no repair. If an older client withdrew a result without recording a review, the selector immediately withholds that path. The next live request records the missing review under the write lock. A busy database defers the repair and keeps the old choice out of the selection.
+
+### Repairing an older map
+
+Suppose D08 cites a score at D02 through D04. D04 depends on a report from another checkout. On an older map, D08 may be unavailable in both directories. In the directory that owns D08’s citation, select **Repair dependencies** on D08 or ask Main to preview the change. Opening the map, reading the proposal and cancelling all leave the graph intact.
+
+Main copies the `workspace_repair` reference from the unavailable choice. A query such as `{"decisions":[],"workspace_repair":{"id":8,"revision":2}}` returns only the revision, status and IDs. A long list continues through `record_cursor`.
+
+| Preview | Effect on D08 |
+| --- | --- |
+| `keep: [1]` | Keep D01 as a direct prerequisite. |
+| `connect: [2]` | Restore a direct path to the existing D02 citation. |
+| `disconnect: [4]` | Remove the edge to D04. D04 itself stays in the graph. |
+
+After explicit confirmation, Main submits just the ID, revision and `depends_on` with `keep` followed by `connect`. The map’s `repair_depends_on` field gives the same list. The board checks the exact proposal again under the write lock. The [CLI test](../tests/workspace_repair.py) verifies both ways of applying it. The text and citation versions stay intact. A withdrawn report still needs review.
 
 ### If an input changes while Main is working
 
@@ -358,6 +391,8 @@ Withdrawals follow the dependencies that remain after the whole call. Only choic
 The tool returns a bounded preview of the pending choices under `reviews`. Each list has a `review_id`. Main can page through it with `decisions=[]`, that ID and `after_id=next_after_id`. Within the same turn, the ID also lets Main resolve that list and reconnect detached quotations to eligible cards. Opening a review preserves the working position. After an interruption, **Review changes** opens the stored list on the original card. The [chat test](../tests/chat_review.py) checks the requests before and after compaction and restart.
 
 The [review example](../tests/review_budget.py) changes a benchmark split. Main can read all 16 affected choices after a restart, including one long report. The independent build manifest appears only in the whole map.
+
+In the [two-directory example](../tests/workspace_review.py), D05 changes the layout. Fourteen figure decisions need a report from the original checkout. D20 can proceed here. The list includes D05 and D20 in `records`, plus `unavailable_count: 14` and one `unavailable_example` for D06. The total of 16 includes the user edit and all 14 figures. Lists up to 12 records show every entry. Longer lists reserve the record slots for local choices. To browse individual IDs in this directory, omit `review_id` and read the whole map with `after_id`. In the original checkout the same review ID lists each remaining figure.
 
 If compaction drops the tool response in the middle of a turn, Main can recover the open IDs with `review_cursor="current"`. Each entry in `open_reviews` identifies an edit that reached this turn and still has pending choices or detached quotes. Read the new list by `review_id`. For a `graph_edit`, omit the ID on writes so the original user correction can be resolved together with its dependents. Other edits use their own ID on writes. A cursor returned by the directory continues that directory. A cursor from a working selection still reads [previous choices](#what-survives-a-review).
 

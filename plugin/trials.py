@@ -73,6 +73,7 @@ def save(board, row, text, picks, parts):
         raise ValueError("Select up to eight cards including this decision.")
     with board.write() as db:
         source = board.check(root, row["revision"])
+        board.check_review_workspace(root)
         if source["value"]["decision"] == text:
             raise ValueError("Choose a different alternative.")
         if source.get("correction"):

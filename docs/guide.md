@@ -63,6 +63,8 @@ The upper graph shows **Next input**. Each address can have up to eight distinct
 
 Use [`--handoff`](handoff.md) to inspect or share one path without opening a terminal session. Both entry points accept the same thread and card addresses.
 
+When a returned assignment no longer matches, pass its [`preview_at` address](handoff.md#open-the-changed-inputs) to `--at` to see which inputs changed.
+
 ## Install
 
 Use Linux, an official standalone Codex executable, Bash, Python 3.11 or later with pip, and a UTF-8 terminal. Pass the executable path you normally use for updates. A stable symlink to the managed package works well.
@@ -248,6 +250,10 @@ A report can also depend on a choice made on another branch. If Main chose to [s
 
 **Lost citation   D03** under a decision means its original evidence no longer applies. A new D03 report can show [the same score for a different group of people](validation/README.md#same-score-different-people). Keeping the decision preserves its wording and any other valid citations. To check a result that belongs to another working directory, reopen the thread there.
 
+If Context shows **Blocked by D06**, use **Enter → Go to D06** to see where the path stopped. A second cause has its own entry. For three or more, open **Other blockers** to see the remaining paths. **Explore project → Return from branch** restores your preview, including any other cards you selected. A card that cites a report from another directory becomes available again there if the report still applies.
+
+An older map can show **Mixed workspaces** where two reports from different directories meet. On that card, choose **Enter → Repair dependencies**. Check which inputs stay, which cited sources need a direct connection and which edges will be removed. **Esc** cancels. **Enter** updates the shared map and flags affected decisions for review. The wording, citations and files stay intact. [See an example](context-selector.md#repairing-an-older-map).
+
 Choose **Continue review** to let Main [check a replacement](validation/README.md#does-the-new-reference-fit) for that decision. You can stay on your working card. Main can keep the wording without adopting the new evidence or revise the decision and cite the new report.
 
 What if you already approved the short report when the threshold moves from 90% to 95%? The report comes back for review even if the instruction “Use the policy for this split” stays word for word the same. Open **Review from D02** on the report to see **Inputs changed** and the two policies. [Try both thresholds](validation/README.md#what-if-the-report-was-already-approved). **Accept locally** shows how many choices need another look and sends nothing to Main.
@@ -386,9 +392,13 @@ The adapter leaves presets, profiles, conflicting options and unrecognized relea
 
 Run from an installed checkout. The terminal tests use isolated temporary homes, an isolated tmux server and a scripted localhost Responses provider. They exercise the real TUI, including mid-turn steering. They do not assess a live model's judgment.
 
+Check the installed adapter with `scripts/build-composer.sh --check`. For the two-directory review, run `python3 tests/workspace_review.py bin/codex --compose` with **Native composition**. Append `--portable` for **Chat only**. The `--compose` flag loads a test model catalog. The test checks the adapter by inspecting the request after a decision write.
+
 ```sh
 python3 -IS tests/selector.py
 python3 -IS tests/handoff_test.py
+python3 -IS tests/handoff_changes_test.py
+python3 -IS tests/plan_file_test.py
 python3 -IS tests/result_test.py
 python3 -IS tests/verify_inputs_test.py
 python3 tests/core.py
@@ -452,6 +462,8 @@ python3 tests/patch_review.py bin/codex --portable
 python3 tests/patch_review.py bin/codex --portable --chat --enable code_mode_only
 python3 tests/reused_file.py bin/codex --portable
 python3 tests/chat_review.py bin/codex
+python3 tests/return_order.py bin/codex --compose --portable
+python3 tests/return_changes.py bin/codex --compose --portable
 python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict
 python3 tests/review_reports.py bin/codex --portable --graph --long
 python3 tests/replacement_result.py bin/codex --portable --graph --match --interrupt-read

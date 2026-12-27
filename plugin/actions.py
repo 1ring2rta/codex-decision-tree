@@ -103,10 +103,18 @@ class BranchTarget:
             or not branches(board.rows, self.origins, (self.node,))
         ):
             raise ValueError("Branches changed. Open the list again.")
-        previous = tuple(view.picks), view.browsed
-        view.trail.append((view.node, previous))
-        view.picks.clear()
-        view.select(self.node)
+        view.visit(self.node)
+
+
+@dataclass(frozen=True)
+class BlockerTarget:
+    node: int
+
+    def open(self, view):
+        view.board.refresh()
+        if self.node not in view.board.workspace_paths.blockers(view.node):
+            raise ValueError("Inputs changed. Open this card again.")
+        view.visit(self.node)
 
 
 def branch_sources(view):
@@ -166,6 +174,19 @@ class Actions:
         self.text = (
             row["value"]["decision"] if node > 0 else view.parts.items[node]["text"]
         )
+        held = node in view.panel.held
+        repair = enabled and held and node in view.board.workspace_paths.repairable
+        cause = (
+            view.board.workspace_paths.nearest.get(node) if enabled and held else None
+        )
+        if repair:
+            self.text = (
+                "This decision joins reports from different working directories."
+            )
+        elif cause and cause in view.board.workspace_paths.repairable:
+            self.text = f"Check the mixed inputs at {label(cause)}."
+        elif held:
+            self.text = "Open in the original working directory to edit this decision."
         options = []
         if enabled:
             count = len(set(view.picks) | {node})
@@ -187,6 +208,39 @@ class Actions:
                     ),
                 )
             )
+            if repair:
+                options.append(
+                    (
+                        "repair",
+                        "Repair dependencies",
+                        "Preview which inputs to keep here and which to disconnect.",
+                    )
+                )
+            elif cause and cause != node:
+                paths = view.board.workspace_paths
+                blockers = [
+                    (
+                        BlockerTarget(n),
+                        f"Go to {label(n)}",
+                        (
+                            "Preview a repair for mixed inputs."
+                            if n in paths.repairable
+                            else "Cites a report in another directory."
+                        ),
+                    )
+                    for n in paths.blockers(node)
+                ]
+                if len(blockers) <= 2:
+                    options.extend(blockers)
+                else:
+                    options.append(blockers[0])
+                    options.append(
+                        (
+                            blockers[1:],
+                            "Other blockers",
+                            "Inspect another input path for this decision.",
+                        )
+                    )
             reviews = review_options(view, included)
             if len(reviews) == 1:
                 options.extend(reviews)
@@ -198,7 +252,7 @@ class Actions:
                         "Choose an earlier edit to inspect.",
                     )
                 )
-            if node > 0:
+            if node > 0 and not held:
                 options.append(
                     (
                         "edit",
@@ -266,7 +320,7 @@ class Actions:
                 more.append(
                     ("unpick_all", "Clear selection", "Keep the cards on the map.")
                 )
-            if node > 0:
+            if node > 0 and not held:
                 more.append(
                     (
                         "trials",
@@ -274,6 +328,7 @@ class Actions:
                         "Compare choices locally or try one in a separate Git worktree.",
                     )
                 )
+            if node > 0:
                 more.append(
                     (
                         "mark",
@@ -295,7 +350,7 @@ class Actions:
                         (
                             RemoveLink(node, self.revision, target, other["revision"]),
                             "Remove link to " + label(target),
-                            other["value"]["decision"],
+                            view.panel.card_text(target),
                         )
                     )
             options.append(
@@ -304,8 +359,12 @@ class Actions:
                     "More actions",
                     (
                         "Notes, selection, alternatives and key marks."
-                        if node > 0
-                        else "Notes and selection."
+                        if node > 0 and not held
+                        else (
+                            "Notes, selection and key marks."
+                            if held
+                            else "Notes and selection."
+                        )
                     ),
                 )
             )

@@ -82,6 +82,11 @@ class Selection:
     priority_results: tuple[Ref, ...] = ()
     direct_result_count: int = 0
     result_prerequisites: frozenset[Ref] = frozenset()
+    # Changing the order of visible decisions must not reorder quote, file,
+    # reply or review reads. The original scope and schedule stay intact.
+    choice_order: tuple[Ref, ...] = ()
+    blocker_prerequisites: frozenset[Ref] = frozenset()
+    work_blockers: Mapping[Ref, tuple[Ref, ...]] = field(default_factory=dict)
 
 
 def material_order(material, tips, owners):
@@ -182,6 +187,132 @@ def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref])
         seen.add(ref)
         yield ref
         queue.extend(parents[ref])
+
+
+def nearest_causes(
+    children: Mapping[Ref, Sequence[Ref]], causes: Iterable[Ref]
+) -> dict[Ref, Ref]:
+    """Find the first cause by distance, breaking ties in the supplied order."""
+    nearest = {n: n for n in causes if n in children}
+    queue = deque(nearest)
+    while queue:
+        node = queue.popleft()
+        for child in children[node]:
+            if child not in nearest:
+                nearest[child] = nearest[node]
+                queue.append(child)
+    return nearest
+
+
+def work_blockers(parents, review, endpoints, nearest):
+    """Stop each input path at its first actionable decision.
+
+    A single nearest ID cannot distinguish independent work from a join
+    that needs both reports. Walk only held edges. A repair hides causes
+    behind it, but never a second path around it.
+    """
+    # Direct citations and repairs already describe themselves. A note
+    # still needs the address of its own unavailable decision.
+    affected = {
+        work: owner
+        for work, owner in endpoints
+        if owner in review
+        and owner in nearest
+        and nearest[owner] != work
+        and nearest[owner] in review
+    }
+    if not affected:
+        return {}
+    owners = tuple(dict.fromkeys(affected.values()))
+    edges = {}
+    stops = []
+    pending = deque(owners)
+    while pending:
+        n = pending.popleft()
+        if n in edges:
+            continue
+        if nearest[n] == n:
+            stops.append(n)
+            edges[n] = ()
+        else:
+            edges[n] = tuple(p for p in parents[n] if p in review and p in nearest)
+            pending.extend(edges[n])
+
+    # Work can fan out to thousands of tips after an undo. Propagate their
+    # membership together over shared paths, once per feedback component.
+    # Cutting at a repair may have split a loop in the original schedule.
+    if len(owners) == 1:
+        found = {owners[0]: stops}
+    else:
+        masks = {node: 1 << i for i, node in enumerate(owners)}
+        groups = dependency_groups(edges, edges, dependents(edges))
+        for group in reversed(groups):
+            mask = 0
+            for n in group:
+                mask |= masks.get(n, 0)
+            for n in group:
+                for p in edges[n]:
+                    masks[p] = masks.get(p, 0) | mask
+        found = {n: [] for n in owners}
+        for cause in stops:
+            mask = masks[cause]
+            while mask:
+                bit = mask & -mask
+                found[owners[bit.bit_length() - 1]].append(cause)
+                mask ^= bit
+
+    # Keep the jump target first. The order of other selected tips must
+    # never change a path's remaining IDs or its pagination boundaries.
+    routes = {}
+    for owner, causes in found.items():
+        first = nearest[owner]
+        if first in causes:
+            causes.remove(first)
+            causes.sort(key=lambda n: (isinstance(n, str), n))
+            routes[owner] = (first, *causes)
+    return {work: routes[n] for work, n in affected.items() if n in routes}
+
+
+def prioritize_blockers(
+    index: DecisionIndex,
+    selection: Selection,
+    roots: Sequence[Ref],
+    nearest: Mapping[Ref, Ref],
+    *,
+    material: Mapping[Ref, Material] | None = None,
+) -> Selection:
+    """Reserve one explanation per affected path after work and cited inputs."""
+    if not nearest:
+        return selection
+    material = material or {}
+    owners = tuple(material[n].owner if n in material else n for n in roots)
+    candidates = dict.fromkeys(nearest[n] for n in owners if n in nearest)
+    if not candidates:
+        return selection
+    order = selection.order
+    # A cause must already be on a selected, held path. Even an invalid
+    # hint must never request an extra card from the host.
+    causes = tuple(n for n in candidates if n in selection.review)
+    if not causes:
+        return selection
+    prefix = set(owners).union(selection.result_prerequisites)
+    # Keep the inputs already ranked by prioritize_results. A blocked
+    # endpoint never buys its position at the expense of another endpoint.
+    first = (n for n in order if n in prefix)
+    # Defer the repeated markers before deferring an independent path.
+    live = (n for n in order if n not in nearest)
+    shown = tuple(dict.fromkeys(chain(first, causes, live, order)))
+    # If a cause spills onto a page, bring its whole prerequisite closure
+    # forward. Filtering the original schedule keeps cycles together.
+    support = frozenset(dependency_order(index.parents, causes))
+    return replace(
+        selection,
+        choice_order=shown,
+        blocker_prerequisites=support,
+        work_blockers=work_blockers(
+            index.parents, selection.review, zip(roots, owners), nearest
+        ),
+    )
 
 
 def split_work(

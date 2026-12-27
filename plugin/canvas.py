@@ -6,7 +6,6 @@ from copy import copy
 from dataclasses import dataclass
 from itertools import islice
 
-from board import processed
 from components import label
 from panel import ACCENT, DIM, RESET, REVIEW, fit, prose, width
 
@@ -487,7 +486,7 @@ class Canvas:
         if node < 0:
             item = view.parts.items[node]
             return item["answer"] or item["text"]
-        return view.board.rows[node]["value"]["decision"]
+        return view.panel.card_text(node)
 
     def measure(self, view, viewport, h, card, limit=5):
         """Share spare height among the longest rows, never just the active card."""
@@ -502,13 +501,18 @@ class Canvas:
             text = self.body(view, node)
             lines = [] if self.compact else preview(text, max(2, card - 4), limit)
             extra = 0
-            if node > 0 and lines:
+            if node > 0 and lines and node not in view.panel.held:
                 title = view.board.rows[node]["value"].get("title", "")
                 extra = int(
                     card - len(label(node)) - 7 < sum(map(width, title)) <= card - 4
                 )
             impact = []
-            if lines and node in view.graph.keys and len(lines) < limit:
+            if (
+                lines
+                and node in view.graph.keys
+                and node not in view.panel.held
+                and len(lines) < limit
+            ):
                 effect = view.board.rows[node]["value"].get("impact")
                 if effect:
                     impact = preview("Impact  " + effect, max(2, card - 4), 2)
@@ -812,9 +816,9 @@ class Canvas:
                         else ""
                     )
                 symbol = "★" if key else "◇"
-                status = (
-                    "?" if row.get("needs_review") else "✓" if processed(row) else "○"
-                )
+                status = view.panel.card_status(node)
+                if node in view.panel.held:
+                    caption = ""
                 if node in view.graph.parents.get(n, ()):
                     shade = TEAL
                 elif node in view.graph.children.get(n, ()):

@@ -61,7 +61,11 @@ def switch_directory(thread, source):
     for prompt in ("Check the second directory.", "Check its local result."):
         data, axis = inspect(prompt)
         assert axis == dict(
-            id="D05", revision=1, status="unavailable", reason="other_workspace"
+            id="D05",
+            revision=1,
+            status="unavailable",
+            reason="other_workspace",
+            workspace_source=True,
         ), data
         assert "93.79%" not in str(data) and "review_cursor" not in data
         if "agent_results" in data:
@@ -113,6 +117,7 @@ def switch_directory(thread, source):
     print("Rejected the cross-directory join. D05 and D06 stayed selected.")
     resume(tui.repo)
     restored, axis = inspect("Check the original directory.")
+    assert "workspace_source" not in axis
     assert restored["choices"] == source["choices"]
     assert restored["agent_results"] == source["agent_results"]
     assert "Local 88%." not in str(restored)

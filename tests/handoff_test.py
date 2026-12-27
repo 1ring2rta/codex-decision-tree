@@ -1,6 +1,7 @@
 """Read-only graph handoffs, independent of Codex and credentials."""
 
 import csv
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -86,12 +87,13 @@ class Handoff(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def test_read_live_graph_filters_holds_links_origin_and_overlapping_files(self):
+    def record_files(self, *extra):
         patches = TurnPatches()
         for name, nodes in (
             ("safe.py", (1,)),
             ("joint.py", (2, 4)),
             ("draft.py", (2,)),
+            *extra,
         ):
             patches.begin(dict(id=name, status="inProgress"), nodes)
             changes = [dict(path=name, kind=dict(type="update"))]
@@ -100,6 +102,9 @@ class Handoff(unittest.TestCase):
             )
         with self.b.write() as db:
             patches.store(db, "edit", self.b.files.workspace)
+
+    def test_read_live_graph_filters_holds_links_origin_and_overlapping_files(self):
+        self.record_files()
         plan = dict(thread=self.thread, work=["D03", "D05"], holds={"D02": PAUSED})
         old = self.b.db.read_bytes()
         packet = self.invoke("-", json.dumps(plan))
@@ -317,6 +322,57 @@ class Handoff(unittest.TestCase):
         )
         self.assertEqual(self.verify(plan, previous, "blocked")["by"][0]["id"], "D05")
         self.verify(dict(plan, work=["D02"]), previous, "unavailable")
+
+    def test_reorder_preserves_selected_note_and_regenerates_file_hints(self):
+        b = self.b
+        b.record(dict(decisions=[choice("Join reports", 3, 5)]))
+        parts = Components(b)
+        parts.add(6, b.rows[6], "Review both tables")
+        parts.add(6, b.rows[6], "Private sibling")
+        self.record_files(("review.py", (3,)), ("groups.py", (5,)))
+        plan = dict(thread=self.thread, work=["C01"])
+        before = self.invoke(self.thread + "/C01", endpoint="C01")
+        self.assertNotIn("Private sibling", str(before))
+        b.record(dict(decisions=[dict(id=6, revision=1, depends_on=[5, 3])]))
+        current = self.invoke(self.thread + "/C01", endpoint="C01")
+        self.assertNotEqual(before["dependency_groups"], current["dependency_groups"])
+        self.assertNotEqual(before["past_patches"], current["past_patches"])
+        self.assertEqual(before["material"], current["material"])
+        self.verify(plan, before, "current")
+        self.verify(plan, current, "current")
+        with patch.dict("os.environ", CODEX_HOME=str(self.home)):
+            for field in (
+                "past_patches",
+                "dependency_groups",
+                "choices",
+                "user_intent",
+            ):
+                with self.subTest(field=field):
+                    altered = deepcopy(before)
+                    altered[field].reverse()
+                    self.assertEqual(
+                        check(plan, altered)["changes"], [dict(field=field)]
+                    )
+            altered = deepcopy(before)
+            altered["material"][0]["note"] = "Changed note"
+            self.assertEqual(
+                check(plan, altered)["changes"],
+                [dict(field="material", owners=["C01"])],
+            )
+        self.assertEqual(Composer(b).work, (3,))
+
+    def test_independent_plan_keeps_its_declared_order(self):
+        plan = dict(
+            work=["chart"],
+            nodes=dict(
+                score=dict(text="Estimate"),
+                reference=dict(text="Reference"),
+                chart=dict(text="Plot", depends_on=["score", "reference"]),
+            ),
+        )
+        before = project(plan)["handoff"]
+        plan["nodes"]["chart"]["depends_on"].reverse()
+        self.assertEqual(check(plan, before)["status"], "changed")
 
     def test_check_projects_compares_only_the_actual_endpoint(self):
         source = dict(

@@ -16,6 +16,7 @@ from context_pages import (
     REPAIR_BYTES,
     Remainder,
     ResultRef,
+    attach_blockers,
     choice,
     cursor_bytes,
     inline_nodes,
@@ -41,6 +42,7 @@ from context_selector import (
     dependency_order,
     follow_work,
     intent_order,
+    prioritize_blockers,
     prioritize_results,
     reconnect_work,
     review_prerequisites,
@@ -52,7 +54,7 @@ from context_selector import (
 from decision_index import cited_reports, graph_index, rule_index
 from graph import LiveParents, decision_parents, fingerprint, is_key, processed
 from patch_paths import PatchPages, TurnPatches
-from record_pages import OpenReviews, REVIEW_BYTES
+from record_pages import OpenReviews, REVIEW_BYTES, listed_count
 import reply_detail
 from reply_pages import REPLY_METADATA, ReplyPages
 
@@ -494,7 +496,7 @@ def promote_keys(packet, rows, owners, index, selection, available):
         if n not in chosen and charge <= room:
             chosen[n] = visible[n]
             room -= charge
-    packet["choices"] = [chosen[n] for n in selection.order if n in chosen]
+    packet["choices"] = [chosen[n] for n in rows if n in chosen]
     return available + room
 
 
@@ -563,6 +565,7 @@ def packet(
         # Reserve the same cursor bytes for the preview and the delivered view.
         available -= cursor_bytes("intent_cursor")
     cursor_cost = cursor_bytes("decision_cursor") if selection else 0
+    routes = selection.work_blockers if selection else {}
     if selection and selection.results:
         # Reserve the same cursor for omitted choices and their evidence.
         result_frame = len(',"omitted_result_count":') + len(
@@ -572,6 +575,13 @@ def packet(
         cursor_cost = 0
     if selection and selection.review:
         available -= cursor_bytes("review_cursor")
+    # An unavailable choice cannot be reviewed in this directory. Its
+    # reservation can fund a route after the cards and reports are placed.
+    unused_review = (
+        cursor_bytes("review_cursor")
+        if routes and all(rows[n].get("result_hold") for n in selection.review)
+        else 0
+    )
     if selection and selection.recoverable:
         available -= cursor_bytes("recovery_cursor")
     cards, spent, room = [], 0, 0
@@ -624,9 +634,23 @@ def packet(
             if selection and n in selection.result_status:
                 item["result_status"] = selection.result_status[n]
             size = projected_bytes(item) + 1 + schedule_size
-        if size + (cursor_cost if more else 0) > available:
+        # A complete selection needs no omitted_count. Reuse that header
+        # and any unused review space before moving even the last choice.
+        extra_page = routes and not more and cursor_cost
+        spare = 0
+        if extra_page:
+            reserve = REPLY_METADATA if page_replies and selection.recall else 0
+            spare = frame - len(',"dependency_groups":[],"prior_replies":[]') - reserve
+        if size + (cursor_cost if more else 0) > available or (
+            extra_page and size + cursor_cost > available + spare + unused_review
+        ):
             available -= cursor_cost
             break
+        if extra_page:
+            # Only the omitted count can be reclaimed permanently. plan()
+            # releases reply metadata separately when history fits.
+            available += min(spare, len(f',"omitted_count":{len(rows)}')) - cursor_cost
+            cursor_cost = 0
         result["choices"].append(item)
         included.add(n)
         available -= size
@@ -675,9 +699,13 @@ def packet(
             result["omitted_result_count"] = missing
         else:
             available += result_frame
-            if len(included) == len(rows) and not any(
-                item.get("status") == "read_details" or "dependency_count" in item
-                for item in result["choices"]
+            if (
+                not routes
+                and len(included) == len(rows)
+                and not any(
+                    item.get("status") == "read_details" or "dependency_count" in item
+                    for item in result["choices"]
+                )
             ):
                 available += cursor_bytes("decision_cursor")
     if selection:
@@ -695,6 +723,17 @@ def packet(
         ]
     if missing := len(rows) - len(result["choices"]):
         result["omitted_count"] = missing
+    if routes:
+        available += unused_review
+        needs_page = (
+            missing
+            or result.get("omitted_result_count")
+            or any(
+                item.get("status") == "read_details" or "dependency_count" in item
+                for item in result["choices"]
+            )
+        )
+        available = attach_blockers(result, routes, available, needs_page=needs_page)
     return result, available
 
 
@@ -1898,8 +1937,14 @@ class Composer:
             visible=visible,
         )
         selection = prioritize_results(index, selection, nodes, material=parts.links)
+        if self.board.foreign_citations and selection.review:
+            paths = self.board.workspace_paths
+            if not paths.held.isdisjoint(selection.review):
+                selection = prioritize_blockers(
+                    index, selection, nodes, paths.nearest, material=parts.links
+                )
         available = self.board.selection_rows
-        rows = {n: available[n] for n in selection.order}
+        rows = {n: available[n] for n in selection.choice_order or selection.order}
         context, space = packet(
             rows,
             nodes,
@@ -1951,7 +1996,7 @@ class Composer:
             else:
                 source = self.review[0]
                 extra = merge_inputs(board.rows[source], board.rows)
-                roots = (source, *extra, *board.reviews.pending(source))
+                roots = (source, *extra, *board.local_pending(source))
         return frozenset(dependency_order(LiveParents(board.rows), roots))
 
     def review_list(self, packet, receipt, *, after=0, budget=REVIEW_BYTES):
@@ -1967,6 +2012,17 @@ class Composer:
             board.check_review(board.rows, (source, receipt))
         except ValueError:
             # An older review still has a record list, but no live selection.
+            return
+        # Keep unavailable records on the receipt without opening their
+        # inputs, evidence, file hints or scoped quotes in this directory.
+        if board.foreign_citations and (
+            source in board.workspace_paths.held
+            or (
+                packet["total"]
+                and packet["total"] == board.record_pages.unavailable.get(receipt)
+                and source not in board.intent_reviews
+            )
+        ):
             return
         snapshot = revision(board)
         retained = []
@@ -1996,7 +2052,7 @@ class Composer:
         )
         choices = "decision_cursor" not in pages
         if files or rules or choices:
-            pending = board.reviews.pending(source)
+            pending = board.local_pending(source)
             roots = tuple(dict.fromkeys((source, *pending)))
             if files:
                 pages["patch_cursor"] = PatchPages.for_chat(
@@ -2057,7 +2113,7 @@ class Composer:
         # On a short list the complete set of live inputs fits beside the
         # pending records. Long lists keep one stable, independent cursor.
         support = pages["decision_cursor"]
-        if support.refs and len(packet["records"]) == packet["total"]:
+        if support.refs and len(packet["records"]) == listed_count(packet):
             room = (
                 budget
                 - tool_bytes(packet)

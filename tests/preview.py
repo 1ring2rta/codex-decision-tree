@@ -149,6 +149,66 @@ class GraphPreview(unittest.TestCase):
         self.assertEqual(b.seq, self.bridge.board.seq)
         self.assertFalse(b.reviews.pending(3))
 
+    def test_working_directory_holds_survive_resize_and_mode_switch(self):
+        from actions import Actions
+
+        b = self.board
+        plan = dict(thread=b.thread, work=["D02"])
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            change_result(plan, select(plan)["handoff"], "Original measurement")
+        self.composer.project("first", 128000)
+        b.record(
+            dict(
+                decisions=[dict(b.rows[3]["value"], id=3, revision=1, uses_results=[2])]
+            ),
+            received_results=self.composer.cache.basis.results,
+        )
+        text = "Print the original estimate"
+        b.correct(b.rows[4], text)
+        before = b.seq
+        self.bridge.cwd = b.home
+        self.bridge.select(b.thread)
+        self.ui.command("")
+        self.view = self.ui.project
+        self.view.select(4)
+        self.assertEqual(self.ui.held, {3, 4, 5})
+        self.assertIn("Blocked by D03", self.screen(46, 180))
+        self.assertTrue(self.ui.held.isdisjoint(self.ui.candidates))
+        menu = Actions(self.view)
+        commands = [row[0] for row in menu.picker.rows]
+        self.assertNotIn("edit", commands)
+        self.assertNotIn("accept", commands)
+        more = next(
+            c
+            for c in commands
+            if isinstance(c, list) and any(r[0] == "mark" for r in c)
+        )
+        self.assertNotIn("trials", [r[0] for r in more])
+        with self.assertRaisesRegex(ValueError, "working directory"):
+            self.ui.begin(self.ui.board.rows[4])
+        self.assertFalse(self.ui.editing)
+        for w, h in ((180, 46), (72, 18), (36, 9)):
+            for mode in ("map", "details", "timeline", "reading"):
+                self.view.inspect = mode == "details"
+                self.view.timeline = mode == "timeline"
+                self.view.reading = mode == "reading"
+                displayed = self.screen(h, w)
+                self.assertNotIn(text, displayed)
+                self.assertNotIn("Original measurement", displayed)
+                self.assertNotIn("Decision 3", displayed)
+                self.assertNotIn("Decision 5", displayed)
+        self.ui.project = None
+        self.ui.tree()
+        self.ui.go_to(4)
+        self.ui.focus = True
+        lines = "\n".join(ANSI.sub("", s) for s in self.ui.render(28, 60))
+        self.assertNotIn("Enter edit", lines)
+        self.assertNotIn("Space accept", lines)
+        self.assertNotIn(text, lines)
+        self.assertIn("Unavailable here", lines)
+        self.assertEqual(self.ui.board.seq, before)
+        self.assertEqual(self.ui.board.rows[4]["correction"], text)
+
     def test_shared_patch_notice_follows_visible_sources_only(self):
         patches = TurnPatches()
         for key, owners in (("split", (1,)), ("export", (2,)), ("other", (6,))):

@@ -116,6 +116,7 @@ class Panel:
         self.project = None
         self.dialog = None
         self.board = board
+        self.held = set()
         self.stock_requested = False
         self.parts = Components(board) if board else None
         self.last_node = None
@@ -249,11 +250,13 @@ class Panel:
                 reviews=self.board.reviews,
             )
             self.graph_seq = version
+            self.held = self.board.workspace_paths.held
             self.candidates = {
                 n: bool(row.get("needs_review"))
                 for n, row in self.board.rows.items()
                 if not row.get("retired")
                 and (row.get("needs_review") or not processed(row))
+                and n not in self.held
             }
             self.review_count = sum(self.candidates.values())
         self.in_graph = (
@@ -281,15 +284,46 @@ class Panel:
         self.index = max(0, min(self.index, len(self.cached_rows) - 1))
         return self.cached_rows
 
+    def card_text(self, number):
+        if number in self.held:
+            if number in self.board.workspace_paths.repairable:
+                return "Mixed workspaces"
+            return "Unavailable here"
+        return self.board.rows[number]["value"]["decision"]
+
+    def hold_hint(self, number):
+        if (
+            self.project
+            and (cause := self.board.workspace_paths.nearest.get(number))
+            and cause != number
+        ):
+            return f"Enter · Go to {tag(cause)}"
+        if number in self.board.workspace_paths.repairable:
+            return (
+                "Enter · Repair dependencies"
+                if self.project
+                else "Enter · Preview repair"
+            )
+        return "Open in original directory"
+
+    def preview_repair(self, number):
+        from impact import RepairPreview
+
+        self.dialog = RepairPreview(self, number)
+
+    def card_status(self, number):
+        if number in self.held:
+            return "–"
+        row = self.board.rows[number]
+        return "?" if row.get("needs_review") else "✓" if processed(row) else "○"
+
     def graph_rows(self):
         for number, prefix in self.graph.visible(self.collapsed):
             row = self.board.rows[number]
-            status = (
-                "? " if row.get("needs_review") else "✓ " if processed(row) else "○ "
-            )
+            status = self.card_status(number) + " "
             if is_key(row):
                 status = "★ " + status
-            yield number, prefix + status + tag(number) + " " + row["value"]["decision"]
+            yield number, prefix + status + tag(number) + " " + self.card_text(number)
 
     def affected(self, number):
         key = self.graph_seq, number
@@ -359,7 +393,7 @@ class Panel:
                     )
                     if is_key(value):
                         mark = "★ " + mark
-                    yield key, f"{indent}{mark}D{key:02} " + value["value"]["decision"]
+                    yield key, f"{indent}{mark}D{key:02} " + self.card_text(key)
 
         rows = list(descend(root, ()))
         handled = sum(processed(r) for r in self.board.rows.values())
@@ -395,6 +429,8 @@ class Panel:
             if not row:
                 continue
             state = outcome(old, row)
+            if state == "pending" and old["id"] in self.held:
+                state = "in original directory"
             counts[state] = counts.get(state, 0) + 1
         parts = [f"{count} {name}" for name, count in counts.items()]
         if quotes:
@@ -404,6 +440,8 @@ class Panel:
     def begin(self, row, action="Edit", node=None):
         if not self.board.enabled:
             raise ValueError("Use /decisions on to edit this thread")
+        if action in ("Edit", "Trial"):
+            self.board.check_review_workspace(row["id"])
         self.editing = row
         self.target = node or row["id"]
         self.also = []
@@ -609,7 +647,13 @@ class Panel:
                 elif self.board.enabled:
                     row = self.board.rows[target]
                     restore = self.history and not self.in_graph
-                    if key == " " or restore:
+                    if (
+                        target in self.held
+                        and key == ENTER
+                        and target in self.board.workspace_paths.repairable
+                    ):
+                        self.preview_repair(target)
+                    elif key == " " or restore:
                         if (
                             self.in_graph
                             and processed(row)
@@ -699,6 +743,11 @@ class Panel:
         if not rows:
             return [(ACCENT, "Enter options"), (DIM, "Esc hide")]
         target = rows[self.index][0] if rows else None
+        if enabled and target in self.held:
+            return [
+                (REVIEW, self.hold_hint(target)),
+                (DIM, pair("← Chat", "Esc hide", cols)),
+            ]
         if self.in_graph:
             action = (
                 "Enter edit"
@@ -723,6 +772,10 @@ class Panel:
         return [(ACCENT, action), (DIM, pair("← Chat", "Esc hide", cols))]
 
     def graph_details(self, number, cols, room):
+        if number in self.held:
+            lines = [(REVIEW, f"{tag(number)} · {self.card_text(number)}")]
+            lines.extend((DIM, line) for line in prose(self.hold_hint(number), cols))
+            return lines[:room]
         row = self.board.rows[number]
         value = row["value"]
         affected = self.affected(number)
@@ -865,11 +918,12 @@ class Panel:
             )
             if height >= 13:
                 pending = len(self.candidates) - self.review_count
-                done = count - len(self.candidates)
+                done = count - len(self.candidates) - len(self.held)
+                held = f"   – {len(self.held)}" if self.held else ""
                 top.append(
                     (
                         REVIEW if self.review_count else DIM,
-                        f"? {self.review_count} review   ○ {pending} open   ✓ {done}",
+                        f"? {self.review_count} review   ○ {pending} open   ✓ {done}{held}",
                     )
                 )
         if self.toolbar is not None:
@@ -942,6 +996,9 @@ class Panel:
                 )
             )
             if selected and isinstance(target, int):
+                if target in self.held:
+                    content.append((DIM, "  " + self.hold_hint(target)))
+                    continue
                 row = board.rows[target]
                 value = row["value"]
                 indent = " " * min(cols // 4, 2 + len(label) - len(label.lstrip()))

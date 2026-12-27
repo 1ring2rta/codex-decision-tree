@@ -105,15 +105,51 @@ class Verification(unittest.TestCase):
         self.plan["access"]["worker"]["allowed_read"] = [self.input]
         with patch.object(
             verify_inputs, "regular_file", wraps=verify_inputs.regular_file
-        ) as opened:
+        ) as opened, patch.object(
+            verify_inputs, "sha256", wraps=verify_inputs.sha256
+        ) as hashes:
             self.verify("current", "verified")
-            opened.assert_called_once_with("fold.csv")
+            hashes.assert_called_once()
+            # The second open checks only that the same file is still there.
+            self.assertEqual(
+                [c.args for c in opened.call_args_list], [("fold.csv",)] * 2
+            )
         old = self.packet()
         self.path.write_bytes(b"changed")
         self.assertEqual(check(self.plan, old)["status"], "current")
         self.verify("unverified", "file_changed")
         with self.assertRaisesRegex(ValueError, "unverified"):
             change_result(self.plan, old, "Changed", verify_inputs=True)
+
+    def test_input_replaced_during_another_read_cannot_authorize_a_return(self):
+        original = self.path.read_bytes()
+        extra = Path("labels.csv")
+        extra.write_bytes(b"labels")
+        self.plan["access"]["data"]["allowed_read"].append(
+            dict(path=str(extra), sha256=sha256(extra.read_bytes()).hexdigest())
+        )
+        sent = self.packet()
+        digest = verify_inputs.sha256
+
+        def swap(stream):
+            value = digest(stream)
+            if value == sha256(b"labels").hexdigest():
+                replacement = Path("new.csv")
+                replacement.write_bytes(b"replacement")
+                replacement.replace(self.path)
+            return value
+
+        with patch.object(verify_inputs, "sha256", swap):
+            result = check(self.plan, sent, verify_inputs=True)
+            self.assertEqual(result["status"], "unverified")
+            self.assertEqual(
+                result["inputs"][0], dict(path="fold.csv", status="unreadable")
+            )
+            self.assertEqual(result["inputs"][1]["status"], "verified")
+            self.path.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "unverified"):
+                change_result(self.plan, sent, "Late", verify_inputs=True)
+        self.assertNotIn("results", self.plan)
 
     def test_unpinned_reads_and_empty_declarations_are_not_checks(self):
         self.input.pop("sha256")
@@ -612,6 +648,73 @@ class SavedChecks(unittest.TestCase):
 
     def recheck(self, **opts):
         return recheck(self.plan, self.sent, withdraw_changed=True, **opts)
+
+    def test_live_join_is_rechecked_under_lock_after_file_verification(self):
+        b = self.board
+        b.record(dict(decisions=[choice("Combine audits", 2, 4), choice("Publish", 5)]))
+        plan = dict(
+            thread=b.thread, work=["D06"], access={"D01": self.plan["access"]["D01"]}
+        )
+
+        def move(*parents):
+            b.refresh()
+            b.record(
+                dict(
+                    decisions=[
+                        dict(
+                            id=5,
+                            revision=b.rows[5]["revision"],
+                            depends_on=list(parents),
+                        )
+                    ]
+                )
+            )
+
+        def accept_during_edit(packet, *parents):
+            digest = verify_inputs.sha256
+
+            def intervene(stream):
+                move(*parents)
+                return digest(stream)
+
+            with patch.object(verify_inputs, "sha256", side_effect=intervene) as reads:
+                result = change_result(plan, packet, "Combined", verify_inputs=True)
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual(result["status"], "attached")
+
+        issued = select(plan)["handoff"]
+        accept_during_edit(issued, 4, 2)
+        self.assertEqual(recheck(plan, issued)["status"], "current")
+        active = select(plan)["handoff"]
+        move(2, 4)
+        self.assertEqual(change_result(plan, active, None)["status"], "detached")
+        self.assertEqual(check(plan, issued)["status"], "changed")
+        fresh = select(plan)["handoff"]
+        with self.assertRaisesRegex(handoff.AssignmentChanged, "blocked"):
+            accept_during_edit(fresh, 2)
+        self.assertEqual(check(plan, fresh)["status"], "blocked")
+        self.assertEqual(recheck(self.plan, self.sent)["status"], "current")
+
+    def test_reordered_join_still_checks_access_before_opening_any_file(self):
+        b = self.board
+        b.record(dict(decisions=[choice("Combine audits", 2, 4)]))
+        plan = dict(thread=b.thread, work=["D05"], access=self.plan["access"])
+        issued = select(plan)["handoff"]
+        b.record(dict(decisions=[dict(id=5, revision=1, depends_on=[4, 2])]))
+        moved = dict(plan, access={"D05": dict(write_under=["elsewhere"])})
+        with patch.object(verify_inputs, "regular_file", side_effect=AssertionError):
+            result = check(moved, issued, verify_inputs=True)
+            self.assertEqual(
+                result["changes"], [dict(field="access", owners=["D01", "D04", "D05"])]
+            )
+            with self.assertRaisesRegex(ValueError, "changed"):
+                change_result(moved, issued, "Late answer", verify_inputs=True)
+            self.assertEqual(
+                check(dict(plan, holds={"D02": PAUSED}), issued, verify_inputs=True)[
+                    "status"
+                ],
+                "blocked",
+            )
 
     def test_separate_current_plans_never_pool_file_access(self):
         target = Path("policy.txt")

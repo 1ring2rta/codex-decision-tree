@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from itertools import islice
 
-from actions import Actions, BranchTarget, RemoveLink, ReviewTarget
+from actions import Actions, BlockerTarget, BranchTarget, RemoveLink, ReviewTarget
 from board import processed
 from graph import card_ids, is_key, tag
 from panel import (
@@ -196,6 +196,12 @@ class Project:
             raise ValueError("Wait for the current request to finish")
         self.clear_seq = self.board.seq, self.board.input_version
         self.clear_picker = Picker(["Cancel", "Clear this chat’s map"])
+
+    def visit(self, n):
+        """Browse a branch and preserve the previous preview for Return."""
+        self.trail.append((self.node, (tuple(self.picks), self.browsed)))
+        self.picks.clear()
+        self.select(n)
 
     def select(self, n):
         self.preview_revision += 1
@@ -492,7 +498,7 @@ class Project:
         row = self.board.rows[n]
         if isinstance(action, ReviewTarget):
             action.open(ui, at=n)
-        elif isinstance(action, BranchTarget):
+        elif isinstance(action, (BranchTarget, BlockerTarget)):
             action.open(self)
         elif isinstance(action, RemoveLink):
             self.board.remove_link(
@@ -508,6 +514,8 @@ class Project:
             from trial_view import Alternatives
 
             ui.dialog = Alternatives(ui, row)
+        elif action == "repair":
+            ui.preview_repair(n)
         elif action == "review":
             from impact import Impact
 
@@ -648,14 +656,14 @@ class Project:
             row = self.board.rows[number]
             active = number == self.number
             key = is_key(row)
-            state = "?" if row.get("needs_review") else "✓" if processed(row) else "○"
+            state = self.panel.card_status(number)
             arc, used = self.routes.line(i, selected)
             mark = "★" if key else "●" if active else "◇"
             tone = GOLD if key else TEAL if active else DIM
             base = SELECTED if active else DIM if processed(row) else TEXT
             start = ("› " if active else "  ") + arc + tone + mark + " " + RESET
             available = width - used - 4
-            label = f"{tag(number)}  {row['value']['decision']}"
+            label = f"{tag(number)}  {self.panel.card_text(number)}"
             extras = graph.references[number] or [
                 p
                 for p in graph.parents[number]
@@ -695,6 +703,10 @@ class Project:
         ui, n = self.panel, self.number
         if n is None:
             return []
+        if n in ui.held:
+            lines = [(REVIEW, f"{tag(n)}   {ui.card_text(n)}")]
+            lines.extend((DIM, s) for s in prose(ui.hold_hint(n), width))
+            return self.paginate(lines, height, width)
         row = self.board.rows[n]
         val = row["value"]
         group = " / ".join(val["group"])
@@ -739,7 +751,7 @@ class Project:
             offset = max(0, min(len(keys) - room, bisect_left(keys, n) - room // 2))
             lines.extend([("", ""), (GOLD, "KEY DECISIONS    ← →")])
             for other in keys[offset : offset + room]:
-                choice = self.board.rows[other]["value"]["decision"]
+                choice = ui.card_text(other)
                 lines.append(
                     (
                         GOLD if other == n else DIM,
@@ -788,7 +800,15 @@ class Project:
         body = width - margin
         for n in self.graph.timeline:
             for node in [n, *by_root[n]]:
-                if node > 0:
+                if node in self.panel.held:
+                    mark, shade = "–", DIM
+                    caption = (
+                        "Repair inputs"
+                        if node in self.board.workspace_paths.repairable
+                        else "Original directory"
+                    )
+                    paragraphs = [self.panel.card_text(node)]
+                elif node > 0:
                     row = self.board.rows[node]
                     val = row["value"]
                     mark = (
@@ -967,9 +987,10 @@ class Project:
                     row = self.board.rows[self.number]
                     mark = "★ KEY" if self.number in graph.keys else "DECISION"
                     source = "You" if row.get("key_override") is not None else "Main"
-                    summary = row["value"]["decision"]
+                    summary = ui.card_text(self.number)
                     if (
                         self.number in graph.keys
+                        and self.number not in ui.held
                         and not self.canvas.compact
                         and not self.timeline
                         and row["value"]["impact"]

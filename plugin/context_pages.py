@@ -28,6 +28,7 @@ CURSORS = frozenset(
     )
 )
 REPAIR_BYTES = 4096
+RECORD_LIMIT = 12
 # Reserve the MCP text envelope when Code Mode quotes the entire result.
 INTENT_PAGE_BYTES = 4096 - 64
 INLINE_INPUTS = 6
@@ -131,11 +132,19 @@ def release_gap(releases, packet):
     return partial, len(shown)
 
 
+def unavailable(row, item):
+    """An address lets Main request a plan without exposing a held choice."""
+    item.update(status="unavailable", reason=row["result_hold"])
+    if ref := row.get("workspace_repair"):
+        item["workspace_repair"] = ref.copy()
+    return item
+
+
 def review_reference(row, rows):
     """A read-only input. Another open review owns its unconfirmed wording."""
     item = dict(id=row["id"], revision=row["revision"])
-    if reason := row.get("result_hold"):
-        return dict(item, status="unavailable", reason=reason)
+    if row.get("result_hold"):
+        return unavailable(row, item)
     if row.get("needs_review") or row.get("correction"):
         item["status"] = "needs_review" if row.get("needs_review") else "user_edit"
         return item
@@ -171,6 +180,25 @@ def inline_inputs(rows, inputs, room):
     return items
 
 
+def review_window(rows, ids):
+    """Reserve all record slots for local choices on a long mixed review."""
+    if len(ids) <= RECORD_LIMIT:
+        return ids, {}
+    local = []
+    example = None
+    for n in ids:
+        if rows[n].get("result_hold") == "other_workspace":
+            if example is None:
+                example = review_reference(rows[n], rows)
+        else:
+            local.append(n)
+    if example is None:
+        return ids, {}
+    return local, dict(
+        unavailable_count=len(ids) - len(local), unavailable_example=example
+    )
+
+
 def review_summaries(rows, groups, *, losses=None):
     """Share one bounded first page across all edits in a tool response."""
     summaries = [
@@ -191,10 +219,18 @@ def review_summaries(rows, groups, *, losses=None):
             if cost <= remaining:
                 summary["input_change"] = change
                 remaining -= cost
-    limit = 12
+    limit = RECORD_LIMIT
     for summary in summaries:
         page = summary["review"]
-        for child in sorted(groups[summary["id"]]):
+        ids, held = review_window(rows, sorted(groups[summary["id"]]))
+        if held:
+            cost = tool_bytes(held) + 2
+            if cost > remaining:
+                summary["next_after_id"] = 0
+                continue
+            summary.update(held)
+            remaining -= cost
+        for child in ids:
             row = rows[child]
             if row.get("result_hold"):
                 item = review_reference(row, rows)
@@ -219,7 +255,8 @@ def review_summaries(rows, groups, *, losses=None):
         if remaining < 64 or "next_after_id" in summary:
             continue
         n = summary["id"]
-        inputs = preview_inputs(rows, (n, *groups[n]))
+        available = (child for child in groups[n] if not rows[child].get("result_hold"))
+        inputs = preview_inputs(rows, (n, *available))
         if items := inline_inputs(rows, inputs, remaining - 24):
             summary["live_context"] = items
             remaining -= tool_bytes(dict(live_context=items))
@@ -354,8 +391,10 @@ def choice(
 ):
     """Use identical text and review rules in a request and its later pages."""
     item = dict(id=label(n), revision=row["revision"])
-    if reason := row.get("result_hold"):
-        return dict(item, status="unavailable", reason=reason)
+    if row.get("result_hold"):
+        if row.get("workspace_source"):
+            item["workspace_source"] = True
+        return unavailable(row, item)
     if row.get("needs_review"):
         item["status"] = "needs_review"
         if source is not None:
@@ -401,6 +440,62 @@ class ParentBlock:
     parents: tuple
 
 
+@dataclass(frozen=True, slots=True)
+class WorkBlock:
+    work: int
+    causes: tuple
+    total: int
+
+    def render(self):
+        item = dict(id=label(self.work), by=list(map(label, self.causes)))
+        if self.total > len(self.causes):
+            item["total"] = self.total
+        return item
+
+
+def attach_blockers(packet, routes, room, *, needs_page):
+    """Spend spare bytes only after the working choices and reports fit.
+
+    The caller reserved one decision cursor. Return its bytes only when
+    the entire remainder fits. Give every endpoint a turn before expanding
+    a wide join.
+    """
+    refund = 0 if needs_page else cursor_bytes("decision_cursor")
+    # Try complete short lists, then a two-ID preview per path. The
+    # first pass never serializes a large list of unselected details.
+    for limit in (INLINE_INPUTS, 2):
+        shown = []
+        spent = len(',"work_blockers":[]')
+        complete = True
+        for work, causes in routes.items():
+            if len(causes) > limit:
+                if limit != 2:
+                    break
+                complete = False
+            item = WorkBlock(work, causes[:limit], len(causes)).render()
+            cost = projected_bytes(item) + bool(shown)
+            last = len(shown) + 1 == len(routes)
+            if spent + cost > room + (refund if last and complete else 0):
+                break
+            shown.append(item)
+            spent += cost
+        if len(shown) == len(routes) or limit == 2:
+            if shown:
+                packet["work_blockers"] = shown
+                room -= spent
+            if complete and len(shown) == len(routes):
+                room += refund
+            return room
+
+
+def missing_blockers(packet, routes):
+    shown = packet.get("work_blockers", ())
+    for i, (work, causes) in enumerate(routes.items()):
+        start = len(shown[i]["by"]) if i < len(shown) else 0
+        for pos in range(start, len(causes), PARENT_BLOCK):
+            yield WorkBlock(work, causes[pos : pos + PARENT_BLOCK], len(causes))
+
+
 def parent_blocks(board, n, start):
     parents = live_parents(board.selection_rows[n]["value"]["depends_on"], board.rows)
     for pos in range(start, len(parents), PARENT_BLOCK):
@@ -412,7 +507,7 @@ def inline_nodes(packet):
     return tuple(int(item["id"][1:]) for item in packet["choices"])
 
 
-def missing_choices(board, packet, selection, *, evidence=False):
+def missing_choices(board, packet, selection, *, evidence=False, blockers=()):
     """Keep a result with its prerequisites, even across pages."""
     if evidence:
         needed = {
@@ -437,6 +532,7 @@ def missing_choices(board, packet, selection, *, evidence=False):
                 if n in pending:
                     pending.remove(n)
                     yield ResultRef(n)
+        yield from blockers
         for n, item in zip(visible, packet["choices"]):
             if "dependency_count" in item:
                 yield from parent_blocks(board, n, 0)
@@ -456,6 +552,15 @@ def missing_choices(board, packet, selection, *, evidence=False):
                 for n in group:
                     if n in pending:
                         yield ResultRef(n)
+        if blockers := needed.intersection(selection.blocker_prerequisites):
+            needed.difference_update(blockers)
+            yield from choice_refs(
+                board,
+                selection.groups,
+                blockers,
+                selection.review_sources,
+                result_status=selection.result_status,
+            )
     yield from choice_refs(
         board,
         selection.groups,
@@ -729,14 +834,16 @@ class Remainder:
             count = packet.get("omitted_count", 0) + sum(
                 row.get("status") == "read_details" for row in packet["choices"]
             )
+            blockers = tuple(missing_blockers(packet, selection.work_blockers))
             if (
                 count
+                or blockers
                 or packet.get("omitted_result_count")
                 or any("dependency_count" in row for row in packet["choices"])
             ):
                 add(
                     "decision_cursor",
-                    tuple(missing_choices(board, packet, selection)),
+                    tuple(missing_choices(board, packet, selection, blockers=blockers)),
                     count,
                     active,
                 )
@@ -793,6 +900,8 @@ class Remainder:
             return "intents", scoped_quote(board.intents[ref], self.scope)
         if isinstance(ref, RecoveryBlock):
             return "recoverable", ref.render(board)
+        if isinstance(ref, WorkBlock):
+            return "work_blockers", ref.render()
         if isinstance(ref, ParentBlock):
             return "more_dependencies", dict(
                 id=label(ref.node),

@@ -1,10 +1,29 @@
 """Keep decisions editable when one thread is opened in several directories."""
 
+from dataclasses import dataclass
 from functools import cached_property
 
 import agent_results
-from context_selector import dependency_order, dependents
+from context_selector import dependency_order, dependents, nearest_causes, work_blockers
 from graph import LiveParents, label
+
+
+@dataclass(frozen=True)
+class WorkspaceRepair:
+    """One local proposal. Keep the old order and append any restored sources."""
+
+    id: int
+    revision: int
+    keep: tuple[int, ...]
+    connect: tuple[int, ...]
+    disconnect: tuple[int, ...]
+
+    def edit(self):
+        return dict(
+            id=self.id,
+            revision=self.revision,
+            depends_on=[*self.keep, *self.connect],
+        )
 
 
 class WorkspacePaths:
@@ -14,6 +33,7 @@ class WorkspacePaths:
         self.rows = rows
         self.local = local
         self.foreign = foreign
+        self._plans = {}
 
     @cached_property
     def children(self):
@@ -31,31 +51,83 @@ class WorkspacePaths:
             return set()
         return set(dependency_order(self.children, self.local))
 
-    def repair(self, n):
-        """Offer a single edge-only repair for a join saved by an older client."""
-        if n in self.foreign or n not in self.held or n not in self.here:
-            return None
+    @cached_property
+    def nearest(self):
+        """Prefer a repair at the same distance. IDs keep ties stable on resume."""
+        if not self.foreign:
+            return {}
+        return nearest_causes(
+            self.children, (*sorted(self.repairable), *sorted(self.foreign))
+        )
+
+    def inherited(self, n):
+        """A temporary hold may cover a separate, persistent reason to wait."""
+        if n not in self.held or n in self.foreign or n in self.repairable:
+            return False
         row = self.rows[n]
-        if row.get("correction"):
+        return not (
+            row.get("correction") or row.get("needs_review") or row.get("result_refs")
+        )
+
+    def blockers(self, n):
+        """Use the request selector when opening or following a graph link."""
+        return work_blockers(
+            LiveParents(self.rows), self.held, [(n, n)], self.nearest
+        ).get(n, ())
+
+    @cached_property
+    def repairable(self):
+        """Find the joins once. Only a requested plan traces cited sources."""
+        if not self.foreign or not self.local:
+            return frozenset()
+        eligible = set()
+        for n in self.held & self.here:
+            row = self.rows[n]
+            if n in self.foreign or row.get("correction"):
+                continue
+            parents = row["value"].get("depends_on", ())
+            # Descendants of a mixed join may inherit both sets of reports
+            # through one parent. Disconnecting it would lose both paths.
+            # An existing local citation still belongs here if its source
+            # has since been withdrawn. Its own review handles that loss.
+            if n in self.local or any(
+                p in self.here and p not in self.held for p in parents
+            ):
+                eligible.add(n)
+        return frozenset(eligible)
+
+    def plan(self, n):
+        """Split one old join without creating a new reference to a report."""
+        if n not in self.repairable:
             return None
+        if n in self._plans:
+            return self._plans[n]
+        row = self.rows[n]
         parents = row["value"].get("depends_on", ())
-        keep = [p for p in parents if p not in self.held]
-        if len(keep) == len(parents):
-            return None
-        if n not in self.local:
-            # Repair the join itself, never an arbitrary node farther down.
-            return keep if not self.here.isdisjoint(keep) else None
+        keep = tuple(p for p in parents if p not in self.held)
+        disconnect = tuple(p for p in parents if p in self.held)
 
         # The only path to an already cited, local report may pass through
         # the other checkout. Offer a direct edge to that same source.
-        sources = set(agent_results.cited(row)) - self.held
+        sources = (
+            set(agent_results.cited(row)) - self.held if n in self.local else set()
+        )
         if sources:
             edges = LiveParents(self.rows)
             sources.difference_update(dependency_order(edges, keep))
             if sources:
                 sources.intersection_update(dependency_order(edges, parents))
-                keep.extend(sorted(sources))
-        return keep
+        plan = WorkspaceRepair(
+            n, row["revision"], keep, tuple(sorted(sources)), disconnect
+        )
+        self._plans[n] = plan
+        return plan
+
+    def repair(self, n):
+        """Return the exact allowed dependency list for existing clients."""
+        if plan := self.plan(n):
+            return [*plan.keep, *plan.connect]
+        return None
 
     def check(self, rows, touched):
         """Check the final batch. A new ancestor can strand an untouched join."""

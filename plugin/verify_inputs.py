@@ -47,7 +47,7 @@ def sha256(stream):
     return digest.hexdigest()
 
 
-def verify_file(item, versions=None):
+def verify_file(item, versions, *, confirm_mismatch):
     members = item.get("allowed_read_members", ())
     pins = item.get("member_sha256", {})
     whole = item.get("sha256")
@@ -56,12 +56,11 @@ def verify_file(item, versions=None):
     result = dict(status="verified")
     mismatch = None
     with regular_file(item["path"]) as stream:
-        if versions is not None:
-            versions[item["path"]] = identity(os.fstat(stream.fileno()))
+        versions[item["path"]] = identity(os.fstat(stream.fileno()))
         if whole:
             if sha256(stream) != whole:
                 mismatch = dict(status="file_changed")
-                if versions is None or not members:
+                if not confirm_mismatch or not members:
                     return mismatch
                 # A replacement ZIP might still be incomplete. Confirm the
                 # exact selected entries are readable before withdrawing.
@@ -93,7 +92,7 @@ def verify_file(item, versions=None):
                         actual = sha256(part)
                     if not mismatch and name in pins and actual != pins[name]:
                         mismatch = dict(status="member_changed", member=name)
-                        if versions is None:
+                        if not confirm_mismatch:
                             return mismatch
                     if mismatch:
                         continue
@@ -109,17 +108,17 @@ def verify_file(item, versions=None):
     return mismatch or result
 
 
-def verify(packet, *, stable=False):
+def verify(packet, *, confirm_mismatch=False):
     """Use only the current, selected, validated declaration. Deduplicate reads."""
     inputs = {}
     for scope in packet.get("access", {}).values():
         for item in scope.get("allowed_read", ()):
             inputs[item["path"]] = item
     report = []
-    versions = {} if stable else None
+    versions = {}
     for path, item in inputs.items():
         try:
-            status = verify_file(item, versions)
+            status = verify_file(item, versions, confirm_mismatch=confirm_mismatch)
         except (
             OSError,
             ValueError,
@@ -129,7 +128,7 @@ def verify(packet, *, stable=False):
             CompressionError,
         ) as exc:
             status = dict(status="unreadable")
-            if stable and isinstance(exc, FileNotFoundError):
+            if confirm_mismatch and isinstance(exc, FileNotFoundError):
                 status["reason"] = "missing_file"
         report.append(dict(path=path, **status))
     if versions:

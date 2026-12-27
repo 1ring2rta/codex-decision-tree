@@ -4,6 +4,7 @@ from itertools import islice
 
 from graph import Graph, tag
 from components import plain
+from context_pages import RECORD_LIMIT
 from keys import ENTER, ESC, scroll
 from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, prose
 
@@ -24,7 +25,7 @@ def outcome(old, row):
 
 def reference_text(row, *, short=False):
     """Describe a card outside this review without borrowing pending text."""
-    if not row or row.get("retired"):
+    if not row or row.get("retired") or row.get("result_hold"):
         return "unavailable"
     if row.get("needs_review") or row.get("correction"):
         return "pending"
@@ -47,13 +48,17 @@ class Page:
         self.top = min(target, self.limit)
         return True
 
+    def body(self, ui, cols):
+        rows = []
+        for style, text in self.content(ui):
+            rows.extend((style, s) for s in prose(text, cols))
+        return rows
+
     def render(self, ui, height, width):
         pad = "  " if width >= 52 else ""
         cols = max(1, width - 2 * len(pad))
         self.cols = cols
-        rows = []
-        for style, text in self.content(ui):
-            rows.extend((style, s) for s in prose(text, cols))
+        rows = self.body(ui, cols)
         head = [(ACCENT + BOLD, self.title)]
         tail = [(ACCENT, self.footer(ui, cols))]
         if height >= 9:
@@ -76,6 +81,83 @@ class Page:
         return [
             style + fit(pad + text, width) + RESET for style, text in lines[-height:]
         ]
+
+
+class RepairPreview(Page):
+    """Review a directory-specific proposal without changing the working cards."""
+
+    def __init__(self, ui, number):
+        super().__init__(f"{tag(number)}   Repair dependencies")
+        self.board = board = ui.board
+        self.plan = board.workspace_repair(number, board.rows[number]["revision"])
+        self.version = self.basis(ui)
+        self.inputs = self.describe()
+        self.wrapped_width = None
+
+    def body(self, ui, cols):
+        # The proposal is frozen until cancelled or confirmed. Scrolling
+        # a wide join only needs to fit the visible rows to the terminal.
+        if cols != self.wrapped_width:
+            self.wrapped = super().body(ui, cols)
+            self.wrapped_width = cols
+        return self.wrapped
+
+    def basis(self, ui):
+        if ui.composer:
+            return ui.composer.decision_index().path_versions.get(self.plan.id)
+        return self.board.seq, self.board.input_version
+
+    def describe(self):
+        rows = self.board.selection_rows
+        return {
+            n: reference_text(rows.get(n), short=True)
+            for n in (*self.plan.keep, *self.plan.connect)
+        }
+
+    def content(self, ui):
+        yield DIM, "Reports from different directories meet here."
+        for action, ids in (
+            ("Keep", self.plan.keep),
+            ("Connect directly", self.plan.connect),
+            ("Disconnect", self.plan.disconnect),
+        ):
+            if ids:
+                yield "", ""
+                yield (
+                    ACCENT if action != "Disconnect" else REVIEW
+                ), f"{action} · {len(ids)}"
+                for n in ids:
+                    yield "", f"{tag(n)}   {self.inputs.get(n, 'Other working directory')}"
+        yield "", ""
+        yield DIM, "This changes the shared map. Dependent decisions may need review."
+        yield DIM, "Wording and files stay unchanged."
+
+    def footer(self, ui, cols):
+        return (
+            "Enter Apply repair   Esc Cancel" if cols >= 31 else "Enter Apply  Esc Back"
+        )
+
+    def key(self, ui, key):
+        if key in (ESC, "\x03"):
+            ui.dialog = None
+        elif key == ENTER:
+
+            def check():
+                # Board.record has reloaded under BEGIN IMMEDIATE. The join
+                # can keep its revision when a prerequisite changes elsewhere.
+                if (
+                    ui.board is not self.board
+                    or self.plan != self.board.workspace_paths.plan(self.plan.id)
+                    or self.version != self.basis(ui)
+                    or self.inputs != self.describe()
+                ):
+                    raise ValueError("Inputs changed. Open the repair again.")
+
+            self.board.record(dict(decisions=[self.plan.edit()]), check_inputs=check)
+            ui.dialog = None
+            ui.message = f"{tag(self.plan.id)} dependencies repaired"
+        else:
+            self.move(key)
 
 
 class Impact(Page):
@@ -112,6 +194,13 @@ class Impact(Page):
     def other_workspace(self, ui):
         row = ui.board.selection_rows.get(self.number, {})
         return row.get("result_hold") == "other_workspace"
+
+    def held_only(self, ui, pending):
+        return (
+            bool(pending)
+            and all(row["id"] in ui.board.workspace_paths.held for row in pending)
+            and not self.constraints(ui)
+        )
 
     def constraints(self, ui):
         if self.proposed is not None:
@@ -227,9 +316,29 @@ class Impact(Page):
         count = len(affected)
         yield "", ""
         yield REVIEW if count else DIM, f"Downstream review · {count}"
+        held = ui.board.workspace_paths.held
+        if count > RECORD_LIMIT and held:
+            # Keep completed outcomes visible even when their inputs have
+            # since become unavailable in this working directory.
+            groups = {}
+            for old in affected:
+                n = old["id"]
+                if n in held:
+                    status = "" if preview else outcome(old, ui.board.rows.get(n))
+                    groups.setdefault(status, []).append(n)
+            for status, ids in groups.items():
+                label = tag(ids[0]) + (f"   {status}" if status else "")
+                if len(ids) > 1:
+                    label += f" and {len(ids) - 1} more"
+                yield REVIEW if status == "pending" else DIM, label
+            if groups:
+                yield DIM, "Open in the original working directory"
+                affected = [old for old in affected if old["id"] not in held]
         for old in affected:
             n = old["id"]
-            row = rows.get(n) or old
+            # Use the persisted outcome even in a directory that cannot
+            # show this choice. A temporary hold never reopens a review.
+            row = ui.board.rows.get(n) or old
             status = (
                 outcome(old, row)
                 if not preview
@@ -244,8 +353,8 @@ class Impact(Page):
             yield (
                 REVIEW if status == "pending" else BOLD
             ), f"{tag(n)}   {status}{suffix}"
-            if row.get("result_hold") == "other_workspace":
-                yield DIM, "Review in the original working directory"
+            if n in held:
+                yield DIM, "Open in the original working directory"
             elif status != "superseded":
                 yield "", row["value"]["decision"]
                 if status == "pending" and (lost := ui.board.review_losses.get(n)):
@@ -275,8 +384,13 @@ class Impact(Page):
                     yield DIM, f"{tag(n)}   " + reference_text(rows[n], short=True)
         if preview:
             yield DIM, "Main will check the implementation and review only dependent choices."
-        elif not self.pending(ui) and not self.constraints(ui):
-            if any(outcome(r, rows.get(r["id"])) == "superseded" for r in self.before):
+        elif self.held_only(ui, pending := self.pending(ui)):
+            yield REVIEW, "Continue the review in the original working directory."
+        elif not pending and not self.constraints(ui):
+            if any(
+                outcome(r, ui.board.rows.get(r["id"])) == "superseded"
+                for r in self.before
+            ):
                 yield DIM, "Superseded choices belong to a later review."
             else:
                 yield ACCENT, "Decision review complete. See chat for implementation results."
@@ -285,7 +399,10 @@ class Impact(Page):
         if self.other_workspace(ui):
             return "Esc back"
         if self.proposed is None:
-            if not self.pending(ui) and not self.constraints(ui):
+            pending = self.pending(ui)
+            if self.held_only(ui, pending) or (
+                not pending and not self.constraints(ui)
+            ):
                 return "↑↓ Scroll   Esc back"
             action = "Continue review"
         else:
@@ -300,6 +417,8 @@ class Impact(Page):
                 return
             if self.proposed is None:
                 pending = self.pending(ui)
+                if self.held_only(ui, pending):
+                    return
                 if pending or self.constraints(ui):
                     ui.bridge.review(
                         self.number,

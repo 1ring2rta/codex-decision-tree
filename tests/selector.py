@@ -16,6 +16,8 @@ from context_selector import (
     direct_branches,
     direct_excerpts,
     follow_work,
+    nearest_causes,
+    prioritize_blockers,
     prioritize_results,
     reconnect_work,
     remaining_scopes,
@@ -26,6 +28,7 @@ from context_selector import (
     select_context,
     select_key_choices,
     split_work,
+    work_blockers,
 )
 
 
@@ -223,6 +226,122 @@ class SelectionPolicy(unittest.TestCase):
         self.assertEqual(focused.priority_results, ())
         self.assertEqual(focused.result_status, {2: "withdrawn", 3: "inputs_changed"})
         self.assertEqual(focused.results, original.results)
+
+    def test_blocker_ranking_keeps_owners_and_citations_before_the_causes(self):
+        graph = {
+            "tip": ("caption",),
+            "caption": ("join", "source"),
+            "join": ("source", "loop"),
+            "loop": ("join",),
+            "source": ("base",),
+            "free": ("other", "score"),
+            "other": (),
+            "score": ("base",),
+            "base": (),
+            "extra": ("external",),
+            "external": (),
+        }
+        children = dependents(graph)
+        nearest = nearest_causes(children, ("join", "source", "external"))
+        self.assertEqual(nearest["tip"], "join")
+        self.assertEqual(nearest["loop"], "join")
+        self.assertEqual(nearest["source"], "source")
+        self.assertNotIn("free", nearest)
+        index = DecisionIndex(
+            graph,
+            {},
+            review=frozenset(nearest),
+            result_inputs={"score": "v"},
+            result_citations={"free": ("score",)},
+        )
+        material = {"note": Material("tip", "tip")}
+        roots = ["note", "free"]
+        original = select_context(index, roots, material=material)
+        ranked = prioritize_results(index, original, roots, material=material)
+        plan = prioritize_blockers(index, ranked, roots, nearest, material=material)
+        self.assertEqual(
+            plan.choice_order[:5], ("tip", "free", "score", "base", "join")
+        )
+        self.assertEqual(plan.blocker_prerequisites, {"join", "loop", "base", "source"})
+        self.assertEqual(plan.work_blockers, {"note": ("join", "source")})
+        self.assertCountEqual(plan.choice_order, original.order)
+        for key in (
+            "order",
+            "groups",
+            "intents",
+            "review",
+            "results",
+            "priority_results",
+            "reply_inputs",
+        ):
+            self.assertIs(getattr(plan, key), getattr(ranked, key))
+        self.assertIs(
+            prioritize_blockers(index, ranked, roots, {"free": "external"}), ranked
+        )
+        self.assertIs(prioritize_blockers(index, ranked, ["free"], nearest), ranked)
+
+    def test_each_blocked_tip_gets_a_cause_and_shared_causes_appear_once(self):
+        graph = {n: (n - 1,) for n in range(1, 12001)}
+        graph.update({0: (), "left": (12000,), "right": ("report",), "report": ()})
+        causes = nearest_causes(dependents(graph), ["report", 0])
+        index = DecisionIndex(graph, {}, review=frozenset(graph))
+        roots = [12000, "right", "left"]
+        selected = select_context(index, roots)
+        plan = prioritize_blockers(index, selected, roots, causes)
+        self.assertEqual(plan.choice_order[:5], (*roots, 0, "report"))
+        self.assertEqual(plan.blocker_prerequisites, {0, "report"})
+        self.assertEqual(
+            plan.work_blockers, {12000: (0,), "right": ("report",), "left": (0,)}
+        )
+        self.assertCountEqual(plan.choice_order, graph.keys())
+
+    def test_first_blockers_stop_at_repairs_and_follow_independent_paths_around_them(
+        self,
+    ):
+        graph = {
+            "a": ("b", "repair"),
+            "b": ("a", "left"),
+            "repair": ("old", "a"),
+            "old": (),
+            "left": (),
+            "other": ("repair",),
+            "free": (),
+        }
+        nearest = nearest_causes(dependents(graph), ("repair", "old", "left"))
+        tips = [(n, n) for n in graph] + [("note", "repair"), ("question", "a")]
+        result = work_blockers(graph, frozenset(nearest), tips, nearest)
+        self.assertEqual(
+            result,
+            {
+                "a": ("repair", "left"),
+                "b": ("left", "repair"),
+                "other": ("repair",),
+                "note": ("repair",),
+                "question": ("repair", "left"),
+            },
+        )
+        # A stale hint from another path cannot introduce a new ID.
+        invalid = dict(nearest, other="old")
+        self.assertEqual(
+            work_blockers(graph, set(nearest), [("other", "other")], invalid), {}
+        )
+
+    def test_many_ends_share_one_causal_walk(self):
+        class Parents(dict):
+            reads = 0
+
+            def __getitem__(self, n):
+                self.reads += 1
+                return super().__getitem__(n)
+
+        graph = Parents({0: (), 1: (), 2: (0, 1)})
+        graph.update({n: (n - 1,) for n in range(3, 1003)})
+        graph.update({n: (1002,) for n in range(1003, 2003)})
+        nearest = nearest_causes(dependents(graph), (1, 0))
+        roots = range(1003, 2003)
+        result = work_blockers(graph, set(graph), zip(roots, roots), nearest)
+        self.assertEqual(result, {n: (1, 0) for n in roots})
+        self.assertLessEqual(graph.reads, len(graph))
 
     def test_blocking_is_local_to_the_selected_dependency_paths(self):
         graph = {

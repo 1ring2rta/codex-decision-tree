@@ -10,9 +10,9 @@ Codex Decision Tree gives Codex CLI an editable graph of the choices it makes on
 
 The replay uses a real Codex CLI session, scripted model replies and recorded predictions. The first split put every participant in both training and validation. [What changed when we held out people?](#we-held-out-the-wrong-thing)
 
-**[Watch the 16-second example](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4)** · [Interactive version (download HTML)](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4)
+**[Can we keep the chart? · 18 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4)** · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay (download HTML)](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html)
 
-Your classifier scores **93.85%**. Show a breakdown only if it trails the reference. Change the reference from 90% to 95% and [watch what happens to the one-line report](docs/validation/README.md#same-rule-new-evidence). Both reference scores are hypothetical.
+An agent is plotting your score against a target. Move the target to the top of the list and the chart still works. Remove it and the chart needs review. The animation follows a [scripted CLI test](tests/return_order.py).
 
 [Try the demo](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
@@ -69,9 +69,13 @@ bin/codex-decision-tree --handoff docs/validation/handoff.json --for score
 
 The worker gets the split, the scoring rule and the path to one input file. [Check the calculation and bring the result back](docs/handoff.md#bring-the-score-back). The score reaches the report. The label audit stays separate.
 
+If the plan changes while the worker runs, `--check` identifies the affected inputs. In a saved thread, [open those cards together](docs/handoff.md#open-the-changed-inputs) with `--at`.
+
 Suppose Codex centers a plot at **93.79%** and chooses a vector format in the same turn. Then someone replaces the predictions file. [Recheck the accepted score](docs/handoff.md#recheck-an-accepted-result) with the original assignment. If you withdraw it, [only the axis comes back for review](docs/handoff.md#when-a-saved-choice-uses-a-result). The vector format still stands.
 
 What if a second worker interpreted the score? When you return to the chart, Codex gives the cited interpretation and its source priority over other reports. [Check the two assignments separately](docs/handoff.md#check-a-report-and-its-source). A matching report template tells you nothing about the current predictions.
+
+[Watch the report change in 16 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Repeat the test](docs/validation/README.md#same-rule-new-evidence)
 
 ## We held out the wrong thing
 

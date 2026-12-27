@@ -3,17 +3,47 @@
 from bisect import bisect_right
 from uuid import uuid4
 
-from context_pages import REPAIR_BYTES, citations, review_inputs, tool_bytes as size
+from context_pages import (
+    RECORD_LIMIT,
+    REPAIR_BYTES,
+    citations,
+    review_inputs,
+    review_window,
+    tool_bytes as size,
+)
 from graph import is_key, label, processed, related_links
 
 
 PAGE_BYTES = 8192
 # Keep the outer Code Mode text wrapper inside the review response budget.
 REVIEW_BYTES = PAGE_BYTES - 64
-RECORD_LIMIT = 12
 # Reserve the header, 64-bit counts, next_after_id and all three initial
 # review cursors even when Code Mode quotes the result a second time.
 BODY_BYTES = PAGE_BYTES - 288
+
+
+def listed_count(packet):
+    """The receipt total includes choices represented by one example."""
+    return packet["total"] - packet.get("unavailable_count", 0)
+
+
+def preview_repair(board, plan):
+    """Short reads need no map index or review of other cards' citations."""
+    record = dict(
+        id=plan.id,
+        revision=plan.revision,
+        status="preview",
+        keep=list(plan.keep),
+        connect=list(plan.connect),
+        disconnect=list(plan.disconnect),
+    )
+    if size(record) <= BODY_BYTES:
+        return record
+    pages = board.record_pages
+    key = ("workspace_repair", plan.id)
+    if key in pages.heads:
+        return pages.heads[key]
+    return pages.split(record, key[0], BODY_BYTES)
 
 
 def describe(rows, number, review, losses):
@@ -106,8 +136,11 @@ class OpenReviews:
             except ValueError:
                 continue
             count = len(pending.get(receipt, ()))
-            if count or n in board.intent_reviews:
-                self.active.append((n, receipt, count))
+            unavailable = board.record_pages.unavailable.get(receipt, 0)
+            if board.selection_rows[n].get("result_hold"):
+                continue
+            if count > unavailable or n in board.intent_reviews:
+                self.active.append((n, receipt, count, unavailable))
 
     def page(self, board, cursor):
         start = 0
@@ -127,11 +160,13 @@ class OpenReviews:
         items = []
         packet = dict(open_reviews=items, review_total=len(self.active))
         room = REPAIR_BYTES - 64 - size(dict(packet, review_cursor="0" * 56))
-        for n, receipt, count in self.active[start : start + RECORD_LIMIT]:
+        for n, receipt, count, unavailable in self.active[start : start + RECORD_LIMIT]:
             row = board.selection_rows[n]
             item = dict(
                 id=n, revision=row["revision"], review_id=receipt, review_count=count
             )
+            if unavailable:
+                item["unavailable_count"] = unavailable
             if self.graph == (n, receipt):
                 item["graph_edit"] = True
             if n in board.intent_reviews:
@@ -153,12 +188,15 @@ class OpenReviews:
 class RecordPages:
     """One board snapshot. Index IDs once and render only the requested page."""
 
-    def __init__(self, rows, losses=None, *, repair=None):
+    def __init__(self, rows, losses=None, *, stored=None, repair=None):
         self.rows = rows
+        self.stored = rows if stored is None else stored
         self.losses = losses
         self.repair = repair
         self.ids = sorted(rows)
         self.by_review = None
+        self.unavailable = {}
+        self.windows = {}
         self.input_changes = {}
         self.heads = {}
         self.details = {}
@@ -167,13 +205,17 @@ class RecordPages:
         if self.by_review is None:
             self.by_review = {}
             for n in self.ids:
-                row = self.rows[n]
+                # Holds change the projection, not membership. Settled rows
+                # can still carry an old review_owner after confirmation.
+                row = self.stored[n]
                 if change := row.get("review_input_change"):
                     if not row.get("retired") and (span := row.get("review_span")):
                         self.input_changes[span[0]] = change
                 owner = reviews.receipt(row)
                 if reviews.includes(row, owner):
                     self.by_review.setdefault(owner, []).append(n)
+                    if self.rows[n].get("result_hold"):
+                        self.unavailable[owner] = self.unavailable.get(owner, 0) + 1
         return self.by_review
 
     def page(self, after, *, review_id=None, reviews=None):
@@ -183,6 +225,12 @@ class RecordPages:
             ids = self.review_ids(reviews).get(review_id, ())
             if ids and review_id in self.input_changes:
                 result["input_change"] = self.input_changes[review_id]
+        total = len(ids)
+        if review_id in self.unavailable and total > RECORD_LIMIT:
+            if review_id not in self.windows:
+                self.windows[review_id] = review_window(self.rows, ids)
+            ids, held = self.windows[review_id]
+            result.update(held)
         start = bisect_right(ids, after)
         entries = []
         remaining = BODY_BYTES - (size(result) if result else 0)
@@ -204,16 +252,16 @@ class RecordPages:
                 break
             entries.append(record)
             remaining -= cost
-        result.update(total=len(ids), records=entries)
+        result.update(total=total, records=entries)
         if start + len(entries) < len(ids):
             result["next_after_id"] = entries[-1]["id"]
         return result
 
     def whole_review(self, review_id, packet):
         """Return the canonical list only if it fits on one page, even on a late read."""
-        if packet["total"] > RECORD_LIMIT or "next_after_id" in packet:
+        if listed_count(packet) > RECORD_LIMIT or "next_after_id" in packet:
             return None
-        if len(packet["records"]) == packet["total"]:
+        if len(packet["records"]) == listed_count(packet):
             return packet
         # A narrow tail can belong to a list split by bytes rather than count.
         # page() already indexed the review and any split records.
