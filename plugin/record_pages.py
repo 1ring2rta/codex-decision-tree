@@ -3,18 +3,20 @@
 from bisect import bisect_right
 from uuid import uuid4
 
-from agent_results import cited
-from context_pages import review_inputs, tool_bytes as size
+from context_pages import REPAIR_BYTES, citations, review_inputs, tool_bytes as size
 from graph import is_key, label, processed, related_links
 
 
 PAGE_BYTES = 8192
+# Keep the outer Code Mode text wrapper inside the review response budget.
+REVIEW_BYTES = PAGE_BYTES - 64
+RECORD_LIMIT = 12
 # Reserve the header, 64-bit counts, next_after_id and all three initial
 # review cursors even when Code Mode quotes the result a second time.
 BODY_BYTES = PAGE_BYTES - 288
 
 
-def describe(rows, number, review):
+def describe(rows, number, review, losses):
     row = rows[number]
     if reason := row.get("result_hold"):
         return dict(
@@ -33,14 +35,15 @@ def describe(rows, number, review):
             result[field] = True
     if row.get("key_override") is not None:
         result["key_source"] = "user"
-    if sources := cited(row):
-        result["uses_results"] = sources
+    # Keep the citation state on the first page even when a long reason,
+    # correction or dependency list spills into record_cursor.
+    result.update(
+        review_inputs(row, rows, losses) if review else citations(row, losses)
+    )
     result["correction"] = row["correction"]
     for field, value in row["value"].items():
-        if field not in ("stage", "key"):
+        if field not in ("stage", "key") and field not in result:
             result[field] = value
-    if review:
-        result.update(review_inputs(row, rows))
     if row.get("derived_from"):
         result["derived_from"] = list(map(label, row["derived_from"]))
     if row.get("link_hint") and (links := related_links(rows, row)):
@@ -83,43 +86,117 @@ def split_fields(fields):
         yield dict(fields=batch)
 
 
+class OpenReviews:
+    """The still open subset of the review IDs delivered to one turn."""
+
+    def __init__(self, board, version, chat, graph):
+        self.version = version
+        self.graph = graph
+        self.key = "open-" + uuid4().hex
+        self.active = []
+        receipts = chat.copy()
+        if graph:
+            receipts[graph[1]] = graph[0]
+        if not receipts:
+            return
+        pending = board.record_pages.review_ids(board.reviews)
+        for receipt, n in reversed(receipts.items()):
+            try:
+                board.check_review(board.rows, (n, receipt))
+            except ValueError:
+                continue
+            count = len(pending.get(receipt, ()))
+            if count or n in board.intent_reviews:
+                self.active.append((n, receipt, count))
+
+    def page(self, board, cursor):
+        start = 0
+        if cursor != "current":
+            token, _, suffix = cursor.partition(":")
+            if not (
+                token == self.key
+                and suffix.isascii()
+                and suffix.isdecimal()
+                and 0 < int(suffix) < len(self.active)
+                and suffix == str(int(suffix))
+            ):
+                raise ValueError(
+                    'Reviews changed. Read again with review_cursor="current".'
+                )
+            start = int(suffix)
+        items = []
+        packet = dict(open_reviews=items, review_total=len(self.active))
+        room = REPAIR_BYTES - 64 - size(dict(packet, review_cursor="0" * 56))
+        for n, receipt, count in self.active[start : start + RECORD_LIMIT]:
+            row = board.selection_rows[n]
+            item = dict(
+                id=n, revision=row["revision"], review_id=receipt, review_count=count
+            )
+            if self.graph == (n, receipt):
+                item["graph_edit"] = True
+            if n in board.intent_reviews:
+                item["detached_quotes"] = True
+            if not row.get("needs_review"):
+                text = row["value"]["decision"]
+                field = "decision" if len(text) <= 240 else "decision_preview"
+                item[field] = text[:240]
+            room -= size(item) + 2
+            if room < 0:
+                break
+            items.append(item)
+        end = start + len(items)
+        if end < len(self.active):
+            packet["review_cursor"] = f"{self.key}:{end}"
+        return packet
+
+
 class RecordPages:
     """One board snapshot. Index IDs once and render only the requested page."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, losses=None, *, repair=None):
         self.rows = rows
+        self.losses = losses
+        self.repair = repair
         self.ids = sorted(rows)
         self.by_review = None
         self.input_changes = {}
         self.heads = {}
         self.details = {}
 
+    def review_ids(self, reviews):
+        if self.by_review is None:
+            self.by_review = {}
+            for n in self.ids:
+                row = self.rows[n]
+                if change := row.get("review_input_change"):
+                    if not row.get("retired") and (span := row.get("review_span")):
+                        self.input_changes[span[0]] = change
+                owner = reviews.receipt(row)
+                if reviews.includes(row, owner):
+                    self.by_review.setdefault(owner, []).append(n)
+        return self.by_review
+
     def page(self, after, *, review_id=None, reviews=None):
         ids = self.ids
         result = {}
         if review_id is not None:
-            if self.by_review is None:
-                self.by_review = {}
-                for n in ids:
-                    row = self.rows[n]
-                    if change := row.get("review_input_change"):
-                        if not row.get("retired") and (span := row.get("review_span")):
-                            self.input_changes[span[0]] = change
-                    owner = reviews.receipt(row)
-                    if reviews.includes(row, owner):
-                        self.by_review.setdefault(owner, []).append(n)
-            ids = self.by_review.get(review_id, ())
+            ids = self.review_ids(reviews).get(review_id, ())
             if ids and review_id in self.input_changes:
                 result["input_change"] = self.input_changes[review_id]
         start = bisect_right(ids, after)
         entries = []
         remaining = BODY_BYTES - (size(result) if result else 0)
-        for n in ids[start : start + 12]:
+        if review_id is not None:
+            remaining -= PAGE_BYTES - REVIEW_BYTES
+        for n in ids[start : start + RECORD_LIMIT]:
             if (review_id, n) in self.heads:
                 if not entries:
                     entries.append(self.heads[review_id, n])
                 break
-            record = describe(self.rows, n, review_id is not None)
+            record = describe(self.rows, n, review_id is not None, self.losses)
+            if self.repair and record.get("reason") == "other_workspace":
+                if (parents := self.repair(n)) is not None:
+                    record["repair_depends_on"] = parents
             cost = size(record) + 2
             if cost > remaining:
                 if not entries:
@@ -131,6 +208,17 @@ class RecordPages:
         if start + len(entries) < len(ids):
             result["next_after_id"] = entries[-1]["id"]
         return result
+
+    def whole_review(self, review_id, packet):
+        """Return the canonical list only if it fits on one page, even on a late read."""
+        if packet["total"] > RECORD_LIMIT or "next_after_id" in packet:
+            return None
+        if len(packet["records"]) == packet["total"]:
+            return packet
+        # A narrow tail can belong to a list split by bytes rather than count.
+        # page() already indexed the review and any split records.
+        first = self.page(0, review_id=review_id)
+        return first if "next_after_id" not in first else None
 
     def split(self, record, review_id, available):
         """Make progress on a single oversized card without losing its fields."""

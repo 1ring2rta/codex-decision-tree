@@ -12,7 +12,7 @@ import implementation as project
 from long_project import compact, decision
 from reconnect import saved
 import terminal as tui
-from workspace import context, graph
+from workspace import back_to_chat, context, focus_graph, graph
 
 
 CHECK = "Check the validation settings."
@@ -117,14 +117,13 @@ class Provider(project.Provider):
             return project.tool(
                 request, "apply_patch", f"*** Begin Patch\n{files}*** End Patch\n"
             )
-        if reader := self.reader(text, request):
-            tui.requests.append(request)
-            self.server.reader = reader
-            return next(self.server.reader)
-        if getattr(self.server, "reader", None):
+        if first := self.reader(text, request):
+            self.server.reader = first
+        if reader := getattr(self.server, "reader", None):
             tui.requests.append(request)
             try:
-                return self.server.reader.send(request)
+                # Both file hints may already be present on the first request.
+                return reader.send(None if first else request)
             except StopIteration:
                 self.server.reader = None
                 return "Local response " + str(len(tui.requests))
@@ -151,7 +150,25 @@ def prepare(*, summaries=False):
 
 def run():
     folder, tip = prepare(summaries=files_only)
+    if not files_only:
+        starred = context(project.send("Check the original split."))
+        assert starred["work"] == ["D52"]
+        assert any(
+            row["id"] == "D01" and row.get("decision") == "Split by window"
+            for row in starred["choices"]
+        )
+        focus_graph("Home")
+        tui.choose("More actions", "Remove key mark")
+        tui.wait_for("┏◇ D01")
+        tui.key("End")
+        tui.wait_for("┏◇ D52")
+        back_to_chat()
     before = context(project.send("Prepare the fold report."))
+    if not files_only:
+        assert before["work"] == ["D52"]
+        assert not any(
+            row["id"] == "D01" and "decision" in row for row in before["choices"]
+        )
     Provider.stale = before["patch_cursor"]
     assert "/settings.py" not in json.dumps(before)
     compact()

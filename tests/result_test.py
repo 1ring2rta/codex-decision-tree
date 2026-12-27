@@ -261,7 +261,11 @@ class Results(unittest.TestCase):
         self.cite(choice("Plot", 5, uses_results=[3]))
         b = self.board
         b.record(dict(decisions=[dict(id=5, revision=1, depends_on=[4], links=[3])]))
-        self.assertEqual(b.reviews.pending(8), [8])
+        # The changed dependency already owns the review. The lost
+        # citation stays visible on the consumer without a second receipt.
+        self.assertEqual(b.reviews.sources, {6: 5, 8: 5})
+        self.assertEqual(b.review_losses, {8: [3]})
+        self.assertNotIn(SUMMARY, str(self.c.context([8], 128000)))
         self.assertFalse(b.rows[5].get("needs_review"))
 
     def test_withdrawal_during_another_review_reopens_settled_children_in_place(self):
@@ -401,6 +405,62 @@ class Results(unittest.TestCase):
         self.assertEqual(original.selection_rows, baseline)
         self.assertEqual(Composer(original).context([10, 9], 128000)[1], selected)
         self.assertEqual(select(plan)["handoff"]["work"], plan["work"])
+
+    def test_held_work_cannot_be_overwritten_from_a_different_directory(self):
+        self.summary()
+        self.cite(
+            choice("Scale", 5, uses_results=[3]),
+            choice("Caption", 8),
+            choice("Layout", 9),
+        )
+        here = self.board
+        other = self.home / "checkout"
+        other.mkdir()
+        with chdir(other):
+            self.summary(text="Another population")
+            b = Board(self.home, self.thread, cwd=other)
+            received = agent_results.received(Composer(b).portable_selection([3])[0])
+            self.assertIn(3, received)
+            seq = b.seq
+            for edit in (
+                choice("Scale", 5, id=8, revision=1, uses_results=[3]),
+                choice("Scale", 5, id=8, revision=1, uses_results=[]),
+                choice("New caption", 8, id=9, revision=1),
+                dict(id=10, revision=1, depends_on=[4]),
+            ):
+                with self.subTest(edit=edit), self.assertRaisesRegex(
+                    ValueError, "original working directory"
+                ):
+                    b.record(
+                        dict(decisions=[choice("Another decision"), edit]),
+                        turn="wrong-checkout",
+                        received_results=received,
+                    )
+            for n in (8, 9, 10):
+                with self.assertRaisesRegex(ValueError, "working directory"):
+                    b.correct(b.rows[n], "Another value")
+                with self.assertRaisesRegex(ValueError, "working directory"):
+                    b.change(
+                        b.rows[n], aligned=True, processed=True, needs_review=False
+                    )
+            self.assertEqual(Board(self.home, self.thread, cwd=other).seq, seq)
+            b.record(dict(decisions=[dict(id=9, revision=1, links=[4])]))
+            b.change(b.rows[8], key_override=True)
+            b.record(dict(decisions=[choice("Unrelated work", 4)]))
+            self.assertEqual(b.selection_rows[10]["result_hold"], "other_workspace")
+            self.assertFalse(b.selection_rows[11].get("result_hold"))
+        here.refresh()
+        self.assertEqual(here.rows[9]["value"]["links"], [4])
+        self.assertEqual(
+            here.rows[8]["result_refs"]["sources"]["3"],
+            agent_results.identity(here.results[3]),
+        )
+        self.assertFalse(here.reviews.pending(8))
+        self.assertEqual(here.selection_rows, here.rows)
+        here.correct(here.rows[8], "A local correction")
+        self.assertEqual(here.reviews.pending(8), [9, 10])
+        b.refresh()
+        self.assertFalse(b.selection_rows[9].get("result_hold"))
 
     def test_lost_result_from_old_client_hidden_on_read_and_repaired_once(self):
         self.summary()

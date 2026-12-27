@@ -1,6 +1,6 @@
 """Select opaque references for one request. No storage, I/O or message formats."""
 
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from itertools import chain
@@ -751,6 +751,70 @@ def select_excerpts(
                 counts[branch] = counts.get(branch, 0) + 1
                 branch = branches[branch][0]
     return tuple(chosen)
+
+
+def select_key_choices(
+    parents: Mapping[Ref, Sequence[Ref]],
+    order: Sequence[Ref],
+    roots: Collection[Ref],
+    shown: Mapping[Ref, int],
+    spare: int,
+    cost: Callable[[Ref], int],
+    *,
+    keys: Set[Ref],
+    marked: Set[Ref],
+    processed: Set[Ref],
+    protected: Set[Ref],
+    minimum: int = 1,
+) -> tuple[Ref, ...]:
+    """Reconsider the far end of a short projection, within its original budget.
+
+    The host has already allocated evidence, pending markers and user quotes.
+    It supplies the costs of complete choices only, in selection order. The
+    full dependency plan and the ordering of its later pages stay intact.
+    """
+    if not keys or keys.issubset(shown):
+        return tuple(shown)
+    roots = set(roots)
+    near = [n for n in shown if n not in roots]
+    keep = roots.union(protected, marked, near[: len(near) // 2])
+    # At a join, preserve a visible input for each working card, even when
+    # the other path took most of the early slots.
+    for root in roots:
+        for p in parents.get(root, ()):
+            if p in shown and p not in roots:
+                keep.add(p)
+                break
+    chosen = keep.intersection(shown)
+    room = spare + sum(size for n, size in shown.items() if n not in chosen)
+    if room < minimum:
+        return tuple(shown)
+
+    # Count only uses inside this request. A popular decision elsewhere on
+    # the map cannot change which constraints survive on this path.
+    uses = Counter(p for n in order for p in parents[n] if p in keys)
+    ranked = [n for n in order if n in keys and n not in chosen]
+    ranked.sort(key=lambda n: (n not in marked, n not in processed, -uses[n]))
+    for n in ranked:
+        if room < minimum:
+            break
+        size = shown[n] if n in shown else cost(n)
+        if size <= room:
+            room -= size
+            chosen.add(n)
+    if chosen.issubset(shown):
+        return tuple(shown)
+    # A long automatic key cannot buy its place by displacing several
+    # shorter keys. An explicit star can take precedence over automatic ones.
+    if len(chosen.intersection(keys)) < len(set(shown).intersection(keys)) and not (
+        chosen.difference(shown).intersection(marked)
+    ):
+        return tuple(shown)
+    for n, size in shown.items():
+        if n not in chosen and size <= room:
+            room -= size
+            chosen.add(n)
+    return tuple(n for n in order if n in chosen)
 
 
 def prioritize_results(

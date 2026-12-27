@@ -127,7 +127,9 @@ def context_budget():
     loaded = {int(r["id"][1:]): r["quote"] for r in packet["user_intent"]}
     for n, page in enumerate(pages):
         assert "error" not in page, page
-        assert page["intent_total"] == omitted and 1 <= len(page["intents"]) <= 12
+        assert page["intent_total"] == omitted and page["intents"]
+        previous = pages[n - 1] if n else packet
+        assert page["intent_page"] == previous["intent_cursor"]
         assert ("intent_cursor" in page) == (n < len(pages) - 1)
         assert len(json.dumps(page, ensure_ascii=False).encode()) <= 4096
         for row in page["intents"]:

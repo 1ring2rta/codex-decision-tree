@@ -14,6 +14,7 @@ from compose import Composer
 from context_pages import tool_bytes
 from continuity import choice
 from impact import Impact
+from reviews import StaleReview
 
 
 def write(board, *edits, **kwargs):
@@ -60,6 +61,58 @@ def start(test, *extra):
 
 
 class Reconnect(unittest.TestCase):
+    def test_changing_a_settled_rule_reopens_a_report_and_refreshes_a_waiting_choice(
+        self,
+    ):
+        for form in ("edges", "word for word", "batched"):
+            with self.subTest(form=form):
+                b, a, c = start(self)
+                write(b, keep(2), review=a)
+                write(b, keep(4), review=c)
+                other = {n: b.rows[n] for n in (1, 3, 5, 6, 8)}
+                b = resume(b)
+                edits = [dict(id=2, revision=3, depends_on=[1, 6])]
+                if form == "word for word":
+                    edits = [choice("Use the threshold", 1, 6, id=2, revision=3)]
+                if form == "batched":
+                    edits = [
+                        dict(id=2, revision=3, depends_on=[1]),
+                        dict(id=2, revision=4, depends_on=[1, 6]),
+                    ]
+                (opened,) = write(b, *edits)["reviews"]
+                self.assertEqual(opened["id"], 2)
+                self.assertEqual(opened["input_change"], dict(added=[6], removed=[5]))
+                self.assertEqual([r["id"] for r in opened["review"]], [4])
+                b = resume(b)
+                self.assertEqual(b.reviews.sources, {4: 2, 7: 3})
+                self.assertEqual(b.reviews.receipt(b.rows[7]), c[1])
+                self.assertEqual({n: b.rows[n] for n in other}, other)
+                with self.assertRaises(StaleReview):
+                    write(b, keep(7), review=c)
+                write(b, keep(4, 4), review=(2, opened["review_id"]))
+                write(b, keep(7, 3), review=c)
+                self.assertFalse(resume(b).reviews.sources)
+
+    def test_final_order_and_links_leave_confirmations_and_their_revisions_alone(self):
+        b, a, c = start(self)
+        write(b, keep(2), review=a)
+        write(b, keep(4), review=c)
+        before = b.rows.copy()
+        for edit in (
+            [dict(id=2, revision=3, depends_on=[5, 1])],
+            [dict(id=2, revision=4, links=[6])],
+            [
+                dict(id=2, revision=5, depends_on=[1, 6]),
+                dict(id=2, revision=6, depends_on=[1, 5]),
+            ],
+        ):
+            self.assertNotIn("reviews", write(b, *edit))
+        self.assertEqual(
+            {n: r for n, r in b.rows.items() if n != 2},
+            {n: r for n, r in before.items() if n != 2},
+        )
+        write(resume(b), keep(7), review=c)
+
     def test_all_confirmation_routes_invalidate_the_same_settled_dependents(self):
         for mode in ("keep", "same text", "local", "metadata first", "explicit ID"):
             with self.subTest(mode=mode):
@@ -187,11 +240,15 @@ class Reconnect(unittest.TestCase):
                 keep(4),
                 dict(id=9, revision=3, depends_on=[1]),
             ]
-            (review,) = write(b, *(reversed(edits) if reverse else edits))["reviews"]
-            self.assertEqual([r["id"] for r in review["review"]], [7])
-            self.assertEqual(b.reviews.sources, {7: 2})
+            result = write(b, *(reversed(edits) if reverse else edits))["reviews"]
+            reviews = {r["id"]: r for r in result}
+            self.assertEqual([r["id"] for r in reviews[2]["review"]], [7])
+            # D10 left the threshold's path. It still depends on D09, whose
+            # own inputs were changed separately in the same call.
+            self.assertEqual(reviews[9]["input_change"], dict(added=[1], removed=[2]))
+            self.assertEqual(b.reviews.sources, {7: 2, 10: 9})
             self.assertFalse(b.rows[4]["needs_review"])
-            self.assertEqual(b.rows[10]["revision"], 3)
+            self.assertEqual(b.rows[10]["revision"], 4)
 
     def test_cycle_does_not_reopen_its_own_input_or_revive_a_user_correction(self):
         b, a, c = start(self)
@@ -317,13 +374,15 @@ class Reconnect(unittest.TestCase):
             *(choice("Rule " + str(n)) for n in [*old, *new]),
         )
         write(b, dict(id=2, revision=1, depends_on=[1, *old]))
+        self.assertEqual(b.reviews.sources, {3: 2, 4: 2})
+        write(b, keep(3), keep(4))
         with b.write() as db:
             links = list(range(10**18, 10**18 + 450))
             for n in links:
                 b.append(db, dict(b.rows[1], id=n))
             b.append(db, dict(b.rows[3], value=dict(b.rows[3]["value"], links=links)))
         write(b, choice("By person", id=1, revision=1))
-        write(b, keep(3), keep(4))
+        write(b, keep(3, 4), keep(4, 4))
         result = write(b, keep(2, 3, depends_on=[1, *new]))
         (summary,) = result["reviews"]
         change = dict(added=new[:4], removed=old[:4], more_added=36, more_removed=36)

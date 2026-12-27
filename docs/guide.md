@@ -115,6 +115,8 @@ You can start midway through a project. For example, you might have asked for eq
 
 The heavier outline follows your selection. **★** marks a decision that steers the project or constrains many later choices. Cards share screen space for their text. Key cards show the impact when there is room. Select **View details** for the full choice, reasoning and consequences.
 
+If an early choice keeps getting left out of a long request, open its actions and choose **Mark as key**. Return to the branch you want to work on and check **Context**. A star gives the choice priority when the branch depends on it. **Remove key mark** clears the star. **Let Main mark key decisions** restores automatic marking.
+
 The selected decision is the reference point. Its prerequisites and work origins sit to the left. Decisions that depend on it or grew out of it sit to the right. Immediate neighbors are one column away. Indirect neighbors use the shortest path in each direction. A feedback loop counts as one unit, and all its cards share a column. Related links leave distances unchanged.
 
 When two paths reach the same card, the shorter path sets its distance. An arrow on the longer path can point vertically or back toward the cursor. Follow the arrowheads to read the direction of each connection. Other branches keep their own dependency order. **Enter → Explore project → Next frontier** visits branch ends wherever they appear.
@@ -154,11 +156,15 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 **Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
 
-**Withdrawn  I01 · D01** means you dropped rule I01 on D01. If a feature audit still uses the same rule, selecting both paths shows the withdrawal alongside the rule for the audit. [See the requests before and after a restart](validation/README.md#drop-a-cutoff-on-one-branch).
+**Withdrawn  I01 · D01** means you dropped rule I01 on D01. If a feature audit still uses the same rule, selecting both paths shows the withdrawal alongside the rule for the audit. **Details on request** means Main can read the missing wording or older withdrawals. **Withdrawals on request** means the active rules left too little space for even one notice. [See what reaches Main after a restart](validation/README.md#drop-a-cutoff-on-one-branch).
 
 **Main input** counts the decision texts that fit. **ID only · budget** means only the ID and revision fit. **Decisions on request** counts the remaining texts, including choices awaiting review. Main can [read the rest of the selected path](context-selector.md#reading-a-long-dependency-path) and inspect older choices separately.
 
 **Review from D01** points to the edit currently responsible for a choice on hold. In chat, Main can [inspect the pending choices](context-selector.md#inspecting-pending-choices) on your selected paths. The old wording stays separate from the choices in force.
+
+**Replaced report   D03** means the same rule now uses a different result. Open **Review changes** on that rule to see which conclusions need another look. [Try it with a validation report.](validation/README.md#same-rule-new-evidence) If you resumed the thread from a second checkout, return to the original directory to edit choices that use its reports. Other branches remain available.
+
+If a new dependency would put two directories’ reports on the same path, Codex tells you which choice would become unavailable. Keep the reports on separate paths. Use a **Related** link to move between them. For an older graph with a choice unavailable in both directories, ask Main to [show the proposed split](context-selector.md#results-cited-by-a-decision) before applying it.
 
 **Indexed replies** estimates how many attributed replies may be kept, omitted or recalled. **Recall from** lists the cards behind the planned excerpts when space permits. A single reply can cover several cards. **2 more replies on request** means Main can [look up two more excerpts](context-selector.md#comparing-four-branches) from here. The native adapter checks the actual request before applying the plan. **Chat only** keeps the full history.
 
@@ -239,6 +245,10 @@ You can also change direction in chat. Suppose you write “Keep each participan
 Suppose you asked for equal weight per participant in one report and equal weight per window in another. Even with the split selected, Main can look up [the rule for the affected report](validation/README.md#which-report-gets-the-rule) while it checks the change. That lookup leaves your working position alone.
 
 A report can also depend on a choice made on another branch. If Main chose to [show a breakdown below 95% accuracy](validation/README.md#how-much-detail-goes-in-the-report), it can retrieve that choice while reviewing the new score. You can stay on the split card. The reporting policy remains in place.
+
+**Lost citation   D03** under a decision means its original evidence no longer applies. A new D03 report can show [the same score for a different group of people](validation/README.md#same-score-different-people). Keeping the decision preserves its wording and any other valid citations. To check a result that belongs to another working directory, reopen the thread there.
+
+Choose **Continue review** to let Main [check a replacement](validation/README.md#does-the-new-reference-fit) for that decision. You can stay on your working card. Main can keep the wording without adopting the new evidence or revise the decision and cite the new report.
 
 What if you already approved the short report when the threshold moves from 90% to 95%? The report comes back for review even if the instruction “Use the policy for this split” stays word for word the same. Open **Review from D02** on the report to see **Inputs changed** and the two policies. [Try both thresholds](validation/README.md#what-if-the-report-was-already-approved). **Accept locally** shows how many choices need another look and sends nothing to Main.
 
@@ -396,6 +406,7 @@ python3 tests/intent_review.py
 python3 tests/shared_intent.py
 python3 tests/intent_resolution.py
 python3 tests/record_pages_test.py
+python3 -IS tests/review_result_test.py
 python3 tests/graph_request.py
 python3 -IS tests/recall.py
 python3 -IS tests/reply_detail_test.py
@@ -441,6 +452,9 @@ python3 tests/patch_review.py bin/codex --portable
 python3 tests/patch_review.py bin/codex --portable --chat --enable code_mode_only
 python3 tests/reused_file.py bin/codex --portable
 python3 tests/chat_review.py bin/codex
+python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict
+python3 tests/review_reports.py bin/codex --portable --graph --long
+python3 tests/replacement_result.py bin/codex --portable --graph --match --interrupt-read
 python3 tests/review_path.py bin/codex
 python3 tests/constraint_route.py bin/codex
 python3 tests/recover_rule.py bin/codex

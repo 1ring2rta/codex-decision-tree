@@ -1,17 +1,19 @@
 """Read the unsent part of one projection without retaining another copy of it."""
 
 from dataclasses import dataclass, field, replace
-from itertools import islice
+from heapq import merge
+from itertools import groupby, islice
 import json
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from agent_results import cited, public_result, received
+from agent_results import cited, identity, public_result, received
 from components import read_items
 from context_selector import dependency_schedule, intent_order, review_prerequisites
 from graph import LiveParents, is_key, label
 
 if TYPE_CHECKING:
+    from intent import Release
     from patch_paths import PatchPages
 
 
@@ -26,6 +28,8 @@ CURSORS = frozenset(
     )
 )
 REPAIR_BYTES = 4096
+# Reserve the MCP text envelope when Code Mode quotes the entire result.
+INTENT_PAGE_BYTES = 4096 - 64
 INLINE_INPUTS = 6
 # Allow a whole 1,200-character edit and a block of 64-bit IDs in 8 KiB.
 PARENT_BLOCK = 96
@@ -33,14 +37,27 @@ REPLY_BLOCK = 1200
 CANDIDATE_BLOCK = 32
 
 
-def review_inputs(row, rows):
+def citations(row, losses):
+    """Separate each choice's original citations from any replacements."""
+    sources = cited(row)
+    if not sources:
+        return {}
+    fields = {}
+    if losses and (missing := losses.get(row["id"])):
+        fields["lost_results"] = list(missing)
+        sources = [n for n in sources if n not in missing]
+    if sources:
+        fields["uses_results"] = sources
+    return fields
+
+
+def review_inputs(row, rows, losses=None):
     """Separate withdrawn inputs from live edges in an explicit review."""
     parents = row["value"].get("depends_on", ())
+    fields = citations(row, losses)
     if not parents:
-        return {}
-    fields = dict(depends_on=live_parents(parents, rows))
-    if sources := cited(row):
-        fields["uses_results"] = sources
+        return fields
+    fields["depends_on"] = live_parents(parents, rows)
     if row.get("needs_review"):
         retired = [p for p in parents if rows.get(p, {}).get("retired")]
         if retired:
@@ -64,6 +81,54 @@ def scoped_quote(item, scope):
         if other := len(item["nodes"]) - len(nodes):
             return dict(item, nodes=nodes, other_node_count=other)
     return item
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseRef:
+    event: "Release"
+    nodes: tuple[int, ...]
+
+    def render(self, *, wording=True):
+        item = dict(id=f"I{self.event.ref:02}")
+        if self.nodes:
+            item["nodes"] = list(map(label, self.nodes))
+        else:
+            item["project"] = True
+        if wording and self.event.quote:
+            item["release_quote"] = self.event.quote
+        return item
+
+
+def recent_releases(notices, scope):
+    """Group shared withdrawals by event, including only the selected owners."""
+    if not notices:
+        return
+
+    def events(node):
+        for event in notices[node]:
+            yield event.seq, node or 0, event
+
+    owners = [None] if None in notices else []
+    if scope:
+        owners.extend(n for n in scope if n in notices)
+    ordered = merge(*(events(n) for n in owners), reverse=True)
+    for _, group in groupby(ordered, key=lambda row: row[0]):
+        rows = list(group)
+        event = rows[0][2]
+        nodes = tuple(n for _, n, _ in reversed(rows)) if event.nodes else ()
+        yield ReleaseRef(event, nodes)
+
+
+def release_gap(releases, packet):
+    """Keep notices missing their wording and the start of the unseen tail."""
+    first = packet.get("released_intent")
+    shown = (first, *packet.get("earlier_releases", ())) if first else ()
+    partial = tuple(
+        ref
+        for item, ref in zip(shown, releases)
+        if ref.event.quote and "release_quote" not in item
+    )
+    return partial, len(shown)
 
 
 def review_reference(row, rows):
@@ -106,7 +171,7 @@ def inline_inputs(rows, inputs, room):
     return items
 
 
-def review_summaries(rows, groups):
+def review_summaries(rows, groups, *, losses=None):
     """Share one bounded first page across all edits in a tool response."""
     summaries = [
         dict(
@@ -131,14 +196,17 @@ def review_summaries(rows, groups):
         page = summary["review"]
         for child in sorted(groups[summary["id"]]):
             row = rows[child]
-            item = dict(
-                id=row["id"],
-                revision=row["revision"],
-                decision=row["value"]["decision"],
-            )
-            if row.get("aligned"):
-                item["aligned"] = True
-            item.update(review_inputs(row, rows))
+            if row.get("result_hold"):
+                item = review_reference(row, rows)
+            else:
+                item = dict(
+                    id=row["id"],
+                    revision=row["revision"],
+                    decision=row["value"]["decision"],
+                )
+                if row.get("aligned"):
+                    item["aligned"] = True
+                item.update(review_inputs(row, rows, losses))
             size = tool_bytes(item) + 2
             if not limit or size > remaining:
                 summary["next_after_id"] = page[-1]["id"] if page else 0
@@ -339,14 +407,25 @@ def parent_blocks(board, n, start):
         yield ParentBlock(n, tuple(parents[pos : pos + PARENT_BLOCK]))
 
 
+def inline_nodes(packet):
+    """An over-budget projection can skip an ID to fit an earlier key choice."""
+    return tuple(int(item["id"][1:]) for item in packet["choices"])
+
+
 def missing_choices(board, packet, selection, *, evidence=False):
     """Keep a result with its prerequisites, even across pages."""
     if evidence:
-        needed = {n for n in selection.review if board.rows[n].get("needs_review")}
+        needed = {
+            n
+            for n in selection.review
+            if board.rows[n].get("needs_review")
+            and not board.selection_rows[n].get("result_hold")
+        }
     else:
+        visible = inline_nodes(packet)
         shown = {
             n
-            for n, item in zip(selection.order, packet["choices"])
+            for n, item in zip(visible, packet["choices"])
             if item.get("status") != "read_details"
         }
         needed = set(selection.order) - shown
@@ -358,7 +437,7 @@ def missing_choices(board, packet, selection, *, evidence=False):
                 if n in pending:
                     pending.remove(n)
                     yield ResultRef(n)
-        for n, item in zip(selection.order, packet["choices"]):
+        for n, item in zip(visible, packet["choices"]):
             if "dependency_count" in item:
                 yield from parent_blocks(board, n, 0)
         # These choices form a complete prerequisite closure. Restricting
@@ -455,12 +534,23 @@ class Remainder:
         default_factory=dict, compare=False, repr=False
     )
     review_id: int | None = None
-    intent_scope: frozenset[int] | None = None
+    # IDs visible on this path for shared quotes and historical citations.
+    scope: frozenset[int] | None = None
+    # A long review has one stream of active quotes followed by all withdrawals.
+    # A short review can carry notices directly beside its pending records.
+    notices: tuple[ReleaseRef, ...] = ()
+    inline_releases: dict | None = None
+    # Issuing a continuation never marks its preceding page as read.
+    intent_starts: set[int] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
 
     @classmethod
     def for_review(cls, board, receipt, order, index):
         """Keep live IDs and revisions even if two shared scopes look alike here."""
         refs = tuple(intent_order(index, order))
+        scope = frozenset(order) if refs or board.intent_releases else None
+        notices = tuple(recent_releases(board.release_notices, scope))
         return cls(
             uuid4().hex,
             "intent_cursor",
@@ -468,13 +558,16 @@ class Remainder:
             refs,
             len(refs),
             review_id=receipt,
-            intent_scope=frozenset(order) if refs or board.intent_releases else None,
+            scope=scope,
+            notices=notices,
         )
 
     @classmethod
-    def for_prerequisites(cls, board, receipt, inputs, parents):
+    def for_prerequisites(cls, board, receipt, inputs, parents, reports=()):
         groups = dependency_schedule(parents, inputs) if inputs else ()
-        refs = tuple(choice_refs(board, groups, set(inputs), {}, reference=True))
+        refs = tuple(ResultRef(n) for n in reports) + tuple(
+            choice_refs(board, groups, set(inputs), {}, reference=True)
+        )
         return cls(
             uuid4().hex,
             "decision_cursor",
@@ -484,8 +577,50 @@ class Remainder:
             review_id=receipt,
         )
 
+    def inline_review(self, board, room):
+        """A short list can replace its cursor only with the complete evidence."""
+        if not self.refs or self.total > INLINE_INPUTS:
+            return None
+        fields = {}
+        inputs = []
+        for ref in self.refs:
+            if isinstance(ref, ParentBlock):
+                return None
+            if isinstance(ref, ResultRef):
+                item = public_result(label(ref.node), board.results[ref.node])
+                room -= tool_bytes(item) + 2
+                if room < 0:
+                    return None
+                fields.setdefault("agent_results", []).append(item)
+            else:
+                inputs.append(ref[0])
+        if fields:
+            fields.update(review_id=self.review_id, review_only=True)
+        if inputs:
+            items = inline_inputs(board.selection_rows, inputs, room)
+            if not items:
+                return None
+            fields["live_context"] = items
+        return fields
+
+    def matching_results(self, board, reports):
+        """A page can expire while the exact cited report stays applicable."""
+        thread, _, _, workspace = self.revision
+        if thread != board.thread or workspace != board.files.workspace:
+            return {}
+        return {
+            n: self.read_results[n]
+            for n in reports
+            if n in self.read_results
+            and self.read_results[n] == identity(board.results[n])
+        }
+
     def cursor(self, start=0):
         return f"{self.key}:{start}"
+
+    @property
+    def count(self):
+        return len(self.refs) + len(self.notices)
 
     @classmethod
     def attach(
@@ -515,7 +650,7 @@ class Remainder:
                     and r.field == field
                     and r.revision == snapshot
                     and r.refs == missing
-                    and r.intent_scope == scope
+                    and r.scope == scope
                 ),
                 None,
             )
@@ -527,7 +662,7 @@ class Remainder:
                     missing,
                     total,
                     patches,
-                    intent_scope=scope,
+                    scope=scope,
                 )
             elif receipt.patches is not patches:
                 # A change to the available file space need not interrupt a
@@ -536,11 +671,20 @@ class Remainder:
             packet[field] = receipt.cursor()
             pages.append(receipt)
 
-        if count := packet.get("omitted_intent_count"):
+        count = packet.get("omitted_intent_count", 0)
+        if count or packet.get("more_releases"):
             shown = {int(row["id"][1:]) for row in packet.get("user_intent", ())}
+            missing = tuple(ref for ref in refs if ref not in shown)
+            if packet.get("more_releases"):
+                owners = intent_scope
+                if owners is None:
+                    owners = selection.order if selection else ()
+                releases = tuple(recent_releases(board.release_notices, owners))
+                partial, start = release_gap(releases, packet)
+                missing += partial + releases[start:]
             add(
                 "intent_cursor",
-                tuple(ref for ref in refs if ref not in shown),
+                missing,
                 count,
                 scope=frozenset(intent_scope) if intent_scope is not None else None,
             )
@@ -568,11 +712,13 @@ class Remainder:
                     missing_choices(board, packet, selection, evidence=True)
                 )
                 if missing:
-                    total = sum(
-                        bool(board.rows[n].get("needs_review"))
-                        for n in selection.review
+                    total = sum(not isinstance(ref, ParentBlock) for ref in missing)
+                    scope = (
+                        frozenset(selection.order)
+                        if not board.citing.isdisjoint(selection.review)
+                        else None
                     )
-                    add("review_cursor", missing, total, pending)
+                    add("review_cursor", missing, total, pending, scope=scope)
             if total := packet.get("omitted_material_count"):
                 add(
                     "material_cursor",
@@ -610,7 +756,7 @@ class Remainder:
         if not receipt or not suffix.isascii() or not suffix.isdecimal():
             raise ValueError(f"Use {field} from the active request")
         start = int(suffix)
-        if start >= len(receipt.refs) or str(start) != suffix:
+        if start >= receipt.count or str(start) != suffix:
             raise ValueError(f"Invalid {field} position")
         board.refresh()
         if receipt.revision != revision(board):
@@ -642,7 +788,9 @@ class Remainder:
                 label(ref.node), board.results[ref.node]
             )
         if self.field == "intent_cursor":
-            return "intents", scoped_quote(board.intents[ref], self.intent_scope)
+            if isinstance(ref, ReleaseRef):
+                return "withdrawals", ref.render()
+            return "intents", scoped_quote(board.intents[ref], self.scope)
         if isinstance(ref, RecoveryBlock):
             return "recoverable", ref.render(board)
         if isinstance(ref, ParentBlock):
@@ -670,20 +818,76 @@ class Remainder:
             )
             if self.review_id is not None and row.get("aligned"):
                 item["aligned"] = True
+            if evidence and row.get("result_refs"):
+                # A citation may have lost its last edge on this path.
+                # Only the full review can name the unselected sources.
+                scope = self.scope or ()
+                for key, ids in citations(row, board.review_losses).items():
+                    visible = [label(p) for p in ids if p in scope]
+                    if visible:
+                        item[key] = visible
+                    if key == "lost_results" and len(visible) < len(ids):
+                        item["lost_result_count"] = len(ids) - len(visible)
         if cycle:
             item["cycle"] = label(cycle)
         return ("pending" if evidence else "choices"), item
 
+    def intent_page(self, board, start, *, available=None):
+        """Return whole quotes and identify this page after its last entry."""
+        if start and start not in self.intent_starts:
+            raise ValueError("Invalid intent_cursor position")
+        count = self.count
+        result = dict(intents=[], intent_total=self.total)
+        if count > self.total:
+            result["withdrawal_total"] = count - self.total
+        if self.review_id is not None:
+            result["review_id"] = self.review_id
+        marker = dict(intent_page=self.cursor(start))
+        # With the tool's JSON spacing, adding a field costs the size of a
+        # one-field object (the comma and space take the place of its braces).
+        room = INTENT_PAGE_BYTES - tool_bytes(result) - tool_bytes(marker)
+        cursor_cost = tool_bytes(dict(intent_cursor=self.cursor(0))) - 1
+        batch = []
+        end = start
+        for index in range(start, count):
+            if index < len(self.refs):
+                ref = self.refs[index]
+            else:
+                ref = self.notices[index - len(self.refs)]
+            name, item = self.entry(board, ref)
+            if batch and batch[-1][0] == name:
+                room -= 2  # Array separator.
+            elif name == "withdrawals":
+                room -= tool_bytes(dict(withdrawals=[]))
+            room -= tool_bytes(item)
+            if room < 0:
+                break
+            batch.append((name, item))
+            # A short last entry can fit in the space freed by dropping
+            # the continuation. Keep the last usable boundary until then.
+            if index + 1 == count or room >= cursor_cost + len(str(index + 1)):
+                end = index + 1
+        if end == start:
+            raise ValueError("Context item exceeds the page size")
+        for name, item in batch[: end - start]:
+            result.setdefault(name, []).append(item)
+        if end < count:
+            result["intent_cursor"] = self.cursor(end)
+        result.update(marker)
+        # An embedded page must be interchangeable with the independent read.
+        # A page that did not fit must not authorize a guessed continuation.
+        if available is not None and tool_bytes(result) > available:
+            return None
+        if end < count:
+            self.intent_starts.add(end)
+        return result
+
     def page(self, board, start):
+        if self.field == "intent_cursor":
+            return self.intent_page(board, start)
         batch = self.refs[start : start + 12]
         items = None
-        if self.field == "intent_cursor":
-            result = dict(intents=[], intent_total=self.total)
-            room = 4096
-            if self.review_id is not None:
-                result["review_id"] = self.review_id
-                room -= 40
-        elif self.field == "recovery_cursor":
+        if self.field == "recovery_cursor":
             result = dict(recoverable=[], recoverable_count=self.total)
             room = 4096 - 64  # Leave room for the page's restore_cursor.
         elif self.field == "material_cursor":
@@ -722,7 +926,7 @@ class Remainder:
             end += 1
         if end == start:
             raise ValueError("Context item exceeds the page size")
-        if end < len(self.refs):
+        if end < self.count:
             result[self.field] = self.cursor(end)
         if self.field == "recovery_cursor":
             ticket, _ = self.grants.setdefault(start, (uuid4().hex, end))

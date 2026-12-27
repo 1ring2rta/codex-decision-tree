@@ -3,6 +3,24 @@
 import json
 
 
+class UnreadReplacement(ValueError):
+    """Offer one scoped lookup. A rejected write never delivers the report."""
+
+    def __init__(self, row, receipt, source):
+        super().__init__(
+            f"D{row['id']:02} has not received the current report from D{source:02}. "
+            "No changes saved. Use retry_read to inspect the replacement_result "
+            "before deciding whether to cite it."
+        )
+        self.retry_read = dict(
+            decisions=[],
+            review_id=receipt,
+            replacement_result=dict(
+                id=row["id"], revision=row["revision"], source=source
+            ),
+        )
+
+
 class StaleReview(ValueError):
     """A pending choice still belongs to this review but needs another look."""
 
@@ -15,56 +33,94 @@ class StaleReview(ValueError):
         self.retry_read = dict(decisions=[], review_id=receipt, after_id=number - 1)
 
 
-def changed_inputs(db, before, rows, changes):
-    """Compare a kept choice with its first pending version, even after resume."""
+def opening_parents(db, old):
+    """Read the inputs at the start of this review, including after a resume."""
+    # A withdrawn prerequisite can put a later report back on the
+    # same receipt. Its latest flag starts that comparison.
+    loss = old.get("review_loss")
+    start = loss["span"][0] if loss else old.get("review_owner")
+    if start:
+        # The by_id index seeks straight to this card, including in
+        # very large reviews. The full receipt need not be loaded.
+        entry = db.execute(
+            "SELECT payload FROM events WHERE id=? AND seq>=? ORDER BY seq LIMIT 1",
+            (old["id"], start),
+        ).fetchone()
+        if entry:
+            first = json.loads(entry[0])
+            if first.get("needs_review") and first.get("review_owner") == old.get(
+                "review_owner"
+            ):
+                return first["value"].get("depends_on", ())
+    # Earlier boards may have a flag without a receipt.
+    return old["value"].get("depends_on", ())
+
+
+def citation_changes(board, old, row):
+    """Compare the final bindings in this write. Only source IDs leave the board."""
+    before = old.get("result_refs", {}).get("sources", {})
+    after = row.get("result_refs", {}).get("sources", {})
+    if before == after:
+        return {}
+    removed = set(map(int, before.keys() - after.keys()))
+    if removed and old.get("needs_review"):
+        # Keeping a choice already shown without this evidence merely
+        # acknowledges the loss. Adopting a replacement is a new input.
+        removed.difference_update(board.review_losses.get(old["id"], ()))
+    result = {}
+    for field, ids in (
+        ("added_results", after.keys() - before.keys()),
+        ("removed_results", removed),
+        (
+            "replaced_results",
+            {k for k in before.keys() & after.keys() if before[k] != after[k]},
+        ),
+    ):
+        if ids:
+            result[field] = sorted(map(int, ids))
+    return result
+
+
+def changed_inputs(db, board, rows, changes):
+    """A confirmed choice can acquire different inputs without a text edit."""
     result = {}
     for n in dict.fromkeys(
         n
         for n, _, value in changes
-        if n and ("decision" in value or value.get("review") == "keep")
+        if n
+        and (
+            "decision" in value
+            or "depends_on" in value
+            or value.get("review") == "keep"
+        )
     ):
-        old, row = before.get(n), rows[n]
-        if (
-            not old
-            or not old.get("needs_review")
-            or row.get("retired")
-            or row.get("needs_review")
-        ):
+        old, row = board.rows.get(n), rows[n]
+        if not old or row.get("retired") or row.get("needs_review"):
             continue
         if row["value"]["decision"] != old["value"]["decision"]:
             continue  # Text edits already use the original paths.
-        # A withdrawn prerequisite can put a later report back on the
-        # same receipt. Its latest flag starts that comparison.
-        loss = old.get("review_loss")
-        start = loss["span"][0] if loss else old.get("review_owner")
-        opening = None
-        if start:
-            # The by_id index seeks straight to this card, including in
-            # very large reviews. The full receipt need not be loaded.
-            entry = db.execute(
-                "SELECT payload FROM events WHERE id=? AND seq>=? ORDER BY seq LIMIT 1",
-                (n, start),
-            ).fetchone()
-            if entry:
-                first = json.loads(entry[0])
-                if first.get("needs_review") and first.get("review_owner") == old.get(
-                    "review_owner"
-                ):
-                    opening = first
-        # Earlier boards may have a flag without a receipt. Compare the
-        # last known version in that case. Retirements propagate separately.
-        previous = set((opening or old)["value"].get("depends_on", ()))
-        current = set(row["value"].get("depends_on", ()))
-        change = {}
-        for field, diff in (
-            ("added", current - previous),
-            ("removed", previous - current),
-        ):
-            live = sorted(p for p in diff if p in rows and not rows[p].get("retired"))
-            if live:
-                change[field] = live[:4]
-                if len(live) > 4:
-                    change["more_" + field] = len(live) - 4
+        change = citation_changes(board, old, row)
+        # A pending card's edges can be staged over several calls. A settled
+        # card commits them at the end of this batch, even without new text.
+        previous = (
+            opening_parents(db, old)
+            if old.get("needs_review")
+            else old["value"].get("depends_on", ())
+        )
+        current = row["value"].get("depends_on", ())
+        if previous != current:
+            previous, current = set(previous), set(current)
+            for field, diff in (
+                ("added", current - previous),
+                ("removed", previous - current),
+            ):
+                live = sorted(
+                    p for p in diff if p in rows and not rows[p].get("retired")
+                )
+                if live:
+                    change[field] = live[:4]
+                    if len(live) > 4:
+                        change["more_" + field] = len(live) - 4
         if change:
             result[n] = change
     return result

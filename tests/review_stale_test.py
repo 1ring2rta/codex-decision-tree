@@ -172,6 +172,8 @@ class ScopedRetry(ReviewProject):
         self.save("report.py", "stored", (4,))
         self.save("other.py", "independent", (other,))
         write(self.board, dict(id=2, revision=1, depends_on=[1, prior]))
+        self.assertEqual(self.board.reviews.sources, {4: 2})
+        write(self.board, keep(4))
         self.begin("chat", (other,))
         result = self.call(
             choice("Hold out people", id=1, revision=1),
@@ -179,9 +181,10 @@ class ScopedRetry(ReviewProject):
         )
         a, c = (r["review_id"] for r in result["reviews"])
         stale = self.call(review_id=c)
+        self.assertEqual(stale["records"][0]["revision"], 4)
         self.call(keep(2, 3, depends_on=[1, current]), review_id=a)
         with self.assertRaises(StaleReview) as conflict:
-            self.call(keep(4), review_id=c)
+            self.call(keep(4, 4), review_id=c)
         response = self.b.stale_review(conflict.exception)
         self.assertLessEqual(tool_bytes(response) + 2, REPAIR_BYTES)
         fresh = response["current_review"]

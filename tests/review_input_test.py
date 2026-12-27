@@ -18,6 +18,10 @@ class ReviewInputs(ReviewProject):
         self.board.record(
             dict(decisions=[dict(id=node, revision=revision, depends_on=parents)])
         )
+        # These tests begin with the reporting chain already checked.
+        for n in self.board.reviews.pending(node):
+            self.board.change(self.board.rows[n], needs_review=False)
+        self.assertFalse(self.board.reviews.sources)
 
     def parents(self, total):
         first = max(self.board.rows) + 1
@@ -80,7 +84,7 @@ class ReviewInputs(ReviewProject):
         current = self.call(review_id=receipt)
         self.assertEqual({r["id"] for r in current["live_context"]}, {2, 3, prior})
         self.call(
-            dict(id=4, revision=2, review="keep", depends_on=[2]), review_id=receipt
+            dict(id=4, revision=4, review="keep", depends_on=[2]), review_id=receipt
         )
         self.assertEqual(self.call(review_id=receipt), dict(total=0, records=[]))
         self.assertEqual(self.board.rows[prior]["revision"], 1)
@@ -171,7 +175,10 @@ class ReviewInputs(ReviewProject):
         ]
         self.assertEqual(edges, list(map(label, ids)))
         self.assertEqual([r["cycle"] for r in refs if "cycle" in r], ["D05", "D05"])
-        self.call(dict(id=4, revision=2, review="keep"), review_id=receipt)
+        self.call(
+            dict(id=4, revision=self.board.rows[4]["revision"], review="keep"),
+            review_id=receipt,
+        )
         with self.assertRaises(ValueError):
             self.call(decision_cursor=token)
         fresh = self.call(review_id=receipt)

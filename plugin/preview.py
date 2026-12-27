@@ -7,6 +7,7 @@ import sqlite3
 from canvas import PURPLE, SKY, TEAL, TEXT, Scrollbar
 from components import label, plain
 from compose import History, PORTABLE_WINDOW
+from context_pages import inline_nodes
 from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, pair, prose
 
 
@@ -132,13 +133,13 @@ class ContextPreview:
             self.cache.clear()
             self.baseline = ()
             if work:
-                selection, context, _ = composer.context(
+                _, context, _ = composer.context(
                     work,
                     window,
                     page_replies=self.native
                     and composer.last_assistant_turns is not None,
                 )
-                self.baseline = selection.order[: len(context["choices"])]
+                self.baseline = inline_nodes(context)
         if self.nodes not in self.cache:
             self.cache[self.nodes] = self.summarize(view, window)
             if len(self.cache) > 32:
@@ -172,7 +173,8 @@ class ContextPreview:
         data = plan.context
         roots = {view.parts.root(n) for n in self.nodes}
         entries, review, details, unavailable = [], [], [], []
-        for n, item in zip(plan.selection.order, data["choices"]):
+        visible = inline_nodes(data)
+        for n, item in zip(visible, data["choices"]):
             status = item.get("status")
             value = view.board.rows[n]["value"]
             if status == "unavailable":
@@ -230,7 +232,11 @@ class ContextPreview:
             scope = "All" if release.get("project") else "+".join(release["nodes"])
             more = len(data.get("earlier_releases", ()))
             suffix = f" · {more} more" if more else ""
+            if data.get("more_releases"):
+                suffix += " · details on request"
             notices.append(f"Withdrawn  {release['id']} · {scope}{suffix}")
+        elif data.get("more_releases"):
+            notices.append("Withdrawals on request")
         if count := data.get("omitted_reply_count"):
             noun = "reply" if count == 1 else "replies"
             notices.append(f"{count} more {noun} on request")
@@ -279,7 +285,7 @@ class ContextPreview:
             len(plan.selection.omit),
             len(excerpts),
             tuple(dict.fromkeys(n for cards in excerpts for n in cards)),
-            plan.selection.order[: len(entries)],
+            visible,
             tuple(review),
             tuple(details),
             data.get("omitted_count", 0),

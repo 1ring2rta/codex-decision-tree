@@ -112,11 +112,11 @@ python3 tests/patch_review.py bin/codex --portable
 
 The [terminal test](../../tests/patch_review.py) compacts the thread, restarts Codex and edits D01. The first review shows 32 of the 50 affected choices. A separate [file lookup](../context-selector.md#finding-files-on-a-long-path) locates the scorer on D52. The scripted provider reads all 50 choices, keeps them and changes the split in the current settings file. The real CLI runs the unchanged scorer on the recorded predictions.
 
-The count falls from 7,240 to 6,900 correct out of 7,352. The new label survives. The next instruction starts at D52 with access to both files. D03's independent cohort note stays out of the review.
+The count falls from 7,240 to 6,900 correct out of 7,352. The new label survives. The next instruction starts at D52 with access to both files. The first request carries the new wording of the starred split at D01 alongside D51 and D52. D03's independent cohort note stays out of the review.
 
-Add `--chat` to move to D01, press Esc and request the same change in the conversation. The test uses the review number to find D02's counting rule and both files. It makes the same one-line change and checks that the next ordinary request at D01 contains only the settings file and no scoring rule. Selecting D52 again brings back both files.
+Add `--chat` to move to D01, press Esc and request the same change in the conversation. This run also restores 24 participants previously excluded from the validation report. The five pages of pending choices share one [rule cursor](../context-selector.md#rules-for-a-rewrite-in-chat). The provider checks D02's counting rule and all 24 withdrawals before editing the file. The next ordinary request at D01 has only the settings file and no scoring rule. Selecting D52 again brings back both files.
 
-Run `python3 tests/patch_pages.py bin/codex --portable` to follow the dependency path in the other direction. Add `--files-only` to try a single choice with 25 files. Both cases read a value added while Codex was closed.
+Run `python3 tests/patch_pages.py bin/codex --portable` to follow the same path with an unstarred D01. The split and its file arrive together on a later page. Add `--files-only` to try a single choice with 25 files. Both cases read a value added while Codex was closed.
 
 ## Which report gets the rule?
 
@@ -156,6 +156,77 @@ python3 tests/review_inputs.py bin/codex --portable --reopen --long --strict
 
 The [scripted provider](../../tests/review_inputs.py) reads the threshold from [the review](../context-selector.md#inputs-from-another-branch). The long cases put it on the second page. Codex writes and runs the program against the saved predictions. The test checks the file, the resulting D04 decision, D03's original revision and the next ordinary request at D01.
 
+## What if the threshold came from a worker?
+
+In this [CLI replay](../../tests/review_reports.py), D04 cites a reference model's score at D03. We use two hypothetical reference scores, 90% and 95%. The test attaches the answer through `--handoff`, removes the input file and restarts Codex after `/compact`. D01 is the working card.
+
+The same edit asks for a breakdown by activity if the validation score trails the reference. The scripted provider uses the summary returned by the review to write the scoring program. The CLI runs it against the recorded predictions. At 93.85%, the first run writes a single line and the second writes seven. Both leave D01 selected.
+
+```sh
+python3 tests/review_reports.py bin/codex --portable
+python3 tests/review_reports.py bin/codex --portable --strict
+python3 tests/review_reports.py bin/codex --portable --graph --long --strict
+python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict
+```
+
+With `--interrupt-read`, the CLI compacts the thread again just as the report arrives. The summary contains no score, review number or cursor. The provider checks that the page disappeared, finds the [open review](../context-selector.md#what-survives-a-review), reads the original answer and verifies its assignment digest. An older D04 message can remain in portable history. Only the result read from the review supplies the reference value to the program.
+
+## Same score, different people
+
+The reference model scored 90% twice. Can we still use the first comparison?
+
+In this [CLI replay](../../tests/review_versions.py), the report at D04 cites D03. While the report is under review, the methods appendix at D05 records the latest D03 result. Both runs use the same hypothetical reference score and the same 7,352 recorded predictions. The second run changes the participant IDs in the reference assignment.
+
+| Reference cohort | D04 after review | D05 |
+| --- | --- | --- |
+| Original | `6900/7352` and the 90% comparison | Cites the original report |
+| Different | `6900/7352` alone | Cites the new report |
+
+The scripted provider checks the citation on D04 before writing the file. In both runs the CLI reopens the review at D01, compacts the conversation while reading the report, and finishes at D01.
+
+```sh
+python3 tests/review_versions.py bin/codex --portable --interrupt-read
+python3 tests/review_versions.py bin/codex --portable --interrupt-read --replace
+```
+
+## Does the new reference fit?
+
+The model scored 93.85% on people it had never seen. A new reference model reports 95%. Should the report show where our model fell behind?
+
+The [scripted CLI replay](../../tests/replacement_result.py) asks for a breakdown only if the comparison uses held-out people. Both runs use the same 7,352 recorded predictions and a hypothetical 95% reference score. Only the evaluation group in the new worker summary changes.
+
+| Who was in the reference evaluation? | Report after review | D04 |
+| --- | --- | --- |
+| People seen in training | Overall score only | Keeps the short report and drops the old citation |
+| People held out of training | Overall score and six activity scores | Cites the new D03 report |
+
+No other decision cites the replacement. After compaction, the provider recovers the open review and requests the current D03 result specifically for D04. It checks the evaluation group in that response. The CLI writes `report.txt` and stays on D01.
+
+```sh
+python3 tests/replacement_result.py bin/codex --portable --graph --interrupt-read
+python3 tests/replacement_result.py bin/codex --portable --graph --interrupt-read --match
+```
+
+## Same rule, new evidence
+
+You have approved a short table. A new evaluation arrives. The rule on D04 still says “Show all six activities if the classifier trails the reference.” Does the table still fit?
+
+[Download the interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) and open it in a browser. Switch reference scores, open the review and inspect the saved file. The page works offline.
+
+The [terminal replay](../../tests/report_change.py) uses the same 6,900 correct predictions out of 7,352 each time. Both reference scores are hypothetical. The second assignment uses a different input file in both runs.
+
+| New reference | What happens after D04 adopts it | Saved report |
+| --- | --- | --- |
+| 90%, unchanged | Recheck the table and keep its layout | Overall score only |
+| 95% | Recheck the table and expand it | Overall score and six activity scores |
+
+The CLI rejects an old approval for a caption still under review. It keeps the caption with its original edit. After compaction and a restart, open **Review changes** on D04. **Replaced report   D03** identifies the new evidence. The scripted provider reads the result from this review, generates the report and leaves **Working** at D01.
+
+```sh
+python3 tests/report_change.py bin/codex --portable --graph --same-score
+python3 tests/report_change.py bin/codex --portable --graph
+```
+
 ## What if the report was already approved?
 
 Two edits overlap. D01 changes the split and D03 switches the report to Markdown. Main keeps the short report at D04 while D02 still says “Use the report policy for this validation split.” D02 then switches from policy D05 to D06. Its wording stays the same.
@@ -168,6 +239,13 @@ python3 tests/review_reconnect.py bin/codex --portable --local --strict --enable
 ```
 
 The [test](../../tests/review_reconnect.py) resumes the same thread twice. The first run moves to 90% and keeps the summary. The second confirms D02 locally, moves to 95% and adds the six activity scores. Both read the threshold from the current selection and evaluate the same predictions.
+
+To switch policies **after** both approvals, run the same replay with `--settled`. Main first adds a navigation link to D06. The report stays approved. Making D06 a prerequisite then reopens D04. The replay checks the exact lines in the file after a second restart.
+
+```sh
+python3 tests/review_reconnect.py bin/codex --portable --settled --strict
+python3 tests/review_reconnect.py bin/codex --portable --settled --enable code_mode_only
+```
 
 ## What if Main has already read the report?
 
@@ -224,6 +302,27 @@ Run the portable test from the repository root. With [native composition](../gui
 
 ```sh
 python3 tests/release_history.py bin/codex --portable
+```
+
+### When the correction falls off the first page
+
+“Include participant 14 in validation again. Keep the audit unchanged.”
+
+The [paged withdrawal test](../../tests/withdrawal_pages.py) adds eight later withdrawals and twenty more rules. After `/compact` and `resume`, the summary still says both reports exclude participant 14. The first graph request has no room for the correction. A scripted provider follows `intent_cursor` until it finds the exact sentence on the validation path, reads the current scorer and asks the CLI to remove the exclusion.
+
+| Check | Before the edit | After the edit |
+| --- | ---: | ---: |
+| Validation windows | 7,029 | 7,352 |
+| Correct predictions | 6,922 | 7,240 |
+| Audit excludes participant 14 | Yes | Yes |
+
+With this fixture, the remaining rules and withdrawals fit in one native page or two portable pages. The test checks each result against its requested cursor and verifies that the full sequence remains visible when the CLI reads, patches and runs the scorer. The provider scripts the tool calls. A local edit survives and the audit file keeps its contents and modification time.
+
+The second command triggers automatic compaction just after the first tool call. The summary keeps the stale instruction and loses the page. The provider follows the starting cursor again and checks that the CLI returns exactly the missing text before proceeding.
+
+```sh
+python3 tests/withdrawal_pages.py bin/codex --portable
+python3 tests/withdrawal_pages.py bin/codex --portable --interrupt-read
 ```
 
 ## Data credit

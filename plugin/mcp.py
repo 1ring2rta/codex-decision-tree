@@ -83,7 +83,7 @@ FIELDS = {
         "items": REFERENCE["id"],
         "maxItems": 8,
         "uniqueItems": True,
-        "description": "Numeric source IDs of agent_results this choice relies on, e.g. [2] for D02. Read them in this selection first. Each must be upstream via depends_on. [] removes earlier citations.",
+        "description": "Numeric source IDs of agent_results this choice relies on, e.g. [2] for D02. Read them in the selection or this pending choice's review. Each must be upstream via depends_on. [] removes earlier citations.",
     },
     "decision": {
         "type": "string",
@@ -293,7 +293,7 @@ TOOL = {
             "review_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": "Use decisions=[] and this cursor alone to inspect pending choices on selected paths, prerequisites first. previous_decision is historical. If missing_input_count is present, reassess the actual dependencies before keeping a choice. Follow review_cursor until absent.",
+                "description": 'Use decisions=[] and this cursor alone. A selection cursor reads historical choices, prerequisites first. Check missing_input_count before keeping a choice. With "current", recover this turn\'s open_reviews after compaction, then read by review_id. Follow review_cursor until absent.',
             },
             "recovery_cursor": {
                 "type": "string",
@@ -308,12 +308,12 @@ TOOL = {
             "decision_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": "With decisions=[] alone, read choices for a selection or the read-only prerequisites of an active review. Follow decision_cursor until absent. Review pages carry review_id and review_only. Pending inputs have no confirmed wording.",
+                "description": "With decisions=[] alone, read choices, cited agent_results and remaining dependencies. Follow decision_cursor until absent. Prerequisites in a review are read-only. Only its pending choices may cite review_only results.",
             },
             "intent_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": "With decisions=[] alone, read applicable user quotes from the current selection or this turn's review. Follow intent_cursor until absent. Review pages list only matching nodes. If other_node_count is present, specify nodes for partial changes to preserve other owners.",
+                "description": "With decisions=[] alone, read active quotes then withdrawals for this selection or review. intent_page echoes the requested cursor. Follow the result's intent_cursor until absent. Review pages list only matching nodes. For other_node_count, specify nodes to preserve other owners.",
             },
             "after_intent_id": {
                 "type": "integer",
@@ -331,10 +331,17 @@ TOOL = {
                 "required": ["intent_id"],
                 "additionalProperties": False,
             },
+            "replacement_result": {
+                "type": "object",
+                "description": "Use decisions=[] and the active review_id to inspect one current report for a pending choice. Copy its id and revision and a numeric source from its lost_results. Only that choice may cite this read. Keep drops the old citation. To adopt the report, revise the choice with explicit uses_results.",
+                "properties": {**REFERENCE, "source": REFERENCE["id"]},
+                "required": ["id", "revision", "source"],
+                "additionalProperties": False,
+            },
             "review_id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "With decisions=[] and review_id, read pending records. Continue via after_id=next_after_id. An active review supplies live_context or decision_cursor for prerequisites and intent_cursor for current rules. A chat rewrite can also supply patch_cursor. Only pending records can be resolved by review_id.",
+                "description": "With decisions=[] and review_id, read pending records. Continue via after_id=next_after_id. Read prerequisites in live_context or via decision_cursor. lost_results identifies citations that no longer support that choice, even if a newer report has the same ID. All pages share one intent_cursor. intent_batch supplies its first page when present. Chat rewrites can supply patch_cursor. Only pending records can be resolved by review_id.",
             },
         },
         "required": ["decisions"],

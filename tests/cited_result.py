@@ -14,6 +14,8 @@ from stock_handoff import mentions_graph, wait_for_stock
 from workspace import back_to_chat, context, focus_graph, graph
 
 ASK = "Pick the axis from the measured score. " + RULE
+REBIND = "Try to use the local result for the shared chart."
+JOIN = "Add a new chart using this checkout's score and the other scale."
 AXIS = "Center the chart at 93.79%."
 FORMAT = "Use vector graphics for charts"
 REPAIR = "Show the full percentage range"
@@ -76,6 +78,39 @@ def switch_directory(thread, source):
                     == "attached"
                 )
     assert "Local 88%." in str(data)
+    with patch.dict(
+        RECORDS,
+        {
+            REBIND: dict(
+                decisions=[
+                    decision("Write a local note", 6),
+                    decision(
+                        "Center the chart at 88%.",
+                        3,
+                        id=5,
+                        revision=1,
+                        uses_results=[2],
+                    ),
+                ]
+            ),
+            JOIN: dict(
+                decisions=[
+                    decision("Local scratch work", 6),
+                    decision("Combine both scales", 5, 6, uses_results=[2]),
+                ]
+            ),
+        },
+    ):
+        for prompt, message in (
+            (REBIND, "original working directory"),
+            (JOIN, "cannot depend on unavailable D05"),
+        ):
+            count = len(tui.requests)
+            tui.send(prompt)
+            tui.wait_for(f"Local response {count + 2}")
+            assert message in tui.record_result()["error"]
+    assert saved(thread) == [5, 6]
+    print("Rejected the cross-directory join. D05 and D06 stayed selected.")
     resume(tui.repo)
     restored, axis = inspect("Check the original directory.")
     assert restored["choices"] == source["choices"]

@@ -18,6 +18,26 @@ from workspace import back_to_chat, context, focus_graph, graph
 DONE = Event()
 CHECK = "Check the updated evaluation."
 CHAT = "Change D01 to hold out people. Check the scoring code."
+CHANGES = [
+    f"Restore participant {n} to the validation report. "
+    "Keep all recorded activity windows for this participant, including the first "
+    "and last window of each session. Leave the independent cohort file alone."
+    for n in range(1, 25)
+]
+
+
+def rule_changes():
+    for start in range(0, len(CHANGES), 8):
+        old = [f"Exclude participant {n}." for n in range(start + 1, start + 9)]
+        yield " ".join(old), [dict(quote=q, nodes=[2]) for q in old]
+        restored = CHANGES[start : start + 8]
+        yield " ".join(restored), [
+            dict(id=n, revision=1, retire=True, release_quote=q)
+            for n, q in enumerate(restored, start + 2)
+        ]
+
+
+RULE_CHANGES = dict(rule_changes())
 
 
 def graph_edit(first):
@@ -68,14 +88,6 @@ def chat_edit(first):
     request = yield tui.record_call(
         request,
         str(len(tui.requests)),
-        dict(decisions=[], intent_cursor=records["intent_cursor"]),
-    )
-    rules = tui.record_result(request)
-    assert rules["review_id"] == edit["review_id"] and rules["intent_total"] == 1
-    assert rules["intents"] == [dict(id=1, revision=1, nodes=[2], quote=project.RULE)]
-    request = yield tui.record_call(
-        request,
-        str(len(tui.requests)),
         dict(decisions=[], patch_cursor=records["patch_cursor"]),
     )
     page = tui.record_result(request)
@@ -100,6 +112,9 @@ def review(first, chat=False):
     )
     pending = []
     after = 0
+    entry = None
+    first_page = None
+    lists = 0
     while True:
         if data is None:
             request = yield tui.record_call(
@@ -117,6 +132,13 @@ def review(first, chat=False):
             <= 8192
         )
         assert data["total"] == len(expected) + (0 if chat else 1)
+        lists += 1
+        if not after:
+            entry = data["intent_cursor"]
+            first_page = data.get("intent_batch")
+        else:
+            assert data["intent_cursor"] == entry and "intent_batch" not in data
+        assert "released_intent" not in data and "earlier_releases" not in data
         for row in data["records"]:
             n = row["id"]
             if n == 1:
@@ -132,6 +154,37 @@ def review(first, chat=False):
         after = data["next_after_id"]
         data = None
     assert [r["id"] for r in pending] == sorted(expected)
+    # All list pages name the same rules. Reuse the visible first batch even
+    # when several more record pages separate it from the edit.
+    rules, restored, seen = [], [], set()
+    cursor = entry
+    while cursor:
+        assert cursor not in seen and len(seen) < 8
+        seen.add(cursor)
+        if cursor == entry and first_page:
+            page = first_page
+        else:
+            request = yield tui.record_call(
+                request,
+                str(len(tui.requests)),
+                dict(decisions=[], intent_cursor=cursor),
+            )
+            page = tui.record_result(request)
+        assert page["intent_page"] == cursor and page["review_id"] == edit["review_id"]
+        assert page["intent_total"] == 1
+        rules.extend(page["intents"])
+        restored.extend(page.get("withdrawals", ()))
+        cursor = page.get("intent_cursor")
+    assert rules == [dict(id=1, revision=1, nodes=[2], quote=project.RULE)]
+    if chat:
+        assert len(seen) >= 2
+        assert restored == [
+            dict(id=f"I{n:02}", release_quote=q, nodes=["D02"])
+            for n, q in reversed(list(enumerate(CHANGES, 2)))
+        ]
+    else:
+        assert first_page and len(seen) == 1 and not restored
+    print(f"{lists} record pages, one rule cursor, {len(restored)} withdrawals.")
     read = yield project.tool(
         request, "exec_command", shlex.join(["cat", "--", settings, score])
     )
@@ -164,9 +217,13 @@ def review(first, chat=False):
 
 
 def after_review(request):
-    """The first packet can be full even when the working tip owns a file."""
+    """The corrected key and the working tip survive the same short request."""
     data = context(request)
     assert data["work"] == ["D52"] and "review_cursor" not in data
+    inline = {row["id"]: row for row in data["choices"] if "decision" in row}
+    assert inline["D01"]["key"] and inline["D01"]["decision"] == "Hold out people"
+    assert "D52" in inline and "D51" in inline and "D03" not in inline
+    assert "user_intent" not in data
     found = project.paths(data)
     while token := data.get("patch_cursor"):
         request = yield tui.record_call(
@@ -181,6 +238,16 @@ def after_review(request):
 
 
 class Provider(pages.Provider):
+    def reply(self, request):
+        last = request["input"][-1]
+        if request.get("tools") and last.get("role") == "user":
+            if changes := RULE_CHANGES.get(last["content"][0]["text"]):
+                tui.requests.append(request)
+                return tui.record_call(
+                    request, str(len(tui.requests)), dict(decisions=[], intents=changes)
+                )
+        return super().reply(request)
+
     def reader(self, text, request):
         if text == CHAT:
             return review(request, chat=True)
@@ -193,6 +260,12 @@ class Provider(pages.Provider):
 def run():
     folder, tip = pages.prepare()
     assert tip == 52
+    # Establish the validation population before the scorer exists. No
+    # earlier work packet can then give away the path used by the lookup.
+    if chat:
+        for prompt in RULE_CHANGES:
+            project.send("\033[200~" + prompt + "\033[201~", 2)
+            assert len(tui.record_result()["saved_intents"]) == 8
     project.send(project.BUILD, 2)
     assert project.score(folder) == "Accuracy 7240/7352"
     compact()
@@ -229,6 +302,7 @@ def run():
         active = context(project.send("Check the split again."))
         assert active["work"] == ["D01"] and set(project.paths(active)) == {"D01"}
         assert "user_intent" not in active and "intent_cursor" not in active
+        assert "released_intent" not in active
         assert "review_cursor" not in active and "patch_cursor" not in active
         assert saved(thread) == [1]
         focus_graph("End")

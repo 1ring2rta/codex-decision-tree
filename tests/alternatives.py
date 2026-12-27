@@ -101,6 +101,35 @@ class Trials(unittest.TestCase):
         self.assertFalse(b.reviews.pending(4))
         self.assertIn("Reviewed", str(Composer(b).context([4], 128000)[1]))
 
+        # A new trial child has no old record to protect. Check the actual
+        # mapped edges in the original before accepting a merge.
+        child.record(dict(decisions=[choice("Plot the counts", 4)]))
+        trial.board = Board(self.home, b.thread, cwd=trial.tree)
+        with self.assertRaisesRegex(ValueError, "cannot depend on unavailable D04"):
+            Merge(trial)
+        self.assertNotIn(5, Board(self.home, b.thread, cwd=self.repo).rows)
+        trial.board = b
+        self.assertEqual(Merge(trial).updates[5]["value"]["depends_on"], [4])
+
+        # Editing the trial is independent. The merge still targets the
+        # original citation and must check the invoking working directory.
+        child.record(
+            dict(
+                decisions=[
+                    dict(
+                        choice("New parser", 3),
+                        id=4,
+                        revision=child.rows[4]["revision"],
+                    )
+                ]
+            )
+        )
+        trial.board = Board(self.home, b.thread, cwd=trial.tree)
+        with self.assertRaisesRegex(ValueError, "original working directory"):
+            Merge(trial)
+        trial.board = b
+        self.assertEqual(Merge(trial).updates[4]["value"]["decision"], "New parser")
+
     def attach(self, trial):
         with trial.locked():
             trial.prepare(self.repo)

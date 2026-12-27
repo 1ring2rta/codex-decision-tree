@@ -26,6 +26,8 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Changing an earlier decision in chat | `plugin/context_selector.py`, `board.py`, `bridge.py`, `patch_paths.py` | `python3 tests/chat_review.py bin/codex` and `python3 tests/patch_review.py bin/codex --chat` |
 | Inputs from other branches during a review | `plugin/context_selector.py`, `context_pages.py`, `compose.py` | `python3 -IS tests/review_input_test.py` and `python3 tests/review_inputs.py bin/codex --graph --long` |
 | Confirming a choice after its dependencies change | `plugin/reviews.py`, `graph.py`, `board.py` | `python3 -IS tests/review_reconnect_test.py` and `python3 tests/review_reconnect.py bin/codex --local --strict` |
+| Changing an approved rule’s inputs | `plugin/graph.py`, `reviews.py` | `python3 tests/review_reconnect.py bin/codex --settled --strict` |
+| Opening the thread in another directory | `plugin/workspaces.py`, `board.py`, `trials.py` | `python3 -IS tests/workspace_paths_test.py` and `python3 tests/cited_result.py bin/codex --compose` |
 | Retrying a stale approval in an open review | `plugin/board.py`, `bridge.py`, `impact.py` | `python3 -IS tests/review_stale_test.py` and `python3 tests/review_stale.py bin/codex --edit --strict` |
 | Changing a shared user rule during review | `plugin/intent.py`, `board.py`, `compose.py` | `python3 -IS tests/review_constraint_test.py` and `python3 tests/review_constraint.py bin/codex --graph` |
 | Resuming a review from a downstream card | `plugin/context_selector.py`, `context_pages.py`, `actions.py` | `python3 tests/review_path.py bin/codex` |

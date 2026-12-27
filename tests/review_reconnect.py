@@ -16,6 +16,7 @@ from workspace import back_to_chat, context, focus_graph
 
 SEED = "Prepare the validation report and a second policy for participant holdout."
 CHANGE = "Use participant holdout and switch the output to Markdown."
+MOVE = "Keep the approved rule. Switch its reference to D06."
 REPORT = "Use the report policy for this validation split"
 DELTA = dict(added=[6], removed=[5])
 
@@ -56,9 +57,10 @@ def stage(request):
         opened, dict(id=4, revision=2, review="keep"), review_id=reviews[3]["review_id"]
     )
     assert tui.record_result(confirmed) == dict(saved=[dict(id=4, revision=3)])
+    update = {"review": "keep"} if SETTLED else {"depends_on": [1, 6]}
     staged = yield record(
         confirmed,
-        dict(id=2, revision=2, depends_on=[1, 6]),
+        dict(id=2, revision=2, **update),
         review_id=reviews[1]["review_id"],
     )
     assert tui.record_result(staged) == dict(saved=[dict(id=2, revision=3)])
@@ -67,6 +69,23 @@ def stage(request):
 def settle(request):
     assert event_for(request)["review"] == [dict(id=2, revision=3)]
     resolved = yield record(request, dict(id=2, revision=3, review="keep"))
+    yield from check_receipt(resolved)
+
+
+def move(request):
+    initial = context(request)
+    assert initial["work"] == ["D04"] and "review_cursor" not in initial
+    assert initial["choices"][0]["decision"] == SUMMARY
+    link = yield record(request, dict(id=2, revision=3, links=[6]))
+    assert tui.record_result(link) == dict(saved=[dict(id=2, revision=4)])
+    change = dict(id=2, revision=4, depends_on=[1, 6], links=[5])
+    if not STRICT:
+        change = decision(REPORT, 1, 6, id=2, revision=4, links=[5])
+    resolved = yield record(link, change)
+    yield from check_receipt(resolved)
+
+
+def check_receipt(resolved):
     (receipt,) = tui.record_result(resolved)["reviews"]
     assert receipt["id"] == 2 and receipt["input_change"] == DELTA
     assert [r["id"] for r in receipt["review"]] == [4]
@@ -99,6 +118,8 @@ class Provider(patch_pages.Provider):
     def reader(self, text, request):
         if text == CHANGE:
             return stage(request)
+        if text == MOVE:
+            return move(request)
         if text == "Review D01\n" + REVIEW:
             return settle(request)
         if text == "Review D02\n" + REVIEW:
@@ -127,7 +148,12 @@ def run():
     assert initial["work"] == ["D04"]
     assert initial["choices"][0]["decision"] == SUMMARY
     project.restart(thread)
-    if LOCAL:
+    if SETTLED:
+        project.send(MOVE, 4)
+        print(
+            "D02 changed its inputs after confirmation. A navigation link opened no review."
+        )
+    elif LOCAL:
         count = len(tui.requests)
         focus_graph("Home", "Right")
         tui.wait_for("┏◇ D02")
@@ -164,12 +190,14 @@ def run():
     assert selected["D06"]["revision"] == 1
     verify_report(STRICT)
     tui.check_exit(inline="--no-alt-screen" in tui.opts)
-    print("PASS  earlier report rechecked after a staged input change and two resumes")
+    kind = "settled" if SETTLED else "staged"
+    print(f"PASS  earlier report rechecked after a {kind} input change and two resumes")
 
 
 if __name__ == "__main__":
-    STRICT, LOCAL = ("--strict" in sys.argv, "--local" in sys.argv)
-    sys.argv[:] = [a for a in sys.argv if a not in ("--strict", "--local")]
+    options = ("--strict", "--local", "--settled")
+    STRICT, LOCAL, SETTLED = (arg in sys.argv for arg in options)
+    sys.argv[:] = [a for a in sys.argv if a not in options]
     with (
         patch.object(tui, "Provider", Provider),
         patch.object(project, "SEED", SEED),

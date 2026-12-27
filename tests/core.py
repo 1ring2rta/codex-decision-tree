@@ -583,12 +583,15 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(set(graph.affected(1)), {3, 4, 5, 6})
         self.assertEqual(set(graph.affected(3)), {1, 4, 5, 6})
         self.assertEqual(graph.priorities({n: False for n in graph.timeline})[0], 1)
+        self.assertEqual(set(self.board.reviews.pending(1)), {3, 4, 5, 6})
+        for n in [3, 4, 5, 6]:
+            self.assertEqual(self.board.rows[n]["revision"], 2)
         self.board.correct(self.board.rows[1], "New direction")
         self.assertFalse(self.board.rows[1].get("needs_review"))
         self.assertFalse(self.board.rows[7].get("needs_review"))
         self.assertTrue(is_key(self.board.rows[1]))
         for n in [3, 4, 5, 6]:
-            self.assertEqual(self.board.rows[n]["revision"], 2)
+            self.assertEqual(self.board.rows[n]["revision"], 3)
             self.assertTrue(self.board.rows[n]["needs_review"])
 
     def test_optional_edit_choices_and_revision_guard(self):

@@ -124,6 +124,10 @@ class PatchPages:
     def cursor(self, start=0):
         return f"{self.key}:{start}"
 
+    @property
+    def count(self):
+        return len(self.refs)
+
     def current(self, board):
         if board.files.generation is not self.generation:
             return False
@@ -147,7 +151,7 @@ class PatchPages:
             raise ValueError(
                 "File history or material changed. Use the latest patch_cursor."
             )
-        result = dict(patch_group_total=len(self.refs))
+        result = dict(patch_group_total=self.count)
         if self.review:
             result["review_only"] = True
         if self.review_id is not None:
@@ -157,7 +161,7 @@ class PatchPages:
             raise ValueError("File group exceeds the page size")
         result["past_patches"] = rows
         end = start + count
-        if end < len(self.refs):
+        if end < self.count:
             self.issued.add(end)
             result[self.field] = self.cursor(end)
         return result

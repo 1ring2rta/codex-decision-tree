@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 import terminal as tui
@@ -17,6 +18,16 @@ from workspace import context, graph
 def close():
     tui.check_exit()
     tui.tmux("kill-session", "-t", "test")
+
+
+def leave_paused():
+    # The direct stock handoff can paint the picker before startup has
+    # finished. Wait for the same settled frame as a fresh terminal launch.
+    tui.wait_for("2. Leave paused")
+    time.sleep(0.6)
+    assert "Resume paused goal?" in tui.screen() and not tui.cursor()[2]
+    tui.key("2")
+    tui.wait_for("Goal paused (/goal resume)")
 
 
 def run():
@@ -100,9 +111,7 @@ def run():
     tui.waiting.clear()
     tui.hold.clear()
     at("C01+D02")
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused()
     tui.wait_for("Next input · C01 + D02")
     assert Composer(board).work == (7,)
     tui.send("/goal resume")
@@ -117,9 +126,7 @@ def run():
     assert export("--check", sent)["status"] == "current"
     tui.send("/decisions off")
     wait_for_stock(thread)
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused()
     assert goal_id(thread, "paused") == goal
     export("--for", "C01", expected=2)
     expected = len(tui.requests) + 1
@@ -129,9 +136,7 @@ def run():
     close()
     # Even the dedicated address entry respects a disabled thread.
     tui.start("--at", thread.name + "/D01", reopen=True)
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused()
     assert goal_id(thread, "paused") == goal
     assert "Project graph" not in tui.screen()
     shell = tui.tmux("display-message", "-p", "-t", "test", "#{pane_pid}").strip()

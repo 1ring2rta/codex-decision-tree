@@ -38,6 +38,7 @@ jobs:
           python3 -IS tests/graph_request.py
           python3 -IS tests/handoff_test.py
           python3 -IS tests/result_test.py
+          python3 -IS tests/workspace_paths_test.py
           python3 -IS tests/verify_inputs_test.py
           python3 -IS tests/recall.py
           python3 -IS tests/reply_detail_test.py
@@ -45,6 +46,7 @@ jobs:
           python3 -IS tests/patch_page_test.py
           python3 -IS tests/review_rule_test.py
           python3 -IS tests/review_input_test.py
+          python3 -IS tests/review_result_test.py
           python3 -IS tests/review_reconnect_test.py
           python3 -IS tests/review_stale_test.py
           python3 -IS tests/review_constraint_test.py
@@ -123,6 +125,10 @@ jobs:
           python3 tests/late_start.py bin/codex --portable --enable code_mode_only
           python3 tests/branch_intent.py bin/codex --portable
           python3 tests/release_history.py bin/codex --portable
+          python3 tests/withdrawal_pages.py bin/codex --portable
+          python3 tests/withdrawal_pages.py bin/codex --portable --enable code_mode_only
+          python3 tests/withdrawal_pages.py bin/codex --portable --interrupt-read
+          python3 tests/withdrawal_pages.py bin/codex --portable --interrupt-read --enable code_mode_only
           python3 tests/context_budget.py bin/codex --portable
           python3 tests/decision_budget.py bin/codex --portable
           python3 tests/material_budget.py bin/codex --portable
@@ -144,6 +150,7 @@ jobs:
           python3 tests/patch_pages.py bin/codex --portable
           python3 tests/patch_pages.py bin/codex --portable --files-only --enable code_mode_only
           python3 tests/patch_review.py bin/codex --portable
+          python3 tests/patch_review.py bin/codex --portable --chat
           python3 tests/patch_review.py bin/codex --portable --chat --enable code_mode_only
           python3 tests/review_rules.py bin/codex --portable
           python3 tests/review_rules.py bin/codex --portable --benchmark
@@ -151,6 +158,12 @@ jobs:
           python3 tests/review_inputs.py bin/codex --portable --strict
           python3 tests/review_inputs.py bin/codex --portable --long --graph --enable code_mode_only
           python3 tests/review_inputs.py bin/codex --portable --long --reopen --strict --enable code_mode_only
+          python3 tests/review_reports.py bin/codex --portable
+          python3 tests/review_reports.py bin/codex --portable --strict
+          python3 tests/review_reports.py bin/codex --portable --graph --long --enable code_mode_only
+          python3 tests/review_reports.py bin/codex --portable --graph --long --strict --enable code_mode_only
+          python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict --enable code_mode_only
+          python3 tests/review_reports.py bin/codex --portable --graph --interrupt-read
           python3 tests/review_reconnect.py bin/codex --portable
           python3 tests/review_reconnect.py bin/codex --portable --strict --local --enable code_mode_only
           python3 tests/review_stale.py bin/codex --portable --strict
@@ -192,5 +205,19 @@ jobs:
           python3 tests/indirect_result.py bin/codex --compose --portable
           python3 tests/branches.py bin/codex --compose --portable
           python3 tests/goal_review.py bin/codex --compose --portable
+          python3 tests/review_versions.py bin/codex --portable
+          python3 tests/review_versions.py bin/codex --portable --replace
+          python3 tests/review_versions.py bin/codex --portable --interrupt-read --enable code_mode_only
+          python3 tests/review_versions.py bin/codex --portable --replace --interrupt-read --enable code_mode_only
+          python3 tests/replacement_result.py bin/codex --portable
+          python3 tests/replacement_result.py bin/codex --portable --graph --match
+          python3 tests/replacement_result.py bin/codex --portable --match --interrupt-read --enable code_mode_only
+          python3 tests/replacement_result.py bin/codex --portable --graph --interrupt-read --enable code_mode_only
+          python3 tests/report_change.py bin/codex --portable
+          python3 tests/report_change.py bin/codex --portable --graph --same-score
+          python3 tests/report_change.py bin/codex --portable --same-score --enable code_mode_only
+          python3 tests/report_change.py bin/codex --portable --graph --enable code_mode_only
+          python3 tests/review_reconnect.py bin/codex --portable --settled --strict
+          python3 tests/review_reconnect.py bin/codex --portable --settled --enable code_mode_only
           python3 tests/terminal.py bin/codex --portable
           python3 tests/terminal.py bin/codex --test-resume

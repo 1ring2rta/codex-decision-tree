@@ -16,7 +16,7 @@ sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
 import intent
 from board import Board
 from compose import Composer, graph_index, intent_packet, packed, projected_bytes
-from context_pages import Remainder
+from context_pages import ReleaseRef, Remainder, tool_bytes
 from context_selector import DecisionIndex, select_context
 from patch_paths import PathIndex, TurnPatches
 
@@ -898,8 +898,9 @@ class Requests(unittest.TestCase):
             turn="new",
             texts=tuple(live),
         )
+        c.use([3])
         for size in (8192, 16000, 32000, 128000):
-            data = c.context((3,), size)[1]
+            data = c.project("scores", size)["context"]
             self.assertEqual([r["quote"] for r in data["user_intent"]], live)
             self.assertLessEqual(projected_bytes(data), max(1024, size // 12))
             shown = (
@@ -909,12 +910,26 @@ class Requests(unittest.TestCase):
                 [r["id"] for r in shown], [f"I{24-i:02}" for i in range(len(shown))]
             )
             self.assertNotIn("Use metric", packed(data))
-            for row in shown:
-                if "release_quote" in row:
-                    self.assertEqual(
-                        row["release_quote"],
-                        f"Withdraw {int(row['id'][1:])}. " + "<撤>" * 18,
-                    )
+            self.assertTrue(data["more_releases"])
+            self.assertNotIn("omitted_intent_count", data)
+            complete = [row for row in shown if "release_quote" in row]
+            missing = [f"I{i:02}" for i in range(24, 0, -1)]
+            for row in complete:
+                missing.remove(row["id"])
+            loaded = []
+            for page in self.pages(data, "intent_cursor"):
+                self.assertLessEqual(tool_bytes(page) + 2, 4096)
+                self.assertEqual(page["intents"], [])
+                self.assertEqual(page["intent_total"], 0)
+                self.assertEqual(page["withdrawal_total"], len(missing))
+                loaded.extend(page["withdrawals"])
+            self.assertEqual([r["id"] for r in loaded], missing)
+            for row in complete + loaded:
+                self.assertEqual(row["nodes"], ["D01"])
+                self.assertEqual(
+                    row["release_quote"],
+                    f"Withdraw {int(row['id'][1:])}. " + "<撤>" * 18,
+                )
         self.assertGreater(len(shown), 1)
         self.assertLess(len(shown), len(rules))
 
@@ -944,8 +959,125 @@ class Requests(unittest.TestCase):
         self.assertEqual(small["released_intent"], dict(id="I02", nodes=["D01"]))
         self.assertNotIn("撤销", packed(small))
         self.assertLessEqual(projected_bytes(small), 1024)
+        (page,) = self.pages(small, "intent_cursor")
+        self.assertEqual(
+            page["withdrawals"],
+            [dict(id="I02", nodes=["D01"], release_quote=change)],
+        )
         large = c.project("trial", 128000)["context"]
         self.assertEqual(large["released_intent"]["release_quote"], change)
+        self.assertNotIn("more_releases", large)
+        self.assertNotIn("intent_cursor", large)
+
+    def test_each_withdrawal_keeps_its_own_scope_through_reactivation_and_undo(self):
+        b, c = self.b, self.c
+        shared = "Exclude short windows."
+        active = [f"Sample {i} " + "🔎" * 200 for i in range(16)]
+        for start in (0, 8):
+            batch = active[start : start + 8]
+            b.record(
+                dict(
+                    decisions=[], intents=[dict(quote=q, project=True) for q in batch]
+                ),
+                texts=tuple(batch),
+                turn=f"seed-{start}",
+            )
+        b.record(
+            dict(
+                decisions=[],
+                intents=[
+                    dict(quote=shared, nodes=[1, 4]),
+                    dict(quote="X", project=True),
+                ],
+            ),
+            texts=(shared, "X"),
+            turn="require",
+        )
+        expected = []
+        for n, scope in enumerate(([1], [4]), 1):
+            text = f"Include short windows on report {n}." + '"\\🔎' * 60
+            b.record(
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(
+                            id=17,
+                            revision=n,
+                            retire=True,
+                            nodes=scope,
+                            release_quote=text,
+                        )
+                    ],
+                ),
+                turn=f"drop-{n}",
+                texts=("Private prefix. " + text,),
+            )
+            expected.insert(
+                0, dict(id="I17", nodes=[f"D{scope[0]:02}"], release_quote=text)
+            )
+        b.record(
+            dict(decisions=[], intents=[dict(id=18, revision=1, retire=True)]),
+            texts=("Remove the project rule.",),
+            turn="drop-project",
+        )
+        project = dict(id="I18", project=True)
+
+        def check(nodes, want):
+            if nodes:
+                c.use(nodes)
+            native = c.project(str(uuid4()), 8192)["context"]
+            for data, receipts in (
+                (native, c.native_pages),
+                c.portable_selection(nodes),
+            ):
+                cursor = data["intent_cursor"]
+                quotes = [v["quote"] for v in data.get("user_intent", ())]
+                loaded = []
+                if "released_intent" in data:
+                    inline = [
+                        data["released_intent"],
+                        *data.get("earlier_releases", ()),
+                    ]
+                    self.assertEqual(inline[0], project)
+                    # The two local notices can start with just ID and scope.
+                    loaded.extend(
+                        r for r in inline if r == project or "release_quote" in r
+                    )
+                while cursor:
+                    page = Remainder.read(
+                        b, receipts, dict(decisions=[], intent_cursor=cursor)
+                    )
+                    self.assertEqual(page["intent_page"], cursor)
+                    self.assertLessEqual(tool_bytes(page) + 64, 4096)
+                    self.assertNotIn("Private prefix", packed(page))
+                    quotes.extend(v["quote"] for v in page["intents"])
+                    if page.get("withdrawals"):
+                        self.assertTrue(set(active) <= set(quotes))
+                        loaded.extend(page["withdrawals"])
+                    cursor = page.get("intent_cursor")
+                self.assertEqual(loaded, want)
+                self.assertTrue(set(active) <= set(quotes))
+            return native
+
+        check((), [project])
+        check((3,), [project, expected[1]])
+        check((4,), [project, expected[0]])
+        before = check((5,), [project, *expected])
+        receipts = c.native_pages
+        b.record(
+            dict(decisions=[], intents=[dict(quote=shared, nodes=[1])]),
+            texts=(shared,),
+            turn="restore",
+        )
+        with self.assertRaisesRegex(ValueError, "changed"):
+            Remainder.read(
+                b, receipts, dict(decisions=[], intent_cursor=before["intent_cursor"])
+            )
+        check((5,), [project, expected[0]])
+        b.revert_turns({"restore"})
+        check((5,), [project, *expected])
+        b.revert_turns({"drop-2"})
+        check((5,), [project, expected[1]])
 
     def test_bounded_context_on_deep_and_wide_graphs(self):
         quotes = ["保留" + str(i) + "线" * 45 for i in range(8)]
@@ -989,6 +1121,10 @@ class Requests(unittest.TestCase):
             self.assertEqual(
                 page, self.b.record(args, context_pages=self.c.native_pages)
             )
+            if field == "intent_cursor":
+                self.assertEqual(next(reversed(page)), "intent_page")
+                self.assertEqual(page["intent_page"], cursor)
+                self.assertLessEqual(tool_bytes(page) + 64, 4096)
             self.assertLessEqual(
                 len(json.dumps(page, ensure_ascii=False).encode()), 8192
             )
@@ -1010,6 +1146,20 @@ class Requests(unittest.TestCase):
             ),
             turn="metric",
             texts=(rule,),
+        )
+        change = "Drop the previous project limit."
+        b.record(
+            dict(decisions=[], intents=[dict(quote="Limit exports.", project=True)]),
+            turn="limit",
+            texts=("Limit exports.",),
+        )
+        b.record(
+            dict(
+                decisions=[],
+                intents=[dict(id=2, revision=1, retire=True, release_quote=change)],
+            ),
+            turn="lift",
+            texts=(change,),
         )
         active = tuple(f"Rule {i} " + "x" * 110 for i in range(8))
         b.record(
@@ -1081,6 +1231,14 @@ class Requests(unittest.TestCase):
             self.assertEqual(loaded["context"][field], packet[field])
             self.assertNotIn(rule, str(list(self.pages(packet, field))))
         self.assertNotIn(rule, str(packet))
+        self.assertEqual(
+            [
+                r
+                for p in self.pages(packet, "intent_cursor")
+                for r in p.get("withdrawals", ())
+            ],
+            [dict(id="I02", project=True, release_quote=change)],
+        )
         (files,) = self.pages(packet, "patch_cursor")
         self.assertEqual(
             files["past_patches"], [dict(path="subgroups.py", nodes=["D06"])]
@@ -1157,6 +1315,47 @@ class Requests(unittest.TestCase):
                 "user_intent",
             ):
                 self.assertEqual(before[key], after[key], (key, budget))
+
+    def test_star_changes_first_request_without_changing_scope_or_losing_a_page(self):
+        b, c = self.b, self.c
+        rule = "Count every held-out window once."
+        b.record(
+            dict(
+                decisions=[
+                    choice(f"Check {i} " + "<sample>" * 12, 3 if i == 6 else i - 1)
+                    for i in range(6, 31)
+                ],
+                intents=[dict(quote=rule, nodes=[2])],
+            ),
+            turn="history",
+            texts=(rule,),
+        )
+        b.change(b.rows[4], key_override=True)
+        c.use([30])
+        window = 32000
+        before = c.project("first", window)["context"]
+        original = c.context((30,), window)[0]
+        self.assertNotIn("D01", {r["id"] for r in before["choices"]})
+        b.change(b.rows[1], key_override=True)
+        current = c.project("first", window)["context"]
+        self.assertEqual(c.context((30,), window)[0], original)
+        self.assertEqual(current["work"], ["D30"])
+        self.assertEqual(current["user_intent"], before["user_intent"])
+        self.assertIn(rule, str(current))
+        self.assertLessEqual(projected_bytes(current), window // 12)
+        inline = [r["id"] for r in current["choices"] if "decision" in r]
+        self.assertEqual(inline[:2], ["D30", "D29"])
+        self.assertIn("D01", inline)
+        self.assertNotIn("D04", str(current))
+        self.assertEqual(current["dependency_groups"][0], ["D01"])
+        rest = [r["id"] for page in self.pages(current) for r in page["choices"]]
+        closure = [f"D{n:02}" for group in original.groups for n in group]
+        self.assertEqual(rest, [n for n in closure if n not in inline])
+        self.assertCountEqual(inline + rest, closure)
+        b.change(b.rows[1], key_override=False)
+        restored = c.project("first", window)["context"]
+        self.assertEqual(restored["choices"], before["choices"])
+        self.assertEqual(restored["dependency_groups"], before["dependency_groups"])
 
     def test_one_path_recovers_a_cycle_once_even_when_pages_split_it(self):
         b, c = self.b, self.c
@@ -1522,6 +1721,74 @@ class Requests(unittest.TestCase):
             self.assertIn("intent_cursor", data)
             self.assertLessEqual(size(data), max(1024, min(16384, window // 12)))
 
+    def test_last_withdrawal_can_take_the_space_of_a_continuation(self):
+        # The final short notice is smaller than a cursor. At the exact
+        # boundary all four notices fit, though three plus a cursor do not.
+        notices = tuple(
+            ReleaseRef(intent.Release(n, n, 2, (), None), ()) for n in range(4, 0, -1)
+        )
+
+        def page():
+            return Remainder(
+                "a" * 32, "intent_cursor", (), (), 0, review_id=42, notices=notices
+            )
+
+        full = page().page(self.b, 0)
+        self.assertEqual(full["withdrawals"], [notice.render() for notice in notices])
+        self.assertNotIn("intent_cursor", full)
+        raw = json.dumps(full, ensure_ascii=False)
+        size = len(json.dumps(raw, ensure_ascii=False).encode()) - 2
+        with patch("context_pages.INTENT_PAGE_BYTES", size):
+            self.assertEqual(page().page(self.b, 0), full)
+        with patch("context_pages.INTENT_PAGE_BYTES", size - 1):
+            receipt = page()
+            first = receipt.page(self.b, 0)
+            self.assertEqual(first["intent_cursor"], receipt.cursor(2))
+            last = receipt.page(self.b, 2)
+            self.assertEqual(last["intent_page"], first["intent_cursor"])
+            self.assertEqual(
+                first["withdrawals"] + last["withdrawals"], full["withdrawals"]
+            )
+            self.assertLess(tool_bytes(first), size)
+            self.assertLess(tool_bytes(last), size)
+
+    def test_short_rules_pack_by_bytes_and_retry_from_visible_boundaries(self):
+        b, c = self.b, self.c
+        rules = [f'Keep "{n}" in the index.' for n in range(128)]
+        for offset in range(0, len(rules), 8):
+            batch = rules[offset : offset + 8]
+            b.record(
+                dict(
+                    decisions=[], intents=[dict(quote=q, project=True) for q in batch]
+                ),
+                texts=tuple(batch),
+                turn=f"batch-{offset}",
+            )
+
+        def read(cursor):
+            return b.record(
+                dict(decisions=[], intent_cursor=cursor), context_pages=c.native_pages
+            )
+
+        data = c.project("read", 8192)["context"]
+        first = data["intent_cursor"]
+        with self.assertRaisesRegex(ValueError, "position"):
+            read(first[:-1] + "1")
+        pages = list(self.pages(data, "intent_cursor"))
+        self.assertGreaterEqual(len(pages), 3)
+        self.assertGreater(len(pages[0]["intents"]), 12)
+        all_rows = data.get("user_intent", []) + [
+            row for page in pages for row in page["intents"]
+        ]
+        self.assertCountEqual([r["quote"] for r in all_rows], rules)
+        # Even after a complete read the request can survive without one or
+        # more results. Rebuild it after compaction and retry in reverse order.
+        self.assertEqual(c.project("read", 8192, 1)["context"]["intent_cursor"], first)
+        for page in reversed(pages):
+            self.assertEqual(read(page["intent_page"]), page)
+        with self.assertRaisesRegex(ValueError, "position"):
+            read(first[:-1] + "1")
+
     def test_project_only_and_native_pages_match_the_original_view(self):
         b, c = self.b, self.c
         quotes = tuple(f"Report {n} " + "字" * 216 for n in range(8))
@@ -1546,8 +1813,10 @@ class Requests(unittest.TestCase):
         )
         page = read(token)
         self.assertEqual(read(token), page)
+        self.assertEqual(page["intent_page"], token)
         self.assertIn("intent_cursor", page)
         rest = read(page["intent_cursor"])
+        self.assertEqual(rest["intent_page"], page["intent_cursor"])
         self.assertNotIn("intent_cursor", rest)
         self.assertEqual(
             tuple(r["quote"] for r in page["intents"] + rest["intents"]), quotes

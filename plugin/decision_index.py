@@ -127,12 +127,16 @@ def graph_index(
     )
 
 
-def lost_results(rows, choices, results, intents, versions, releases):
+def lost_results(
+    rows, choices, results, intents, versions, releases, *, replacements=None
+):
     """Match citations to live results on strict causal predecessors.
 
     A choice cannot depend on a report computed from itself. Accumulate
     the cited source IDs as bits per group, before adding the group's own
     sources. Joins and feedback loops need no per-choice graph walks.
+    For pending reviews, also index any current upstream replacements
+    without delivering the reports or crediting them to the old choices.
     """
     parents = LiveParents(rows)
     sources = {n: rows[n]["result_refs"]["sources"] for n in choices}
@@ -159,6 +163,51 @@ def lost_results(rows, choices, results, intents, versions, releases):
             covered[n] = upstream | local
             for key, version in sources.get(n, {}).items():
                 p = int(key)
-                if not upstream & bits[p] or active.get(p) != version:
+                current = active.get(p) if upstream & bits[p] else None
+                if not current or current != version:
                     missing.setdefault(n, []).append(p)
+                    if replacements is not None and current:
+                        replacements[n, p] = current
     return missing
+
+
+def cited_reports(board, source, pending, inputs):
+    """Recover only original, still usable reports cited in this review."""
+    if (
+        not pending
+        or not board.citing
+        or not board.results
+        or not board.files.workspace
+    ):
+        return ()
+    rows = board.selection_rows
+    workspace = board.files.workspace
+    # Pending choices can still have valid evidence from another branch.
+    # A pending prerequisite belongs to a different review and is status only.
+    candidates = [n for n in pending if n in board.citing] + [
+        n for n in inputs if n in board.citing and not rows[n].get("needs_review")
+    ]
+    # The revised source is already on the receipt, so the prerequisite
+    # traversal omits it. Its confirmed citations can guide its children.
+    if source in board.citing and not rows[source].get("needs_review"):
+        candidates.append(source)
+    owners = [
+        n
+        for n in candidates
+        if not rows[n].get("correction")
+        and not rows[n].get("result_hold")
+        and rows[n]["result_refs"]["workspace"] == workspace
+    ]
+    if not owners:
+        return ()
+    # selection_rows already withheld invalid settled choices. Use the
+    # same per-choice check as the visible records for pending citations.
+    missing = board.review_losses
+    return tuple(
+        dict.fromkeys(
+            source
+            for n in owners
+            for source in agent_results.cited(rows[n])
+            if source not in missing.get(n, ())
+        )
+    )

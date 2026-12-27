@@ -24,11 +24,97 @@ from context_selector import (
     review_prerequisites,
     review_tips,
     select_context,
+    select_key_choices,
     split_work,
 )
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_key_ranking_uses_only_the_selected_path(self):
+        order = ("tip", "near", "ordinary", "rare", "shared", "manual")
+        parents = {
+            "tip": ("near",),
+            "near": ("ordinary", "shared"),
+            "ordinary": ("rare", "shared", "manual"),
+            "rare": (),
+            "shared": (),
+            "manual": (),
+            "outside": ("rare",),
+            "another": ("rare",),
+        }
+        shown = dict.fromkeys(order[:3], 10)
+
+        def rank(marked=(), processed=(), large=()):
+            selected = select_key_choices(
+                parents,
+                order,
+                ["tip"],
+                shown,
+                1,
+                lambda n: 12 if n in large else 11,
+                keys=set(order[3:]) | {"outside"},
+                marked=set(marked),
+                processed=set(processed),
+                protected=set(),
+            )
+            self.assertEqual(selected[:2], ("tip", "near"))
+            self.assertEqual(len(selected), 3)
+            return selected[-1]
+
+        self.assertEqual(rank(), "shared")
+        self.assertEqual(rank(processed=["rare"]), "rare")
+        self.assertEqual(rank(["manual", "outside"], ["rare"]), "manual")
+        self.assertEqual(rank(["manual"], ["rare"], ["manual"]), "rare")
+        self.assertEqual(rank(large=order[3:]), "ordinary")
+
+    def test_join_keeps_an_input_per_root_and_protected_evidence(self):
+        parents = {
+            "left": ("a", "b"),
+            "right": ("c",),
+            "a": ("b",),
+            "b": ("old",),
+            "evidence": (),
+            "c": ("evidence",),
+            "old": (),
+        }
+        order = ("left", "right", "a", "b", "evidence", "c", "old")
+        result = select_key_choices(
+            parents,
+            order,
+            order[:2],
+            dict.fromkeys(order[:-1], 1),
+            0,
+            lambda _: 1,
+            keys={"old"},
+            marked={"old"},
+            processed=set(),
+            protected={"evidence"},
+        )
+        self.assertEqual(result, order[:-1])
+
+    def test_a_long_automatic_key_cannot_replace_two_shorter_ones(self):
+        order = ("tip", "a", "b", "one", "two", "early")
+        parents = dict(zip(order, [(n,) for n in order[1:]] + [()]))
+        shown = dict.fromkeys(order[:-1], 10)
+
+        def pick(marked):
+            return select_key_choices(
+                parents,
+                order,
+                ("tip",),
+                shown,
+                0,
+                lambda n: 20,
+                keys={"one", "two", "early"},
+                marked=marked,
+                processed={"early"},
+                protected=set(),
+            )
+
+        self.assertEqual(pick(set()), order[:-1])
+        self.assertEqual(pick({"early"}), ("tip", "a", "b", "early"))
+        self.assertEqual(pick({"one", "early"}), order[:-1])
+
     def test_direct_branches_match_the_original_selection_as_a_set(self):
         origins = [
             ("first", ["split"]),

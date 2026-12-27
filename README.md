@@ -10,6 +10,10 @@ Codex Decision Tree gives Codex CLI an editable graph of the choices it makes on
 
 The replay uses a real Codex CLI session, scripted model replies and recorded predictions. The first split put every participant in both training and validation. [What changed when we held out people?](#we-held-out-the-wrong-thing)
 
+**[Watch the 16-second example](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4)** · [Interactive version (download HTML)](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4)
+
+Your classifier scores **93.85%**. Show a breakdown only if it trails the reference. Change the reference from 90% to 95% and [watch what happens to the one-line report](docs/validation/README.md#same-rule-new-evidence). Both reference scores are hypothetical.
+
 [Try the demo](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
 ## Quick start

@@ -383,7 +383,7 @@ class Merge:
         self.trial = trial
         if trial.data.get("archived") or trial.data["state"] != "open":
             raise ValueError("Open the trial first.")
-        self.board = Board(trial.home, trial.board.thread)
+        self.board = Board(trial.home, trial.board.thread, cwd=trial.board.files.root)
         self.child = Board(trial.home, trial.data["thread"])
         if not self.child.enabled:
             raise ValueError("Enable the trial map before merging.")
@@ -468,6 +468,8 @@ class Merge:
         self.updates = {}
         for n, added in [(i, False) for i in scope] + [(i, True) for i in new]:
             old = None if added else rows[n]
+            if old and n in changed:
+                self.board.check_review_workspace(n)
             from_trial = added or n in changed
             row = child[n] if from_trial else old
             if row["correction"] or (old and old["correction"]):
@@ -508,7 +510,9 @@ class Merge:
                 updated.pop("retired_at", None)
                 updated.pop("retired_in", None)
             self.updates[number] = updated
-        validate({**rows, **self.updates})
+        merged = {**rows, **self.updates}
+        validate(merged)
+        self.board.check_connections(merged, self.updates)
         self.updates[root]["review_span"] = [self.board.seq + 1, len(self.updates)]
         self.updates[root].pop("review_base", None)
         self.updates[root]["merge_repo"] = str(self.repo)
@@ -594,6 +598,9 @@ class Merge:
                     raise ValueError(
                         "Selected material changed. Preview the merge again."
                     )
+                self.board.check_connections(
+                    {**self.board.rows, **self.updates}, self.updates
+                )
                 for row in self.updates.values():
                     self.board.append(db, row)
                 previous = trial.data

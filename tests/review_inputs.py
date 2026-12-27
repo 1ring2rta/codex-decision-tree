@@ -60,6 +60,10 @@ def write_report(request, policy):
         r"Use a short summary only at (90|95)% accuracy or higher", policy["decision"]
     )
     threshold = int(match[1])
+    return (yield from run_report(request, threshold))
+
+
+def run_report(request, threshold):
     program = f"""import csv
 from pathlib import Path
 
@@ -68,7 +72,8 @@ with open("predictions.csv") as stream:
 def hits(group):
     return sum(r["actual"] == r["person_prediction"] for r in group)
 lines = [f"{{hits(rows)}}/{{len(rows)}}"]
-if 100 * hits(rows) < {threshold} * len(rows):
+reference = {threshold!r}
+if reference is not None and 100 * hits(rows) < reference * len(rows):
     for code in sorted(set(r["actual"] for r in rows)):
         group = [r for r in rows if r["actual"] == code]
         lines.append(f"{{code}} {{hits(group)}}/{{len(group)}}")

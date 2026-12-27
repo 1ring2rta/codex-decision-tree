@@ -3,8 +3,6 @@
 from collections import deque
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-from heapq import merge
-from itertools import groupby
 import json
 import hashlib
 import sqlite3
@@ -20,11 +18,13 @@ from context_pages import (
     ResultRef,
     choice,
     cursor_bytes,
-    inline_inputs,
+    inline_nodes,
     material_card,
     merge_inputs,
     packed,
     projected_bytes,
+    recent_releases,
+    release_gap,
     reply_cost,
     review_inputs,
     review_reference,
@@ -47,11 +47,12 @@ from context_selector import (
     review_tips,
     select_context,
     select_excerpts,
+    select_key_choices,
 )
-from decision_index import graph_index, rule_index
-from graph import LiveParents, decision_parents, fingerprint, is_key
+from decision_index import cited_reports, graph_index, rule_index
+from graph import LiveParents, decision_parents, fingerprint, is_key, processed
 from patch_paths import PatchPages, TurnPatches
-from record_pages import PAGE_BYTES
+from record_pages import OpenReviews, REVIEW_BYTES
 import reply_detail
 from reply_pages import REPLY_METADATA, ReplyPages
 
@@ -232,7 +233,9 @@ def add_history(data, messages, space):
     return space - 32
 
 
-def continuity(rows, number, pending, work, messages=(), *, intent=None, inputs=()):
+def continuity(
+    rows, number, pending, work, messages=(), *, intent=None, inputs=(), losses=None
+):
     """Read-only context for one correction. Only the receipt defines review."""
     data = dict(intent or {})
     # The remaining framing also covers a file cursor for a long review.
@@ -240,9 +243,11 @@ def continuity(rows, number, pending, work, messages=(), *, intent=None, inputs=
     source = rows[number]
 
     def details(row):
+        if rows[row["id"]].get("result_hold"):
+            return review_reference(rows[row["id"]], rows)
         value = row["value"]
         entry = dict(id=row["id"], decision=value["decision"])
-        entry.update(review_inputs(row, rows))
+        entry.update(review_inputs(row, rows, losses))
         if row.get("aligned"):
             entry["aligned"] = True
         if is_key(row):
@@ -322,40 +327,18 @@ def intent_packet(intents, refs, limit, *, scope=None, releases=()):
         result["user_intent"] = records
     if len(records) != len(refs):
         result["omitted_intent_count"] = len(refs) - len(records)
-    if releases and limit > 0:
+    if releases:
         result.update(release_packet(releases, limit))
     return result
-
-
-def recent_releases(notices, scope):
-    """Merge newest first, deduplicating shared events within this selection."""
-
-    if not notices:
-        return
-
-    def events(node):
-        for event in notices[node]:
-            yield event.seq, node or 0, event
-
-    owners = [None] if None in notices else []
-    if scope:
-        owners.extend(n for n in scope if n in notices)
-    ordered = merge(*(events(n) for n in owners), reverse=True)
-    for _, group in groupby(ordered, key=lambda row: row[0]):
-        rows = list(group)
-        event = rows[0][2]
-        item = dict(id=f"I{event.ref:02}")
-        if event.nodes:
-            item["nodes"] = [label(n) for _, n, _ in reversed(rows)]
-        else:
-            item["project"] = True
-        yield item, event.quote
 
 
 def release_packet(releases, limit=None, *, measure=projected_bytes):
     """Use remaining space for scoped notices, never a fragment of a quote."""
     result = {}
-    for item, quote in releases:
+    missing = False
+    for ref in releases:
+        item = ref.render(wording=False)
+        quote = ref.event.quote
         if limit is not None:
             if not result:
                 cost = measure({"released_intent": item})
@@ -364,6 +347,7 @@ def release_packet(releases, limit=None, *, measure=projected_bytes):
             else:
                 cost = measure(item) + 2
             if cost > limit:
+                missing = True
                 break
             limit -= cost
         if quote:
@@ -372,10 +356,14 @@ def release_packet(releases, limit=None, *, measure=projected_bytes):
                 item.update(extra)
                 if limit is not None:
                     limit -= cost
+            else:
+                missing = True
         if not result:
             result["released_intent"] = item
         else:
             result.setdefault("earlier_releases", []).append(item)
+    if missing:
+        result["more_releases"] = True
     return result
 
 
@@ -433,6 +421,83 @@ def add_results(sent, order, results, space):
     return space - room if len(sent) > before else 0
 
 
+def promote_keys(packet, rows, owners, index, selection, available):
+    """Trade distant wording for key choices after reserving all other inputs."""
+    visible = dict(zip(inline_nodes(packet), packet["choices"]))
+    full = {n for n, item in visible.items() if "decision" in item}
+    pinned = set(owners).union(
+        selection.review,
+        selection.result_prerequisites,
+        selection.results,
+        selection.result_status,
+    )
+    pinned.update(
+        n
+        for n, item in visible.items()
+        if n in index.result_citations
+        or "dependency_count" in item
+        or item.get("status") not in (None, "read_details")
+    )
+    keys = {
+        n
+        for n, row in rows.items()
+        if is_key(row)
+        and n not in pinned
+        and n not in index.result_citations
+        and not row.get("correction")
+        and not row.get("result_hold")
+    }
+    if keys.issubset(full):
+        return available
+
+    def size(item):
+        # Choice, separator and its ID in the dependency schedule.
+        return projected_bytes(item) + len(item["id"]) + 6
+
+    def cost(n):
+        return size(choice(n, rows[n], rows))
+
+    shown = {n: size(item) for n, item in visible.items() if n in full}
+    markers = {
+        n: size(item)
+        for n, item in visible.items()
+        if n not in full and n not in pinned
+    }
+    # Only exchange bytes already charged to choices. Reply excerpts and
+    # file paths still have at least as much space as in the first pass.
+    spare = sum(markers.values())
+    selected = select_key_choices(
+        index.parents,
+        selection.order,
+        owners,
+        shown,
+        spare,
+        cost,
+        keys=keys,
+        marked={n for n in keys if rows[n].get("key_override")},
+        processed={n for n in keys if processed(rows[n])},
+        protected=pinned,
+        minimum=size(dict(id="D01", revision=1, decision="", key=True)),
+    )
+    if selected == tuple(shown):
+        return available
+    chosen = {n: visible[n] for n in pinned if n in visible and n not in full}
+    room = spare + sum(shown.values())
+    for n in selected:
+        if n in shown:
+            chosen[n] = visible[n]
+            room -= shown[n]
+        else:
+            chosen[n] = choice(n, rows[n], rows)
+            room -= size(chosen[n])
+    for n, charge in markers.items():
+        if n not in chosen and charge <= room:
+            chosen[n] = visible[n]
+            room -= charge
+    packet["choices"] = [chosen[n] for n in selection.order if n in chosen]
+    return available + room
+
+
 def packet(
     rows,
     roots,
@@ -446,6 +511,7 @@ def packet(
     intent_scope=None,
     releases=None,
     results=None,
+    index=None,
 ):
     """Spend a bounded UTF-8 budget on actual choices before background material."""
     budget = max(1024, min(16384, (window or 128000) // 12))
@@ -493,7 +559,7 @@ def packet(
     available = budget - projected_bytes(result) - frame
     if page_patches:
         available -= cursor_bytes("patch_cursor")
-    if result.get("omitted_intent_count"):
+    if result.get("omitted_intent_count") or result.get("more_releases"):
         # Reserve the same cursor bytes for the preview and the delivered view.
         available -= cursor_bytes("intent_cursor")
     cursor_cost = cursor_bytes("decision_cursor") if selection else 0
@@ -587,14 +653,6 @@ def packet(
                     del working["dependency_count"]
                     working["depends_on"] = parents
                     available -= extra
-    if selection:
-        result["dependency_groups"] = [
-            [label(n) for n in group if n in included]
-            for group in selection.groups
-            if not included.isdisjoint(group)
-        ]
-    if missing := len(rows) - len(result["choices"]):
-        result["omitted_count"] = missing
     if selection and selection.material:
         # Short prerequisites can leave more room than the first pass
         # reserved. Repack in tip-first order with the actual remaining bytes.
@@ -617,11 +675,26 @@ def packet(
             result["omitted_result_count"] = missing
         else:
             available += result_frame
-            if "omitted_count" not in result and not any(
+            if len(included) == len(rows) and not any(
                 item.get("status") == "read_details" or "dependency_count" in item
                 for item in result["choices"]
             ):
                 available += cursor_bytes("decision_cursor")
+    if selection:
+        if index is not None and (
+            len(included) < len(rows)
+            or any(item.get("status") == "read_details" for item in result["choices"])
+        ):
+            owners = {items[n]["root"] if n < 0 else n for n in roots}
+            available = promote_keys(result, rows, owners, index, selection, available)
+            included = set(inline_nodes(result))
+        result["dependency_groups"] = [
+            [label(n) for n in group if n in included]
+            for group in selection.groups
+            if not included.isdisjoint(group)
+        ]
+    if missing := len(rows) - len(result["choices"]):
+        result["omitted_count"] = missing
     return result, available
 
 
@@ -660,7 +733,9 @@ class Composer:
         self.repair = False
         self.review = None
         self.chat_receipts = {}
+        self.open_reviews = None
         self.candidate_revisions = {}
+        self.replacement_reads = {}
         self.input_pages = ()
         self.native_pages = ()
         self.work_read = None
@@ -911,7 +986,9 @@ class Composer:
         self.repair = False
         self.review = None
         self.chat_receipts.clear()
+        self.open_reviews = None
         self.candidate_revisions.clear()
+        self.replacement_reads.clear()
         self.input_pages = self.native_pages = ()
         self.work_read = None
         self.branch_pages = None
@@ -962,7 +1039,9 @@ class Composer:
             self.repair = False
             self.review = None
             self.chat_receipts.clear()
+            self.open_reviews = None
             self.candidate_revisions.clear()
+            self.replacement_reads.clear()
             self.input_pages = self.native_pages = ()
             self.work_read = None
             self.branch_pages = None
@@ -1233,7 +1312,9 @@ class Composer:
             self.receipts.clear()
             self.review = None
             self.chat_receipts.clear()
+            self.open_reviews = None
             self.candidate_revisions.clear()
+            self.replacement_reads.clear()
             self.repair = False
             self.input_pages = self.native_pages = ()
             self.work_read = None
@@ -1381,7 +1462,10 @@ class Composer:
                 paths[owner] = index.path_versions[owner]
             if n < 0:
                 paths.update(answer_inputs(index, self.parts.links, n))
-        page = next((p for p in pages if p.field == "decision_cursor"), None)
+        page = next(
+            (p for p in pages if p.field == "decision_cursor" and p.review_id is None),
+            None,
+        )
         seen = agent_results.received(packet) if packet else {}
         if page and previous:
             # An unrelated edit can rotate a cursor. Carry forward only
@@ -1682,6 +1766,24 @@ class Composer:
             intent_scope=intent_scope,
         )
 
+    def read_open_reviews(self, args):
+        """Recover the IDs delivered to this turn without changing the selection."""
+        cursor = args["review_cursor"]
+        if (
+            not self.turn
+            or args != dict(decisions=[], review_cursor=cursor)
+            or not isinstance(cursor, str)
+            or len(cursor) > 56
+        ):
+            raise ValueError('Use decisions=[] and review_cursor="current" alone')
+        board = self.board
+        board.refresh()
+        graph = self.review if self.repair else None
+        version = self.turn, revision(board), tuple(self.chat_receipts.items()), graph
+        if not self.open_reviews or self.open_reviews.version != version:
+            self.open_reviews = OpenReviews(board, version, self.chat_receipts, graph)
+        return self.open_reviews.page(board, cursor)
+
     def read_branches(self, args):
         """Browse from the saved position, independent of any pending input."""
         cursor = args.get("branch_cursor")
@@ -1810,6 +1912,7 @@ class Composer:
             intent_scope=intent_scope,
             releases=self.board.release_notices,
             results=self.board.results,
+            index=index,
         )
         return selection, context, space
 
@@ -1851,7 +1954,7 @@ class Composer:
                 roots = (source, *extra, *board.reviews.pending(source))
         return frozenset(dependency_order(LiveParents(board.rows), roots))
 
-    def review_list(self, packet, receipt):
+    def review_list(self, packet, receipt, *, after=0, budget=REVIEW_BYTES):
         """Offer inputs only for a review delivered to this turn."""
         board = self.board
         source = self.chat_receipts.get(receipt)
@@ -1866,15 +1969,22 @@ class Composer:
             # An older review still has a record list, but no live selection.
             return
         snapshot = revision(board)
-        self.input_pages = tuple(
-            p
-            for p in self.input_pages
-            if p.review_id is None
-            or (
-                p.revision == snapshot
-                and (not isinstance(p, PatchPages) or p.current(board))
-            )
-        )
+        retained = []
+        earlier = None
+        for page in self.input_pages:
+            if page.review_id is None or (
+                page.revision == snapshot
+                and (not isinstance(page, PatchPages) or page.current(board))
+            ):
+                retained.append(page)
+            elif page.field == "decision_cursor" and page.read_results:
+                if page.review_id == receipt:
+                    earlier = page
+                else:
+                    # Keep only the delivered identities of an interleaved
+                    # review. Its old choices and cursor have expired.
+                    retained.append(replace(page, refs=()) if page.refs else page)
+        self.input_pages = tuple(retained)
         # Preserve cursors across record pages and interleaved reviews. Cache
         # empty matches too, so a long review walks its prerequisites only once.
         pages = {p.field: p for p in self.input_pages if p.review_id == receipt}
@@ -1886,7 +1996,8 @@ class Composer:
         )
         choices = "decision_cursor" not in pages
         if files or rules or choices:
-            roots = tuple(dict.fromkeys((source, *board.reviews.pending(source))))
+            pending = board.reviews.pending(source)
+            roots = tuple(dict.fromkeys((source, *pending)))
             if files:
                 pages["patch_cursor"] = PatchPages.for_chat(
                     board, receipt, roots, self.patches.replaced
@@ -1895,9 +2006,14 @@ class Composer:
                 index = self.review_rules() if rules else None
                 parents = index.parents if index else LiveParents(board.rows)
                 inputs = tuple(review_prerequisites(parents, roots))
+                reports = cited_reports(board, source, pending, inputs)
                 pages["decision_cursor"] = Remainder.for_prerequisites(
-                    board, receipt, inputs, parents
+                    board, receipt, inputs, parents, reports
                 )
+                if earlier and reports:
+                    pages["decision_cursor"].read_results.update(
+                        earlier.matching_results(board, reports)
+                    )
                 if rules:
                     # A graph merge can have explicit inputs outside the
                     # source's causal path. Re-read those same live owners.
@@ -1910,34 +2026,67 @@ class Composer:
                                 index.parents, (source, *extra, *roots[1:])
                             )
                         )
-                    pages["intent_cursor"] = Remainder.for_review(
-                        board, receipt, order, index
-                    )
+                    rules_page = Remainder.for_review(board, receipt, order, index)
+                    if rules_page.notices:
+                        rules_page = self.review_releases(
+                            packet, rules_page, pages, chat
+                        )
+                    pages["intent_cursor"] = rules_page
             self.input_pages = tuple(
                 p for p in self.input_pages if p.review_id != receipt
             ) + tuple(pages.values())
         for page in pages.values():
-            if page.refs:
+            if page.count:
                 packet[page.field] = page.cursor()
         if rules_page := pages.get("intent_cursor"):
-            if board.release_notices:
-                packet.update(
-                    release_packet(
-                        recent_releases(board.release_notices, rules_page.intent_scope),
-                        PAGE_BYTES - tool_bytes(packet) - 2,
-                        measure=tool_bytes,
-                    )
+            if rules_page.inline_releases:
+                packet.update(rules_page.inline_releases)
+            elif rules_page.count and not after and "next_after_id" in packet:
+                # A whole first page can save a round trip. Every later list
+                # still leads to the same starting point after compaction.
+                room = (
+                    REVIEW_BYTES
+                    - tool_bytes(packet)
+                    - tool_bytes(dict(intent_batch={}))
+                    + 2
                 )
+                if room > 0 and (
+                    batch := rules_page.intent_page(board, 0, available=room)
+                ):
+                    packet["intent_batch"] = batch
         # On a short list the complete set of live inputs fits beside the
         # pending records. Long lists keep one stable, independent cursor.
         support = pages["decision_cursor"]
-        if (
-            support.refs
-            and len(support.refs) == support.total <= INLINE_INPUTS
-            and len(packet["records"]) == packet["total"]
-        ):
-            room = PAGE_BYTES - tool_bytes(packet) - 24
-            inputs = tuple(ref[0] for ref in support.refs)
-            if items := inline_inputs(board.selection_rows, inputs, room):
+        if support.refs and len(packet["records"]) == packet["total"]:
+            room = (
+                budget
+                - tool_bytes(packet)
+                + tool_bytes(dict(decision_cursor=packet["decision_cursor"]))
+            )
+            fields = support.inline_review(board, room)
+            if fields and tool_bytes(fields) <= room:
                 del packet["decision_cursor"]
-                packet["live_context"] = items
+                packet.update(fields)
+                support.read_results.update(agent_results.received(fields))
+
+    def review_releases(self, packet, rules, pages, chat):
+        """Use the entire short list to size its inline notices exactly once."""
+        whole = self.board.record_pages.whole_review(rules.review_id, packet)
+        if whole is None:
+            return rules
+        reserved = {p.field: p.cursor() for p in pages.values() if p.count}
+        reserved[rules.field] = rules.cursor()
+        # A newly observed file can add a location cursor without changing the
+        # review's rules. Keep the initial notice boundary valid in that case.
+        if chat:
+            reserved.setdefault("patch_cursor", rules.cursor())
+        shown = release_packet(
+            rules.notices,
+            REVIEW_BYTES - tool_bytes({**whole, **reserved}),
+            measure=tool_bytes,
+        )
+        shown.pop("more_releases", None)
+        partial, start = release_gap(rules.notices, shown)
+        return replace(
+            rules, notices=partial + rules.notices[start:], inline_releases=shown
+        )

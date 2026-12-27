@@ -109,6 +109,10 @@ class Impact(Page):
                 for_review.append(row)
         return for_review
 
+    def other_workspace(self, ui):
+        row = ui.board.selection_rows.get(self.number, {})
+        return row.get("result_hold") == "other_workspace"
+
     def constraints(self, ui):
         if self.proposed is not None:
             return {}
@@ -150,19 +154,31 @@ class Impact(Page):
                 yield DIM, ids
 
     def content(self, ui):
-        rows = ui.board.rows
+        rows = ui.board.selection_rows
         top = rows.get(self.number)
         if not top:
             yield REVIEW, "This decision is no longer available."
             return
+        if self.other_workspace(ui):
+            yield REVIEW, "Open this review in the original working directory."
+            return
         preview = self.proposed is not None
         change = top.get("review_input_change") if not preview else None
-        if change and change.get("changed_results"):
-            names = "  ".join(map(tag, change["changed_results"]))
+        if not preview and (lost := ui.board.review_losses.get(self.number)):
+            names = "  ".join(map(tag, lost))
             yield DIM, "The cited result changed or is no longer available"
             yield REVIEW, names
-        elif change:
+        elif change and not change.get("changed_results"):
             yield DIM, "Inputs changed · current choices"
+            for field, title in (
+                ("replaced_results", "Replaced report"),
+                ("removed_results", "Dropped report"),
+                ("added_results", "Cited report"),
+            ):
+                if ids := change.get(field):
+                    yield "", title + ("s" if len(ids) > 1 else "") + "   " + "  ".join(
+                        map(tag, ids)
+                    )
             for field, title in (("removed", "Removed"), ("added", "Added")):
                 if ids := change.get(field):
                     names = "  ".join(map(tag, ids))
@@ -228,8 +244,13 @@ class Impact(Page):
             yield (
                 REVIEW if status == "pending" else BOLD
             ), f"{tag(n)}   {status}{suffix}"
-            if status != "superseded":
+            if row.get("result_hold") == "other_workspace":
+                yield DIM, "Review in the original working directory"
+            elif status != "superseded":
                 yield "", row["value"]["decision"]
+                if status == "pending" and (lost := ui.board.review_losses.get(n)):
+                    title = "Lost citation" if len(lost) == 1 else "Lost citations"
+                    yield REVIEW, title + "   " + "  ".join(map(tag, lost))
         if self.excluded and preview:
             yield DIM, "Already being edited · " + " ".join(map(tag, self.excluded))
         if elsewhere:
@@ -261,6 +282,8 @@ class Impact(Page):
                 yield ACCENT, "Decision review complete. See chat for implementation results."
 
     def footer(self, ui, cols):
+        if self.other_workspace(ui):
+            return "Esc back"
         if self.proposed is None:
             if not self.pending(ui) and not self.constraints(ui):
                 return "↑↓ Scroll   Esc back"
@@ -273,6 +296,8 @@ class Impact(Page):
         if key in (ESC, "\x03"):
             ui.dialog = self.back
         elif key == ENTER:
+            if self.other_workspace(ui):
+                return
             if self.proposed is None:
                 pending = self.pending(ui)
                 if pending or self.constraints(ui):

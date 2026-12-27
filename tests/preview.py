@@ -115,12 +115,26 @@ class GraphPreview(unittest.TestCase):
         with patch.dict("os.environ", CODEX_HOME=str(b.home)):
             change_result(plan, select(plan)["handoff"], "Original measurement")
         self.composer.project("first", 128000)
-        b.record(
+        bound = b.record(
             dict(
                 decisions=[dict(b.rows[3]["value"], id=3, revision=1, uses_results=[2])]
             ),
             received_results=self.composer.cache.basis.results,
         )
+        # Citing D02 changes the basis of two existing choices. Finish
+        # that review here, before switching to an unrelated checkout.
+        (review,) = bound["reviews"]
+        self.assertEqual(review["input_change"], dict(added_results=[2]))
+        self.assertEqual(b.reviews.pending(3), [4, 5])
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=n, revision=b.rows[n]["revision"], review="keep")
+                    for n in (4, 5)
+                ]
+            )
+        )
+        self.assertFalse(b.reviews.pending(3))
         self.bridge.cwd = b.home
         self.bridge.select(b.thread)
         self.ui.command("")
@@ -848,6 +862,36 @@ class GraphPreview(unittest.TestCase):
         self.assertNotIn("Do not rely on this", str(before))
         self.assertEqual(before["material"][0]["reply_status"], "interrupted")
 
+    def test_withdrawal_preview_shows_missing_wording_without_granting_a_read(self):
+        board, c = self.board, self.composer
+        board.record(
+            dict(decisions=[], intents=[dict(quote="Old rule.", nodes=[1])]),
+            texts=("Old rule.",),
+            turn="add",
+        )
+        text = "Drop the old rule. " + "🔎" * 180
+        board.record(
+            dict(
+                decisions=[],
+                intents=[dict(id=1, revision=1, retire=True, release_quote=text)],
+            ),
+            texts=(text,),
+            turn="drop",
+        )
+        self.view.select(3)
+        c.last_window = 8192
+        self.assertIn("Withdrawn  I01 · D01 · details on request", self.screen(36, 180))
+        rules = ("a" * 115, "b" * 102)
+        board.record(
+            dict(decisions=[], intents=[dict(quote=q, nodes=[1]) for q in rules]),
+            turn="new",
+            texts=rules,
+        )
+        self.assertIn("Withdrawals on request", self.screen(36, 180))
+        self.view.select(6)
+        self.assertNotIn("Withdraw", self.screen(36, 180))
+        self.assertFalse(c.native_pages or c.input_pages)
+
     def test_window_limits_match_the_next_request(self):
         self.board.record(
             {
@@ -884,6 +928,36 @@ class GraphPreview(unittest.TestCase):
         c.project("test", 128000)
         self.assertNotIn("on request", self.screen())
         self.assertEqual(len(self.view.context_preview.summary.order), 21)
+
+    def test_preview_labels_sparse_choices_and_skips_the_unselected_branch(self):
+        b, c = self.board, self.composer
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Layer {i} " + "x" * 154,
+                        reason="Reason",
+                        impact="Effect",
+                        depends_on=[3 if i == 7 else i - 1],
+                    )
+                    for i in range(7, 27)
+                ]
+            )
+        )
+        b.change(b.rows[1], key_override=True)
+        b.change(b.rows[6], key_override=True)
+        c.use([26])
+        self.view.select(26)
+        packet = c.project("sparse", 32000)["context"]
+        self.screen()
+        preview = self.view.context_preview
+        ids = tuple(int(item["id"][1:]) for item in packet["choices"])
+        self.assertIn(1, ids)
+        self.assertNotIn(6, ids)
+        self.assertEqual(preview.summary.order, ids)
+        self.assertEqual(preview.baseline, ids)
+        self.assertIn("D01  Decision 1", str(preview.summary.items))
+        self.assertEqual(preview.summary.missing, packet["omitted_count"])
 
     def test_review_marker_is_not_a_decision_body(self):
         self.board.correct(self.board.rows[1], "A different constraint")

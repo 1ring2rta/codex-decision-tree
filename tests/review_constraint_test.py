@@ -63,7 +63,8 @@ class PendingConstraints(ReviewProject):
             data = Remainder.read(
                 self.board, pages, dict(decisions=[], intent_cursor=token)
             )
-            self.assertLessEqual(tool_bytes(data) + 2, 4096)
+            self.assertEqual(data["intent_page"], token)
+            self.assertLessEqual(tool_bytes(data) + 64, 4096)
             loaded.extend(data["intents"])
             self.assertLessEqual(len(loaded), packet["omitted_intent_count"])
             token = data.get("intent_cursor")
@@ -130,6 +131,302 @@ class PendingConstraints(ReviewProject):
         self.assertEqual(
             self.c.context((5,), 128000)[1]["released_intent"]["release_quote"], private
         )
+
+    def test_long_review_has_one_stream_even_when_opening_the_tail_first(self):
+        last = 0
+        for i in range(51):
+            last = self.add_choice(
+                f"Score split {i}. " + "Check the fold. " * (i % 10), 3
+            )
+        live = [f"Use the final training split for group {n}." for n in range(32)]
+        removed = [f"Include participant {n} again. " + "🔎" * 55 for n in range(24)]
+        self.seed(
+            *(dict(quote=f"Exclude participant {n}.", nodes=[3, 5]) for n in range(24)),
+            *(dict(quote=q, nodes=[2, 5]) for q in live),
+            dict(quote="Only the independent chart.", nodes=[5]),
+        )
+        for start in range(0, 24, 8):
+            texts = removed[start : start + 8]
+            self.board.record(
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(id=i, revision=1, retire=True, nodes=[3], release_quote=q)
+                        for i, q in enumerate(texts, start + 1)
+                    ],
+                ),
+                texts=tuple(texts),
+                turn=f"withdraw-{start}",
+            )
+        receipt = self.open_review()
+        tail = self.call(review_id=receipt, after_id=last - 1)
+        self.assertEqual([r["id"] for r in tail["records"]], [last])
+        self.assertNotIn("intent_batch", tail)
+        token = tail["intent_cursor"]
+        with patch("context_pages.recent_releases", side_effect=AssertionError):
+            pages = [self.call(review_id=receipt)]
+            while after := pages[-1].get("next_after_id"):
+                pages.append(self.call(review_id=receipt, after_id=after))
+        self.assertEqual(len(pages), 5)
+        self.assertEqual(sum(len(p["records"]) for p in pages), 52)
+        for packet in pages:
+            self.assertEqual(packet["intent_cursor"], token)
+            self.assertLessEqual(tool_bytes(packet) + 64, 8192)
+            self.assertNotIn("released_intent", packet)
+            self.assertNotIn("earlier_releases", packet)
+        self.assertTrue(all("intent_batch" not in p for p in pages[1:]))
+        continuation = pages[0]["intent_batch"]["intent_cursor"]
+        self.assertEqual(
+            self.call(intent_cursor=continuation)["intent_page"], continuation
+        )
+        self.assertEqual(pages[0]["intent_batch"], self.call(intent_cursor=token))
+        answers = []
+        while token:
+            page = self.call(intent_cursor=token)
+            self.assertEqual(page["intent_page"], token)
+            self.assertEqual(page["review_id"], receipt)
+            self.assertEqual((page["intent_total"], page["withdrawal_total"]), (32, 24))
+            self.assertNotIn("independent chart", str(page))
+            self.assertLessEqual(tool_bytes(page) + 64, 4096)
+            answers.append(page)
+            token = page.get("intent_cursor")
+        rules = [i for p in answers for i in p["intents"]]
+        changes = [r for p in answers for r in p.get("withdrawals", ())]
+        self.assertEqual([r["quote"] for r in rules], live)
+        self.assertTrue(
+            all(r["nodes"] == [2] and r["other_node_count"] == 1 for r in rules)
+        )
+        self.assertEqual([r["release_quote"] for r in changes], removed[::-1])
+        self.assertTrue(all(r["nodes"] == ["D03"] for r in changes))
+        self.assertEqual(
+            sum(
+                p.field == "intent_cursor" and p.review_id == receipt
+                for p in self.c.input_pages
+            ),
+            1,
+        )
+        # Compaction can drop any subset of results. Retries do not depend
+        # on a delivery flag or on list traversal order.
+        for page in reversed(answers):
+            self.assertEqual(self.call(intent_cursor=page["intent_page"]), page)
+        amend(
+            self.board, dict(quote="Exclude participant 23.", nodes=[3]), turn="restore"
+        )
+        for page in answers:
+            with self.assertRaises(ValueError):
+                self.call(intent_cursor=page["intent_page"])
+        reopened = self.call(review_id=receipt)
+        self.assertNotEqual(reopened["intent_cursor"], tail["intent_cursor"])
+        self.assertEqual(
+            self.call(intent_cursor=reopened["intent_cursor"])["withdrawal_total"], 23
+        )
+
+    def test_two_long_reviews_partition_the_same_withdrawal_without_live_rules(self):
+        write(self.board, dict(id=4, revision=1, depends_on=[3]))
+        for parent in (1, 3):
+            for i in range(15):
+                self.add_choice(f"Check {parent}, fold {i}.", parent)
+        self.seed(dict(quote="Skip short sequences.", nodes=[2, 4]))
+        restored = "Count short sequences again."
+        self.board.record(
+            dict(
+                decisions=[],
+                intents=[dict(id=1, revision=1, retire=True, release_quote=restored)],
+            ),
+            texts=(restored,),
+            turn="restore",
+        )
+        self.begin("two", (self.other,))
+        a, b = self.call(
+            choice("Hold out people", id=1, revision=1),
+            choice("Export JSON", id=3, revision=1),
+        )["reviews"]
+        pages = [self.call(review_id=r["review_id"]) for r in (a, b)]
+        self.assertNotEqual(pages[0]["intent_cursor"], pages[1]["intent_cursor"])
+        for first, review, owner in zip(reversed(pages), (b, a), ("D04", "D02")):
+            follow = self.call(
+                review_id=review["review_id"], after_id=first["next_after_id"]
+            )
+            self.assertNotIn("intent_batch", follow)
+            self.assertEqual(follow["intent_cursor"], first["intent_cursor"])
+            batch = first["intent_batch"]
+            self.assertEqual(batch, self.call(intent_cursor=follow["intent_cursor"]))
+            self.assertEqual(batch["review_id"], review["review_id"])
+            self.assertEqual(batch["intents"], [])
+            self.assertNotIn("intent_cursor", batch)
+            self.assertEqual(
+                batch["withdrawals"],
+                [dict(id="I01", nodes=[owner], release_quote=restored)],
+            )
+        self.assertEqual(self.c.focus, (self.other,))
+        self.assertNotIn("intent_cursor", self.c.project("two", 8192)["context"])
+        self.finish()
+        self.begin("later")
+        for first in pages:
+            with self.assertRaises(ValueError):
+                self.call(intent_cursor=first["intent_cursor"])
+
+    def test_single_list_sizes_its_inline_notices_from_the_full_record_page(self):
+        for i in range(5):
+            last = self.add_choice(f"Plot {i}. " + "🧩" * 228, 3)
+        self.seed(*(dict(quote=f"Hold out {i}.", nodes=[3]) for i in range(8)))
+        drops = [f"Restore {i}. " + "🔎" * 115 for i in range(8)]
+        self.board.record(
+            dict(
+                decisions=[],
+                intents=[
+                    dict(id=i, revision=1, retire=True, release_quote=q)
+                    for i, q in enumerate(drops, 1)
+                ],
+            ),
+            texts=tuple(drops),
+            turn="withdraw",
+        )
+        receipt = self.open_review()
+        tail = self.call(review_id=receipt, after_id=last - 1)
+        first = self.call(review_id=receipt)
+        self.assertEqual(len(first["records"]), first["total"])
+        self.assertLessEqual(tool_bytes(first) + 64, 8192)
+        self.assertTrue(first["released_intent"])
+        self.assertEqual(first["intent_cursor"], tail["intent_cursor"])
+        self.assertEqual(first["released_intent"], tail["released_intent"])
+        self.assertEqual(first.get("earlier_releases"), tail.get("earlier_releases"))
+        self.assertEqual(tail, self.call(review_id=receipt, after_id=last - 1))
+
+    def test_byte_split_does_not_issue_a_hidden_continuation(self):
+        for i in range(9):
+            last = self.add_choice(f"Fold {i}. " + "📊" * 220, 3)
+        rules = [f"Quote {i}. " + "🔎" * 220 for i in range(8)]
+        self.seed(
+            *(dict(quote=q, nodes=[3]) for q in rules), dict(quote="Old.", nodes=[3])
+        )
+        amend(self.board, dict(id=9, revision=1, retire=True))
+        receipt = self.open_review()
+        tail = self.call(review_id=receipt, after_id=last - 1)
+        self.assertNotIn("released_intent", tail)
+        first = self.call(review_id=receipt)
+        self.assertIn("next_after_id", first)
+        self.assertNotIn("intent_batch", first)
+        self.assertEqual(first["total"], 10)
+        self.assertLessEqual(tool_bytes(first) + 64, 8192)
+        token = first["intent_cursor"]
+        self.assertEqual(token, tail["intent_cursor"])
+        for n in range(1, 9):
+            with self.assertRaisesRegex(ValueError, "position"):
+                self.call(intent_cursor=token[:-1] + str(n))
+        result = self.call(intent_cursor=token)
+        self.assertEqual(result["withdrawal_total"], 1)
+        self.assertTrue(self.call(intent_cursor=result["intent_cursor"])["intents"])
+
+    def test_withdrawals_complete_each_review_page_even_after_a_later_read(self):
+        count = 24
+        active = dict(quote="Preserve the unit labels.", nodes=[2, 5])
+        self.seed(
+            *(dict(quote=f"Old rule {n}.", nodes=[1, 3, 5]) for n in range(count)),
+            dict(quote="Chart only.", nodes=[5]),
+            active,
+        )
+        receipt = self.open_review()
+        drops = [f"Drop metric {n}. " + '"\\🔎' * 70 for n in range(1, count + 1)]
+        private = "Remove the chart labels."
+        for start in range(0, count + 1, 8):
+            texts = (drops + [private])[start : start + 8]
+            self.board.record(
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(id=n, revision=1, retire=True, release_quote=q)
+                        for n, q in enumerate(texts, start + 1)
+                    ],
+                ),
+                texts=tuple(texts),
+                turn=f"release-{start}",
+            )
+        first = self.call(review_id=receipt)
+        with patch("context_pages.recent_releases", side_effect=AssertionError):
+            last = self.call(review_id=receipt, after_id=4)
+            self.assertEqual(first, self.call(review_id=receipt))
+        for packet in (last, first):
+            self.assertLessEqual(tool_bytes(packet) + 2, 8192)
+            self.assertNotIn(private, str(packet))
+            inline = [packet["released_intent"], *packet.get("earlier_releases", ())]
+            self.assertEqual(inline[0]["id"], "I24")
+            read = [row for row in inline if "release_quote" in row]
+            token = packet["intent_cursor"]
+            rules = []
+            while token:
+                page = self.call(intent_cursor=token)
+                self.assertEqual(page["intent_page"], token)
+                self.assertLessEqual(tool_bytes(page) + 64, 4096)
+                self.assertEqual(page["review_id"], receipt)
+                self.assertEqual(page["intent_total"], 1)
+                self.assertNotIn(private, str(page))
+                self.assertNotIn("Old rule", str(page))
+                rules.extend(page["intents"])
+                self.assertEqual(len(rules), 1)
+                read.extend(page["withdrawals"])
+                token = page.get("intent_cursor")
+            self.assertEqual(rules[0]["nodes"], [2])
+            self.assertEqual(rules[0]["other_node_count"], 1)
+            self.assertEqual([r["release_quote"] for r in read], drops[::-1])
+            self.assertTrue(all(r["nodes"] == ["D01", "D03"] for r in read))
+
+        # Reinstatement on just one of the two visible nodes narrows one
+        # notice. Replaying either list with its old cursor is now invalid.
+        amend(self.board, dict(quote="Old rule 23.", nodes=[3]), turn="restore")
+        for packet in (first, last):
+            with self.assertRaises(ValueError):
+                self.call(intent_cursor=packet["intent_cursor"])
+        self.assertEqual(
+            self.call(review_id=receipt)["released_intent"]["nodes"], ["D01"]
+        )
+
+    def test_release_only_review_pages_follow_the_edit_and_its_prerequisites(self):
+        self.seed(
+            *(dict(quote=f"Filter {n}.", nodes=[1, 3, 5]) for n in range(12)),
+            dict(quote="Private note.", nodes=[5]),
+        )
+        receipt = self.open_review()
+        changes = [f"Remove filter {n}. " + "🔎" * 215 for n in range(12)]
+        for start in (0, 8):
+            quotes = (changes + ["Drop private note."])[start : start + 8]
+            self.board.record(
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(id=i, revision=1, retire=True, release_quote=q)
+                        for i, q in enumerate(quotes, start + 1)
+                    ],
+                ),
+                texts=tuple(quotes),
+                turn=f"drop-{start}",
+            )
+        self.assertFalse(self.board.intents)
+        views = [(self.call(review_id=receipt), self.c.input_pages)]
+        for portable in (True, False):
+            launch, data = self.launch(portable=portable)
+            views.append((data["decision_continuity"], launch.pages))
+            if portable:
+                views.append((data["decision_context"], launch.pages))
+            else:
+                self.b.start_review("resume", launch)
+                views.append(
+                    (self.c.project("resume", 8192)["context"], self.c.native_pages)
+                )
+        for packet, receipts in views:
+            self.assertNotIn("private note", str(packet))
+            inline = [packet["released_intent"], *packet.get("earlier_releases", ())]
+            read = [v for v in inline if "release_quote" in v]
+            token = packet["intent_cursor"]
+            while token:
+                page = Remainder.read(
+                    self.board, receipts, dict(decisions=[], intent_cursor=token)
+                )
+                self.assertEqual(page["intents"], [])
+                read.extend(page["withdrawals"])
+                token = page.get("intent_cursor")
+            self.assertEqual([v["release_quote"] for v in read], changes[::-1])
+            self.assertTrue(all(v["nodes"] == ["D01", "D03"] for v in read))
 
     def test_multiple_releases_follow_the_review_and_its_current_revisions(self):
         self.seed(

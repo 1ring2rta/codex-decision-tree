@@ -205,13 +205,13 @@ class Continuity(unittest.TestCase):
             {n for n, r in b.rows.items() if r.get("needs_review")}, {4, 5, 6}
         )
 
-    def test_chat_metadata_and_explicit_corrections_open_no_new_review(self):
+    def test_chat_presentation_and_explicit_corrections_open_no_new_review(self):
         b = self.board
         self.save(choice("Root"), choice("Child", 1), choice("Report", 2))
         for change in (
             dict(id=1, revision=1, key=True, links=[2], title="Validation"),
-            dict(id=1, revision=2, depends_on=[3]),
-            dict(choice("Root", 3, id=1, revision=3), reason="Better wording"),
+            dict(id=1, revision=2, links=[3]),
+            dict(choice("Root", id=1, revision=3), reason="Better wording"),
         ):
             self.assertNotIn("reviews", b.record(dict(decisions=[change]), turn="chat"))
         self.assertEqual(b.rows[2]["revision"], 1)

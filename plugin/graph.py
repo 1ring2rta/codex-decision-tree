@@ -83,7 +83,7 @@ def related_links(rows, row):
 def processed(row):
     # Earlier boards stored only agreement. An edit also leaves the
     # pending list, without implying agreement with the original choice.
-    return row.get("processed", row["aligned"])
+    return row.get("processed", row.get("aligned", False))
 
 
 def is_key(row):
@@ -192,8 +192,33 @@ def chat_reviews(before, rows, changes, *, history=None, reconnected=()):
             or before[n]["value"]["decision"] != rows[n]["value"]["decision"]
         )
     ]
-    if not roots:
+    # A bare edge change is not a confirmation of a simultaneous rewrite
+    # upstream. Preserve the earlier review in that case. Independent edits
+    # to settled inputs start their own reviews on the final graph.
+    rewired = [
+        n for n in reconnected if n not in handled and not before[n]["correction"]
+    ]
+    if not roots and not rewired:
         return {}, []
+    original = (
+        dependents(decision_parents(before))
+        if any(n not in reconnected for n in roots)
+        else None
+    )
+    final = dependents(decision_parents(rows)) if reconnected else None
+
+    def paths():
+        if original is None:
+            return review_paths(final, roots)
+        if final is None:
+            return review_paths(original, roots)
+        return review_paths(original, roots, reconnected=reconnected, current=final)
+
+    if rewired:
+        if roots:
+            covered = {n for _, n in paths() if n in reconnected}
+            rewired = [n for n in rewired if n not in covered]
+        roots.extend(rewired)
     # A pending parent can change after a child was already kept. Recheck
     # settled children, leaving pending ones in their existing reviews.
     # A second rewrite of the same source must carry its pending work forward.
@@ -203,18 +228,7 @@ def chat_reviews(before, rows, changes, *, history=None, reconnected=()):
     previous = unfinished_reviews(rows, roots, retiring=retiring, history=history)
     groups = {}
     refresh = []
-    if not reconnected:
-        paths = review_paths(dependents(decision_parents(before)), roots)
-    elif all(n in reconnected for n in roots):
-        paths = review_paths(dependents(decision_parents(rows)), roots)
-    else:
-        paths = review_paths(
-            dependents(decision_parents(before)),
-            roots,
-            reconnected=reconnected,
-            current=dependents(decision_parents(rows)),
-        )
-    for root, n in paths:
+    for root, n in paths():
         if n not in before:
             continue
         old = before[n]

@@ -11,13 +11,25 @@ from weakref import finalize
 
 import agent_results
 import intent
-from reviews import ReviewIndex, StaleReview, changed_inputs, read_receipt
+from reviews import (
+    ReviewIndex,
+    StaleReview,
+    UnreadReplacement,
+    changed_inputs,
+    read_receipt,
+)
 from reconcile import mark_inherited
-from context_pages import CURSORS, Remainder, review_summaries
+from context_pages import (
+    CURSORS,
+    Remainder,
+    review_summaries,
+    revision as page_revision,
+)
 from context_selector import review_prerequisites
-from decision_index import lost_results
+from decision_index import cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages
+from workspaces import WorkspacePaths
 from graph import (
     Graph,
     LiveParents,
@@ -250,6 +262,7 @@ class Board:
         self.intent_version = 0
         self.results = {}
         self.citing = set()
+        self.foreign_citations = set()
         self.result_version = 0
         self.has_intent_history = False
         self.organize = self.first_map = False
@@ -459,6 +472,7 @@ class Board:
             self.high_id = boundary["high_id"]
             self.rows.clear()
             self.citing.clear()
+            self.foreign_citations.clear()
             self.retirement_sources.clear()
         if marker or not self.seq:
             changes = db.execute(
@@ -486,8 +500,11 @@ class Board:
                     if entry := read_receipt(db, self.cutoff, owner):
                         self.retirement_sources[owner] = entry[0]
             self.rows[row["id"]] = row
-            if row.get("result_refs") and not row.get("retired"):
+            self.foreign_citations.discard(row["id"])
+            if (refs := row.get("result_refs")) and not row.get("retired"):
                 self.citing.add(row["id"])
+                if refs["workspace"] != self.files.workspace:
+                    self.foreign_citations.add(row["id"])
             else:
                 self.citing.discard(row["id"])
             self.seq = seq
@@ -496,6 +513,7 @@ class Board:
         if self.seq != previous_seq:
             self.__dict__.pop("reviews", None)
             self.__dict__.pop("record_pages", None)
+            self.__dict__.pop("workspace_paths", None)
         intents, detached, text_versions = intent.read(db, self.cutoff, self.rows)
         self.result_version, results = agent_results.read(
             db, self.cutoff, self.files.workspace, self.result_version
@@ -531,6 +549,7 @@ class Board:
             self.intent_version += 1
         if previous_seq != self.seq or previous_inputs != self.input_version:
             self.__dict__.pop("result_view", None)
+            self.__dict__.pop("pending_citations", None)
             if self.citing:
                 self.__dict__.pop("record_pages", None)
 
@@ -543,13 +562,13 @@ class Board:
         Neither case may expose the old choice as current, even on a
         read-only handoff or while another client holds the write lock.
         """
-        local, elsewhere = set(), set()
-        for n in self.citing:
-            row = self.rows[n]
-            if row["result_refs"]["workspace"] != self.files.workspace:
-                elsewhere.add(n)
-            elif not row.get("needs_review") and not row.get("correction"):
-                local.add(n)
+        elsewhere = self.foreign_citations
+        local = {
+            n
+            for n in self.citing - elsewhere
+            if not self.rows[n].get("needs_review")
+            and not self.rows[n].get("correction")
+        }
         lost = (
             lost_results(
                 self.rows,
@@ -562,19 +581,96 @@ class Board:
             if local
             else {}
         )
-        if not lost and not elsewhere:
-            return self.rows, lost
-        rows = self.rows.copy()
-        for roots, reason in ((lost, "result_changed"), (elsewhere, "other_workspace")):
-            for n in affected_by_inputs(self.rows, roots):
+        rows = self.rows
+        if lost:
+            rows = rows.copy()
+            for n in affected_by_inputs(self.rows, lost):
                 row = self.rows[n]
                 if not row.get("needs_review") and not row.get("correction"):
-                    rows[n] = dict(row, needs_review=True, result_hold=reason)
-        return rows, lost
+                    rows[n] = dict(row, needs_review=True, result_hold="result_changed")
+        return self.hold_foreign(rows, self.workspace_paths.held), lost
+
+    @cached_property
+    def workspace_paths(self):
+        return WorkspacePaths(
+            self.rows, self.citing - self.foreign_citations, self.foreign_citations
+        )
+
+    @staticmethod
+    def hold_foreign(rows, held):
+        """A review already in progress does not transfer to another checkout."""
+        if not held:
+            return rows
+        visible = rows.copy()
+        for n in held:
+            if not rows[n].get("correction"):
+                visible[n] = dict(
+                    rows[n], needs_review=True, result_hold="other_workspace"
+                )
+        return visible
+
+    def check_review_workspace(self, number, *, edit=None):
+        if not self.foreign_citations or number not in self.workspace_paths.held:
+            return
+        if edit and edit.keys() == {"depends_on"}:
+            repair = self.workspace_paths.repair(number)
+            if repair is not None and edit["depends_on"] == repair:
+                return
+        raise ValueError(f"Review {label(number)} in the original working directory")
+
+    def check_connections(self, rows, touched):
+        """Validate restores, joins and new paths against the same locked snapshot."""
+        for n in touched:
+            row = rows[n]
+            if (
+                not row.get("retired")
+                and (refs := row.get("result_refs"))
+                and refs["workspace"] != self.files.workspace
+                and n not in self.foreign_citations
+            ):
+                raise ValueError(
+                    f"Restore {label(n)} in the original working directory"
+                )
+        if self.foreign_citations:
+            self.workspace_paths.check(rows, touched)
 
     @property
     def selection_rows(self):
         return self.result_view[0] if self.citing else self.rows
+
+    @property
+    def review_losses(self):
+        return self.pending_citations[0]
+
+    @cached_property
+    def pending_citations(self):
+        """Check pending citations once per snapshot, only on a review read.
+
+        A changed source can leave one choice with a lost citation while
+        another uses the new version. Keep this out of the persisted rows
+        and the check that opens new reviews for settled choices.
+        """
+        rows = self.selection_rows
+        pending = [
+            n
+            for n in self.citing
+            if rows[n].get("needs_review")
+            and not rows[n].get("result_hold")
+            and not rows[n].get("correction")
+        ]
+        if not pending:
+            return {}, {}
+        replacements = {}
+        losses = lost_results(
+            rows,
+            pending,
+            self.results,
+            self.intents,
+            self.intent_text_versions,
+            self.intent_releases,
+            replacements=replacements,
+        )
+        return losses, replacements
 
     def prepare_results(self):
         """Repair a missed local withdrawal and report whether to refresh cursors."""
@@ -813,7 +909,9 @@ class Board:
 
     @cached_property
     def record_pages(self):
-        return RecordPages(self.selection_rows)
+        return RecordPages(
+            self.selection_rows, self.review_losses, repair=self.workspace_paths.repair
+        )
 
     def check_review_changes(self, review, changes, *, explicit_id):
         source, owner = review
@@ -838,6 +936,93 @@ class Board:
             self.review_intents(review), after_id, budget=budget, recovery=self.recovery
         )
 
+    def received_in_review(self, review, pages):
+        """Recheck a pending choice's evidence under the caller's write lock."""
+        source, receipt = review
+        for page in pages:
+            if page.field != "decision_cursor" or page.review_id != receipt:
+                continue
+            if not page.read_results or page.revision == page_revision(self):
+                return page.read_results
+            # A navigation change can rotate every cursor. Intersect what
+            # Main read with what this receipt would still return today.
+            pending = self.reviews.pending(source)
+            inputs = review_prerequisites(LiveParents(self.rows), (source, *pending))
+            return page.matching_results(
+                self, cited_reports(self, source, pending, inputs)
+            )
+        return {}
+
+    def replacement_result(self, review, request, reads):
+        """Read one current report without adding it to the review's shared inputs."""
+        if (
+            not isinstance(request, dict)
+            or set(request) != {"id", "revision", "source"}
+            or any(type(n) is not int or n <= 0 for n in request.values())
+        ):
+            raise ValueError(
+                "Use a positive decision id, revision and source from lost_results"
+            )
+        number, revision, source = request["id"], request["revision"], request["source"]
+        self.refresh()
+        self.check_review(self.rows, review)
+        receipt = review[1]
+        row = self.rows.get(number, {})
+        if not self.reviews.includes(row, receipt) or not row.get("needs_review"):
+            raise ValueError("Choose a pending decision in this review")
+        self.check_review_workspace(number)
+        if row["revision"] != revision:
+            raise StaleReview(number, receipt)
+        losses, replacements = self.pending_citations
+        if source not in losses.get(number, ()):
+            raise ValueError("Use a source from this decision's lost_results")
+        packet = dict(
+            review_id=receipt,
+            review_only=True,
+            replacement_for=dict(id=number, revision=revision, source=source),
+        )
+        if not (version := replacements.get((number, source))):
+            return dict(
+                packet, status="unavailable", reason="no_current_upstream_result"
+            )
+        packet["agent_results"] = [
+            agent_results.public_result(label(source), self.results[source])
+        ]
+        reads[receipt, number, source] = revision, self.files.workspace, version
+        return packet
+
+    def received_replacements(self, review, number, revision, sources, reads):
+        """Match only requested citations, under the same lock as the revision check."""
+        _, current = self.pending_citations
+        for source in sources:
+            version = current.get((number, source))
+            if version and reads.get((review[1], number, source)) == (
+                revision,
+                self.files.workspace,
+                version,
+            ):
+                yield source, version
+
+    def missing_evidence(self, number, refs, review):
+        """Give Main a usable read, without authorizing a replacement by default."""
+        row = self.rows.get(number)
+        if review and row and row.get("needs_review") and refs:
+            losses, replacements = self.pending_citations
+            for name, version in refs["sources"].items():
+                source = int(name)
+                if version or source not in losses.get(number, ()):
+                    continue
+                if (number, source) in replacements:
+                    return UnreadReplacement(row, review[1], source)
+                return ValueError(
+                    f"{label(number)} has not received a current upstream result from {label(source)}. "
+                    "No replacement is available. Reassess without it or leave the decision pending."
+                )
+        return ValueError(
+            "Use only agent_results received in this selection or the pending choice's review. "
+            "Read its review_id or decision_cursor first."
+        )
+
     def record(
         self,
         args,
@@ -853,6 +1038,7 @@ class Board:
         expected_work=None,
         check_inputs=None,
         received_results=None,
+        replacement_reads=None,
         on_commit=None,
     ):
         if not self.enabled:
@@ -904,6 +1090,21 @@ class Board:
                 raise ValueError(
                     "Only a review returned in this chat turn accepts writes by review_id"
                 )
+        if "replacement_result" in args:
+            if (
+                set(args) != {"decisions", "review_id", "replacement_result"}
+                or args["decisions"] != []
+                or not turn
+                or not review
+                or review[1] != review_id
+                or replacement_reads is None
+            ):
+                raise ValueError(
+                    "Use decisions=[], the active review_id and replacement_result alone"
+                )
+            return self.replacement_result(
+                review, args["replacement_result"], replacement_reads
+            )
         if "candidate_page" in args:
             if (
                 set(args) != {"decisions", "review_id", "candidate_page"}
@@ -995,6 +1196,7 @@ class Board:
             cited = set()
             evidence_changed = bool(updates)
             sources = self.work_sources(db, origins)
+            review_evidence = None
             for number, revision, value in changes:
                 if number in self.rows and not value.keys().isdisjoint(
                     ("decision", "review", "depends_on")
@@ -1004,10 +1206,26 @@ class Board:
                 uses = value.pop("uses_results", None)
                 refs = None
                 if uses:
+                    available = received_results or {}
+                    targeted = {}
+                    if review and self.rows.get(number, {}).get("needs_review"):
+                        # check_review_changes bound this pending row to the
+                        # receipt. A new choice in the same batch gets no credit.
+                        if review_evidence is None:
+                            review_evidence = available | self.received_in_review(
+                                review, context_pages
+                            )
+                        available = review_evidence
+                        if replacement_reads:
+                            targeted.update(
+                                self.received_replacements(
+                                    review, number, revision, uses, replacement_reads
+                                )
+                            )
                     refs = dict(
                         workspace=self.files.workspace,
                         sources={
-                            str(n): (received_results or {}).get(n)
+                            str(n): targeted.get(n) or available.get(n)
                             for n in sorted(uses)
                         },
                     )
@@ -1028,6 +1246,14 @@ class Board:
                             ):
                                 raise StaleReview(number, owner)
                         raise ValueError("Stale decision, read latest revision")
+                    # A temporary hold exists only in the local view. Check
+                    # even settled rows before a write can erase their binding.
+                    if number in self.rows and not value.keys().isdisjoint(
+                        ("decision", "review", "depends_on")
+                    ):
+                        self.check_review_workspace(
+                            number, edit=value if not hint else None
+                        )
                     if "review" in value:
                         if not old.get("needs_review") or old["correction"]:
                             raise ValueError(
@@ -1176,10 +1402,7 @@ class Board:
                     or not refs["workspace"]
                     or not all(refs["sources"].values())
                 ):
-                    raise ValueError(
-                        "Use only agent_results received in this selection. "
-                        "Read missing results with decision_cursor first."
-                    )
+                    raise self.missing_evidence(n, refs, review)
             # Keeping a pending choice confirms it can stand without any
             # lost evidence. Preserve its other, still current sources.
             settling = {
@@ -1192,6 +1415,8 @@ class Board:
             }
             if settling:
                 self.settle_results(db, rows, settling)
+            if events and not navigation and self.foreign_citations:
+                self.check_connections(rows, {event["id"] for event in events})
             result = {"saved": saved}
             retired = any(r.get("retired") for r in events)
             groups, closed = self.append_batch(
@@ -1230,15 +1455,24 @@ class Board:
                 changed_rules = self.refresh_rule_reviews(db, rows)
             # New leaves cannot change earlier inputs. Skip the evidence
             # walk on ordinary additions and presentation-only edits.
+            lost = {}
             if cited or (self.citing and evidence_changed):
+                lost = self.changed_results(db, rows, self.citing | cited)
+                if cited.intersection(lost):
+                    raise ValueError(
+                        "Each uses_results ID must be a current, upstream result via depends_on. "
+                        "Check the prerequisites and user rules in this batch."
+                    )
                 groups.update(
-                    self.review_results(db, rows, cited=cited, affected=changed_rules)
+                    self.append_result_reviews(db, rows, lost, affected=changed_rules)
                 )
             if groups:
                 if len(groups) > 32:
                     result["omitted_review_count"] = len(groups) - 32
                     groups = dict(list(groups.items())[:32])
-                result["reviews"] = review_summaries(rows, groups)
+                held = set(affected_by_inputs(rows, self.foreign_citations))
+                visible = self.hold_foreign(rows, held)
+                result["reviews"] = review_summaries(visible, groups, losses=lost)
             # A no-op metadata edit can share a batch with a change to
             # the card's inputs. Return a usable revision for its last write.
             for n, ref in {item["id"]: item for item in saved}.items():
@@ -1353,7 +1587,7 @@ class Board:
     def append_batch(self, db, rows, events, changes, *, chat, retired=False):
         # A later step in a review can change a premise after some children
         # were kept. Local acceptance settles the same inputs as a tool call.
-        reconnected = changed_inputs(db, self.rows, rows, changes)
+        reconnected = changed_inputs(db, self, rows, changes)
         groups, refresh = (
             chat_reviews(
                 self.rows,
@@ -1444,16 +1678,9 @@ class Board:
             if kept:
                 row["result_refs"] = dict(refs, sources=kept)
 
-    def review_results(
-        self, db, rows, *, cited=frozenset(), changed=None, restored=(), affected=()
-    ):
-        """Check new citations and resolve existing ones under the same lock."""
-        lost = self.changed_results(db, rows, self.citing.union(cited, restored))
-        if cited.intersection(lost):
-            raise ValueError(
-                "Each uses_results ID must be a current, upstream result via depends_on. "
-                "Check the prerequisites and user rules in this batch."
-            )
+    def review_results(self, db, rows, *, changed=None, restored=(), affected=()):
+        """Recheck existing citations after an external change or a restore."""
+        lost = self.changed_results(db, rows, self.citing.union(restored))
         return self.append_result_reviews(
             db, rows, lost, changed=changed, affected=affected
         )
@@ -1548,6 +1775,7 @@ class Board:
             if expected is not None and expected != before:
                 raise ValueError("Impact changed. Preview again.")
             source = before[0]
+            self.check_review_workspace(source["id"])
             edit = dict(
                 source,
                 revision=source["revision"] + 1,
@@ -1579,6 +1807,7 @@ class Board:
                     if row.get("result_refs"):
                         restored.add(row["id"])
             if restored:
+                self.check_connections(rows, restored)
                 # Delivery can fail after another client withdrew the
                 # evidence for the wording we are about to restore.
                 self.review_results(db, rows, restored=restored)
@@ -1586,6 +1815,8 @@ class Board:
     def change(self, row, **updates):
         with self.write() as db:
             current = self.check(row["id"], row["revision"])
+            if updates.keys() - {"key_override", "link_hint", "dismissed_links"}:
+                self.check_review_workspace(current["id"])
             new = dict(current, **updates, revision=current["revision"] + 1)
             if not new.get("retired"):
                 new.pop("retired_at", None)
@@ -1601,6 +1832,8 @@ class Board:
                 and not new.get("needs_review")
                 and not new.get("retired")
             )
+            if (visibility_changed and not new.get("retired")) or "value" in updates:
+                self.check_connections({**self.rows, n: new}, (n,))
             if not settling and not visibility_changed:
                 self.append(db, new)
                 return new

@@ -1202,15 +1202,20 @@ class IntentReview(unittest.TestCase):
 
     def test_feedback_can_return_a_pending_choice_to_its_own_edit(self):
         b = self.b
-        # The first four cards form a cycle. D05 depends on D03.
+        # Confirm the initial choices together as we close the cycle.
+        # D05 depends on D03.
         b.record(
             dict(
                 decisions=[
                     dict(id=1, revision=1, depends_on=[4]),
                     dict(id=4, revision=1, depends_on=[3]),
+                    choice("Calculate macro F1", 1, id=2, revision=1),
+                    choice("Tabulate by window", 2, id=3, revision=1),
+                    choice("Build the report", 3, id=5, revision=1),
                 ]
             )
         )
+        self.assertFalse(b.reviews.sources)
         result = b.record(
             dict(
                 decisions=[
