@@ -2,11 +2,13 @@
 
 **Change an early decision and keep the work that still fits.**
 
-Run `/decision`, move to a card and press **Esc**. Type your next instruction in Codex. The harness builds the request from that choice, its prerequisites and the user constraints that apply. Change an earlier decision and keep working in the same thread.
+Codex Decision Tree gives Codex CLI an editable graph of the choices it makes on your behalf. Open `/decision` and pick a card. Its dependencies and your original instructions shape the next model request.
 
-You told Codex to give each participant equal weight in one report. Weeks later, you change the train/test split. [Which report gets that rule?](docs/validation/README.md#which-report-gets-the-rule) The [context selector](docs/context-selector.md#reconstruct-a-request) follows the decisions that make up each report.
+[![In a project with 52 decisions, the user edits the split on D01. Codex finds the scoring rule, keeps a teammate’s edit and continues at D52.](docs/back-to-d01.gif)](https://github.com/1ring2rta/codex-decision-tree/releases/tag/v0.1.0)
 
-![Terminal demo showing the validation split, its two dependents and an independent feature choice above the Codex prompt.](docs/workspace.svg)
+**[40-second film](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4)** · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Replay the 52-decision test](docs/validation/README.md#back-to-d01-from-d52)
+
+The replay uses a real Codex CLI session, scripted model replies and recorded predictions. The first split put every participant in both training and validation. [What changed when we held out people?](#we-held-out-the-wrong-thing)
 
 [Try the demo](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
@@ -21,7 +23,7 @@ scripts/install.sh /absolute/path/to/official/bin/codex
 bin/codex-decision-tree --demo
 ```
 
-Type `train` and press **Enter**. Run `/decision` and press **Home** to select the validation split. Choose **Enter → Edit decision → Split by person**, review the impact and apply. Watch the shuffle disappear while the metric and all 561 features stay.
+In this [four-card demo](docs/workspace.svg), type `train` and press **Enter**. Run `/decision` and press **Home** to select the validation split. Choose **Enter → Edit decision → Split by person**, review the impact and apply. Watch the shuffle disappear while the metric and all 561 features stay.
 
 The demo uses the real CLI, scripted local replies and [recorded predictions](docs/validation/). It needs no API key. **Ctrl+D** exits and removes its temporary workspace.
 
@@ -46,6 +48,8 @@ When Codex records a new branch, it can use that branch’s prerequisites [befor
 Interrupted a turn? Return to the starting card and choose **Enter → [Branches from here](docs/guide.md#find-a-saved-branch)**. Pick a saved choice, press **Esc** and send your next instruction.
 
 The portable launcher adds the selection to chat and returns updates through the decision tool. On a goal continuation, Main can [look up the current path](docs/context-selector.md#switching-between-portable-and-native-mode). An [optional private server](docs/guide.md#optional-native-composition) applies the selection on every model request. It can omit outdated assistant replies and [bring selected reports together](docs/context-selector.md#comparing-results-across-pages) after compaction. Both modes keep the graph and short [user quotations](docs/context-selector.md#user-intent) locally.
+
+You told Codex to give each participant equal weight in one report. Weeks later, you change the split. [Which report gets that rule?](docs/validation/README.md#which-report-gets-the-rule) The [context selector](docs/context-selector.md#reconstruct-a-request) follows the decisions behind each report.
 
 Two choices can point to the [same file](docs/validation/README.md#two-cards-one-file). You can also [go back to D01 from D52](docs/validation/README.md#back-to-d01-from-d52), change the split and reuse the scoring program. The label a teammate edited survives.
 
