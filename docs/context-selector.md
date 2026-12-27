@@ -1,6 +1,6 @@
 # Context selector
 
-A host can use [context_selector.py](../plugin/context_selector.py) on its own with Python 3.11 or later. It has no Codex imports, database access, network calls, tokenizer or background process. The selector receives references and version tags. User messages, assistant text, tools, notes, prompts and credentials stay with the host.
+A host can use [context_selector.py](../plugin/context_selector.py) on its own with Python 3.11 or later. It has no Codex imports, database access, network calls, tokenizer or background process. The selector receives graph edges, opaque intent references and version tags. User messages, assistant text, tools, notes, prompts and credentials stay with the host.
 
 ~~~text
 Working cards ──┐
@@ -8,6 +8,58 @@ Decision index ─┼── select_context ── Selection ── host renderer
 Reply metadata ─┘                          │
                                            └── local inspection
 ~~~
+
+For a working CLI example, [inspect two independent assignments and a paused release](handoff.md). The local command calls `split_work` to identify the holds reachable from each explicit endpoint, then runs `select_context` for the requested work. `--check` repeats the selection against a saved packet. The current position in the TUI never participates in this lookup.
+
+## Returned results
+
+Main can [attach a reviewed summary](handoff.md#bring-the-score-back) to a decision. The selector receives opaque IDs for current results in `DecisionIndex.result_inputs`. It returns only owners on the selected dependency paths in `Selection.results`. The renderer reads the matching text and packet digest into `agent_results`. If the first page fills up, `omitted_result_count` and `decision_cursor` let Main read the remaining summaries. Notes still require explicit selection.
+
+Suppose a chart compares twenty baselines and cites D03 for the position of the primary estimate. D03 interprets a score from D02. The [CLI example](../tests/indirect_result.py) shows Main the chart, its style, the interpretation and the score together, even when most of the comparisons need another page.
+
+For Main's requests, `prioritize_results` uses the active choices' `result_citations`. The renderer keeps the working choices and selected material first, followed by results on the work itself and explicit citations. For their prerequisite results it reserves a third of the byte budget or 1 KiB, whichever is larger, limited to the remaining space. Any space left after the choices can hold more summaries. The full selection, user rules, dependency schedule and original `--for` packets keep their existing scope.
+
+If D02 is withdrawn, the chart needs review. The selector brings the withdrawal and the change to D03's inputs near the chart. Pending citations can bring these notices forward. They cannot promote a replacement result.
+
+When a long list of direct inputs would crowd out the working text or a cited result, `dependency_count` marks the list to read via `more_dependencies`. Oversized summaries stay whole. Priority results that did not fit come first on the same `decision_cursor`. Only summaries actually delivered to Main can support a new citation.
+
+The host computes a version for each decision from its wording, effective user rules, review state and prerequisite versions. It checks the saved result against that version before including the result in the version used for replies. Downstream decisions inherit the updated version. Inside a cycle, the members share a base version and each result tracks the earlier results supplied to its assignment. Changing one of those inputs retires later results while keeping independent work. A navigation link or a key marker alone changes neither version.
+
+In a saved thread, the board stores result events separately from decisions and user quotations, scoped to the working directory. A standalone plan also checks the declared access details when selecting stored results. Thread-specific external holds and file declarations apply when that plan is supplied. The live composer uses graph inputs and does not poll external plans or project files. [Recheck external evidence](handoff.md#recheck-an-accepted-result) explicitly when it changes.
+
+The check binds the outgoing packet's exact bytes to the live result, compares the current access declarations, then reads the selected files outside the database lock. It checks file identity again after the last read. If the plan came from a regular file, the command rereads it. Standard input is a snapshot. Only `--withdraw-changed` can commit a mismatch. Under the write lock the board compares the selection made **after acceptance**, including the current result and its prerequisites. A competing answer stops the withdrawal. File checks describe the observed bytes and cannot freeze later changes.
+
+Saved results carry a local digest of the assignment's workspace and selected access. This distinguishes identical text backed by different inputs without storing the input list on the graph. A first confirmation of a result from an older client can establish a new version when the original scope digest is absent.
+
+Withdrawing a result gives its decision a new path version. This prevents a late return from passing the original check and keeps answers from before the first attachment out of recall. The affected choice carries `result_status: "withdrawn"`. A dependent choice that lost an input to its own result carries `inputs_changed`. The same fields travel on later decision pages. A new assignment can supply a replacement. A sibling connected by a navigation link sees none of these changes.
+
+The [CLI test](../tests/return_result.py) captures the request after attachment, replacement, switching paths, compaction and resuming the thread. The [goal test](../tests/goal_result.py) withdraws a score while a reply covering two branches is in flight. The native adapter filters obsolete replies with known ownership. Portable mode updates the additional context and retains native history.
+
+### Results cited by a decision
+
+The [saved chart example](handoff.md#when-a-saved-choice-uses-a-result) shows two choices on the same path. Main uses `uses_results` on a full choice to name up to eight distinct numeric source IDs. Each source must be a direct or transitive prerequisite outside the choice's own dependency cycle. A navigation link, a work origin or a quoted reply cannot establish this relationship.
+
+The bridge records the versions in the delivered packet and the result summaries actually returned by `decision_cursor`. A preview grants no citations. A new cursor in the same turn can retain an already read version if it still belongs to the selection. Only the source IDs appear on the choice. The board stores the working directory identifier and a digest of the assignment and its reviewed text locally.
+
+Before committing, the board checks those versions against the [same input calculation](../plugin/decision_index.py) used for requests, including changes to prerequisites or user rules in the proposed batch. A missing or invalid citation cancels the entire write. Rewriting the choice calls for fresh citations. Keeping its wording preserves its references unless Main explicitly supplies a new list or clears them with `[]`.
+
+After a commit, replacing or withdrawing a result can reopen a cited choice and its causal descendants. A change that invalidates the result's own inputs has the same effect. The board writes the review flags with the change, so a reader sees a consistent graph. The old wording remains available as historical evidence. Explicitly keeping a pending choice releases lost citations and retains any current ones. A separate trial checkout must reassess choices that require results it did not inherit.
+
+The map belongs to a thread. Accepted results belong to a working directory within that thread. Opening the same thread elsewhere temporarily marks a cited choice and its causal descendants as `unavailable` with reason `other_workspace`. Neither a matching source number nor identical text makes a result transferable. A preview, a page read and a handoff all use this view without changing the map.
+
+Back in the original directory, the selector checks the saved version. A current citation needs no repair. If an older client withdrew a result without recording a review, the selector immediately withholds that path. The next live request records the missing review under the write lock. A busy database defers the repair and keeps the old choice out of the selection.
+
+### If an input changes while Main is working
+
+Suppose Main reads a mean accuracy of 93.79% and chooses a chart that starts at 93%. You withdraw the score before Main saves that choice. The chart is still on D03, whose own text and revision have stayed the same.
+
+The adapter keeps the path versions from the request it sent to Main. When `record_decision` opens a write transaction, it checks those versions against the locked board. A changed prerequisite, applicable user rule or reviewed result cancels the whole batch, including any quotes in it. The working position stays on D03. Main gets a chance to reconsider the chart. The adapter never retries the write itself. This check covers graph records. File changes and commands have their own effects.
+
+The check follows the current model request, including a branch that Main just opened. Moving the cursor leaves it alone. A selected discussion can depend on an answer from another branch. In native mode, a joint reply still present in the request can also depend on an unselected branch. The selector returns those extra versions in `Selection.reply_inputs` without bringing the branch into the selection. An unrelated edit or a navigation link leaves the path versions intact.
+
+In native mode the next model request carries the updated selection. For a confirmed portable working position, a conflict returns a fresh `decision_context` and `work_cursor`. Main can use that cursor to submit a revised batch. If another client has moved the working position, the tool reports the change without redirecting the request.
+
+The [concurrent write test](../tests/input_change.py) withdraws the score, updates the independent label audit, then saves a revised report and resumes the thread. It exercises both adapters with a real CLI and a scripted local provider.
 
 ## A complete example
 
@@ -38,30 +90,557 @@ The shared reply is relevant to history. A host can keep it when present. Replay
 ## Contract
 
 - Pass one thread's snapshot at a time. Each live decision appears in `parents`, including leaves. Only causal prerequisites belong in this mapping. Explicitly combined cards are separate roots. The selector traverses roots first and then walks prerequisites breadth first, visiting each ID once. It never follows a browsing link or a downstream edge.
-- `versions` maps known decisions to opaque content versions. Keep retired IDs here while they can still be recognized. Leave unknown or cleared IDs out. In this host, changes to decision text or dependencies invalidate old replies. Changing a star or accepting a card preserves useful evidence.
+- `versions` maps known decisions to opaque content versions. Keep retired IDs here while they can still be recognized. Leave unknown or cleared IDs out. In this host, changes to decision text or dependencies invalidate old replies. Changing a star or accepting a card preserves useful evidence. A newer reply can also carry a version of its complete dependency path, including the applicable intent revisions. The host folds those versions over the graph once per change. A dependency cycle shares a single version. Older receipts continue to use their direct ownership tags.
 - `review` marks decisions whose previous text is awaiting reassessment. The renderer includes a review marker and withholds the old decision and its attached material.
+- `review_sources` maps each pending choice to the live edit handling its review. This optional index leaves dependencies and the selection unchanged.
+- `recoverable` maps eligible decisions to the IDs of unplaced quotations. Set `allow_recovery=False` for a one-off question or a dedicated review.
 - Supply one `Reply` per completed response group, in preferred recovery order. Combine its owners into a single mapping. `current` protects the active group. An empty selection skips the reply stream entirely.
 
 | Selection field | Meaning for a host |
 | --- | --- |
 | `order` | Ordered decision IDs. Fetch the current text within the host's budget. |
+| `groups` | Dependencies first. Members of a feedback loop appear together. |
+| `intents` | Applicable constraint IDs in rounds, starting with the project, then the selected cards and their prerequisites. Shared IDs appear once. |
+| `material` | Selected note and discussion IDs, beginning with the tips and walking toward each owning decision. |
+| `outdated` | Discussions whose original sources have changed. Render the question and its status. |
+| `discussions` | Card IDs mapped to original turns that may still supply the answer in the host's current history. |
 | `review` | Selected IDs that need a status marker instead of a choice. |
+| `review_sources` | Pending IDs and their current review sources when both are already in the selection. |
+| `recoverable` | Each unplaced quote ID mapped to its eligible neighbors within the selection, nearest first. These IDs leave active rules and reply versions unchanged. |
 | `omit` | Candidates for omitting ordinary historical assistant replies, with local reasons. Never delete the originals. |
 | `recall` | Candidates for recovery. Recheck absence in the final input before including a bounded excerpt. |
+| `recall_targets` | Each eligible reply ID mapped to its selected card IDs. Older records use their decision owners. |
+| `visible_targets` | Verified card IDs for replies the host reports as present. A visible answer consumes no excerpt slot. |
 
-A reply with missing attribution, an unknown owner or a missing version is preserved and never recalled. One matching live owner is enough to keep a shared reply. Every owner must match to recover it. A fully attributed reply with no matching owner can be omitted. The reason codes stay local.
+A reply with missing attribution, an unknown owner or a missing version is preserved and never recalled. Switching to one branch keeps a shared reply in history while its other sources remain current. For a reply with recorded path versions, one obsolete input invalidates the whole answer, even when another branch still matches. This includes evidence inherited from an earlier discussion. Older replies with direct versions alone keep the one-owner rule. Every owner must match to label or recover a reply. The reason codes stay local.
 
-For a prepared index, traversal takes time proportional to the reachable decisions and their outgoing prerequisite edges, plus the number of reply ownership references inspected. The menu uses the same traversal against its cached graph. It never reads reply text to preview the selection.
+For a prepared index, traversal takes time proportional to the reachable decisions and their outgoing prerequisite edges, the selected material paths and the number of ownership references inspected. The menu uses the same traversal against its cached graph. The selector only sees IDs and version tags.
+
+## Finding the code behind a choice
+
+In the [file test](../tests/implementation.py), D01 chooses the validation split. D02 calculates accuracy using D01. D03 describes the cohort. After compaction and a restart, the user changes D01. The selection for D01 and the review of D02 carry separate locations.
+
+```json
+{
+  "work": ["D01"],
+  "past_patches": [{"path": "run/settings.py", "nodes": ["D01"]}]
+}
+```
+
+The review adds `run/score.py` under D02 in `decision_continuity.past_patches`. The independent description stays out of both lists. The path says where a previous patch landed. Main needs to read the current file and check any later edits. A filename grants no permission to open or change it.
+
+The adapter pairs App Server `fileChange` notifications by thread, turn and item ID. It snapshots the work when the tool starts. A follow-up sent while the tool runs cannot reassign that patch. Both the item and the turn must succeed to associate a path with a card. The adapter takes no locations from shell commands, model prose or unpaired notifications. It does no repository scan or automatic checkout.
+
+The local index uses relative names within the thread's working directory. It stores a digest of that directory, the turn, the source cards and whether a file was newly created. Rewinding a prompt withdraws its location records along with its other context. It leaves the files on disk. Earlier installations have no locations to recover.
+
+In the [replacement test](../tests/reused_file.py), D01 creates `settings.py` for evaluation. Later, in full conversation, Codex deletes it and uses the name for a publishing config. As soon as Codex confirms a delete, rename or new file at a known name, subsequent projections and portable lookups omit the old associations. The adapter saves those withdrawals even if you interrupt the turn after the patch lands. A new name appears only after a successful turn. With no working selection the index only retires known names. An ordinary edit preserves the file's history.
+
+### Two independent edits and a joint edit
+
+D01 writes the split to `settings.py`. During the same turn you move to D03 and ask Codex to add the participant count there. Each card can find the file on its own. At D04, which uses both, Main sees the path once.
+
+```json
+{"path":"run/settings.py","nodes":["D03"],"also_patched_by":[["D01"]]}
+```
+
+Each group identifies a separate patch. A single patch made with D01 and D03 selected together has `"nodes":["D01","D03"]`. Both must be present to see that entry. Sharing a file creates no dependency. The same visibility rule applies to each additional group, including during a review. Notes and discussions keep their own IDs.
+
+There is a second distinction between starting a branch and depending on it. In the [branch test](../tests/derived_file.py) you start on D03. Main records a new overlap check on D05 that depends on D01, then implements it. Following D05 brings back `overlap.py`. D03 keeps its cohort note. This applies when ordinary work on one card creates a new branch and the starting card is only its origin. Explicit joins, notes, repairs and changes to existing cards keep their original scope. Older joint records remain intact.
+
+Each initial list fits up to eight complete names in 1 KiB, using the remaining request budget after other evidence. Distinct names take priority over additional source groups. The adapter retains up to 64 file and source combinations per turn, plus any records needed to hide replaced files in the previous index. Each directory's index considers the last 1,024 eligible records. The map and transcript share one workspace. Earlier tool results can remain in chat.
+
+### Finding files on a long path
+
+In the [D52 example](../tests/patch_pages.py), the split at D01 is too far back to fit in the first packet. The page containing D01 includes its `settings.py` location. When other evidence fills that page, Main can still look up files directly. The same lookup works for a single card with 25 files.
+
+```json
+{"decisions":[],"patch_cursor":"<cursor from the current selection>"}
+```
+
+Pass this to `record_decision`. Follow the returned `patch_cursor` until absent. The result contains `past_patches` and `patch_group_total`, the number of source groups left out of the initial list. A page fits up to 12 distinct names in 8 KiB. A shared path can continue on another page with additional groups. Merge by path and keep each group intact.
+
+The location list is independent of reading text. A decision or material page may already have supplied a matching group. Looking up files leaves the working position, text pages and preview alone. Selecting a decision never grants access to paths owned by a private note on that decision.
+
+Groups that involve a pending choice appear only in a review. Read `review_cursor` for the previous choices on the selected paths. Its `patch_cursor` covers those groups. Opening the full edit gives `decision_continuity` a separate cursor if more affected locations exist. Both lookups mark results with `review_only: true`. The [D01 edit test](../tests/patch_review.py) uses the second route to reach a scorer beyond the first 32 affected choices.
+
+When Main rewrites D01 in ordinary chat, the [review receipt](#what-survives-a-review) can reach D52 even if the working selection ends at D01. Suppose the rewrite returns `review_id: 42`. During this turn Main reads `{"decisions":[],"review_id":42}`. If the review has file history, the response includes a `patch_cursor`. Use that cursor alone with `decisions=[]`. Each file page identifies review 42 and carries `review_only: true`.
+
+This lookup covers D01 and the choices still pending in that review, including those beyond the first page. A joint patch needs all its owners in that set. A second review in the same turn has its own list. After keeping or retiring a choice, read the review again for a fresh cursor. Neither the whole map nor a review number from an earlier turn supplies file locations this way.
+
+Use cursors from the active turn. After a selection, graph or file history change, discard old cursors. A confirmed rename or replacement invalidates the old list immediately. Check the current file before relying on a historical path.
+
+## Reply excerpts after compaction
+
+A report depends on a split check and a metric check. The split took one turn. The metric took five. After compaction, the report can recover its own latest reply and one from each check. Changing the split invalidates the old audit and the report that used it. The independent metric check can still return.
+
+`select_context` preserves eligible IDs in the caller's order. For a limited budget, call `select_excerpts` with the same graph, roots and optional material. The host provides the cost of an ID, including any formatting and escaping. In the example above, the only eligible ID fits in 64 bytes.
+
+~~~python
+from context_selector import select_excerpts
+
+sizes = {"lost": 48}
+assert select_excerpts(graph, plan, ["selector"], 64, sizes.__getitem__) == ("lost",)
+~~~
+
+The adapter supplies the newest replies first and budgets up to three ordinary excerpts after decisions, rules and selected material. When space is tight, the selector starts with explicit work, then looks for paths with no reply yet. Linear dependencies stay together until their inputs diverge. A loop counts as one step. A shared prerequisite belongs to its nearest path, with selection order breaking ties. Notes under the same decision can start independent paths.
+
+A reply covering multiple cards takes one slot. When a report is already covered, a reply specific to a missing check takes precedence over a second report about that check. The selector skips excerpts that exceed the remaining budget. The native host still checks whether the original answer is present. Selected **Ask once** answers have their own material budget.
+
+### Whose score was 0.83?
+
+Suppose D01 evaluates logistic regression and D02 evaluates a boosted tree. On each card you ask “Report the validation score.” The first reply says 0.83 and the second says 0.74. The two scores alone cannot tell you which model won.
+
+The host passes the turn IDs of visible assistant messages as `visible` to `select_context`. It can use `visible_targets` to associate a message with its cards. In the native request, `"recent_assistant_nodes":[["D02"],["D01"]]` means D02 earned 0.83. Read the list in chat order, ending at the last assistant message before the graph context. A `null` slot keeps an unknown, protected or partially matched message in place. Only the last assistant message of an attributed turn receives a label.
+
+After compaction, a reply missing from the window can return with its own source IDs. The following example shortens the turn IDs.
+
+~~~json
+{
+  "prior_replies": [
+    {"turn":"b","nodes":["D01"],"text":"Macro F1 is 0.74."},
+    {"turn":"a","nodes":["D02"],"text":"Macro F1 is 0.83."}
+  ]
+}
+~~~
+
+The private server sends the IDs of up to 4,096 recent assistant messages over the local socket. It sends a placeholder for each protected or unowned message. The adapter first skips messages that the host will omit. It then labels up to 32 of the remaining messages, using only space left after decisions, user rules, selected material and excerpts. IDs and text share the same UTF-8 budget. A shared excerpt lists every verified card once. A reply on a note keeps its C ID.
+
+The [comparison test](../tests/reply_sources.py) swaps the two paths while keeping the score text and prompts fixed. It reads the associations from the requests on both sides of a restart. The longer case inserts 34 turns about an unrelated plot.
+
+### Comparing four branches
+
+At D05 you ask which of four classifiers won. Three excerpts fit automatically. One describes the shared setup. The other two give macro F1 scores of 0.74 and 0.69. The best score is missing.
+
+On a native host that reports assistant turn IDs, `omitted_reply_count` tells Main how many eligible excerpts remain. Main can copy `reply_cursor` from the current request and call `record_decision` with `{"decisions":[],"reply_cursor":"…"}`. In the [four-classifier test](../tests/joined_scores.py), the next request adds D01 and D02 to `prior_replies`. Their scores are 0.91 and 0.83. D05 stays selected.
+
+The selector orders the remaining excerpts by source, favoring individual results from cards without one. An answer shared by several cards stays intact. Each explicit read adds up to 12 excerpts within 8 KiB, including node IDs and JSON escaping. It replaces the previous requested page and keeps the automatic excerpts. The tool returns a count and a continuation when another page exists. The excerpts appear only in the active projection, so the tool transcript carries no copy of their text.
+
+The cursor expires on a new turn, a selection change or a change to the saved evidence. A rewind can remove replies even when every decision stays the same. Changing a prerequisite can invalidate a result while leaving its card in place. Summaries, user messages and ordinary tools can still contain older material.
+
+In the [activity recognition example](validation/README.md#which-activity-had-the-lowest-recall), changing D01 from a window split to a person split changes the weakest class. The same six cards supply fresh scores for both reports.
+
+### Comparing results across pages
+
+Suppose 21 branches report errors by participant. You ask which two people account for the most errors. In the [recorded predictions](validation/README.md#where-did-the-downstairs-errors-come-from), the two largest counts are 38 and 31. In the [CLI test](../tests/compare_replies.py) they land on different pages.
+
+Main can keep the leading two excerpts while it checks the next page. It copies their `turn` values from the current `prior_replies` and passes them with the cursor.
+
+~~~json
+{"decisions":[],"reply_cursor":"<next page>","compare_replies":["<first turn>","<second turn>"]}
+~~~
+
+The next request contains the original candidates and the next reports. Main can repeat the comparison using just that request. After the last page, the two leading reports are together. A candidate stays for another page only if Main asks for it again.
+
+If you already know which cards to compare, Main can go straight to them in one call.
+
+~~~json
+{"decisions":[],"compare_replies":["D09","D03"]}
+~~~
+
+Each card ID selects the newest eligible compacted answer from that card alone. A note has its own C ID. To keep an older result or a shared answer, use its exact visible turn. A shared answer retains every verified source. An excerpt already included counts once. This call leaves the page cursor where it was.
+
+Each comparison takes up to eight references. Candidates and new results share the 12-excerpt, 8 KiB supplement. If any reference is unavailable or the comparison leaves no room to advance, the read fails as a whole. The previous view and cursor stay valid while the selection and evidence are unchanged. Main can retry with fewer candidates. The receipt gives the number of distinct candidates. `loaded_reply_count` counts positions consumed from the stream, including a candidate at one of those positions.
+
+### Reading a long answer
+
+The conclusion of a validation report often comes after a table. Both adapters save up to 400 characters per ordinary reply. A longer answer keeps the opening and the conclusion, with `[… omitted …]` between them. A short answer stays intact. The graph records the item ID when available and a checksum of the long answer. The transcript holds the original text.
+
+In the [participant test](../tests/long_reply.py), D08 compares six activities. The excerpt for D04 ends in `901/986 correct.` That identifies the class with the lowest recall. To find the mistakes for person 14, Main needs a row in the middle of that answer.
+
+1. Find the D04 entry in `prior_replies`. Use its `turn` in `{"decisions":[],"reply_detail":"<turn>"}`.
+2. Read the same entry in the next model request. The adapter has expanded its text in place. In this example the row shows 38 errors on 45 downstairs windows. All 38 were labeled upstairs.
+3. If the receipt includes another `reply_detail`, pass it back to continue. Each read adds at most 8 KiB after escaping. For a longer answer, `reply_part` identifies the turn, page index and whether more text follows. Each page keeps the opening and conclusion.
+
+Only an ordinary excerpt already in the active native request qualifies. The adapter checks the saved dependency versions and reads one final assistant item from the same thread and turn. It verifies the checksum before replacing the excerpt. Older boards can have a 400-character prefix without an item ID or checksum. In that case the adapter requires the final item of the turn to match the entire saved prefix and labels the receipt `verified_by: turn_and_prefix`. The historical row stays unchanged.
+
+The next successful detail read replaces the previous expansion. Another reply page, a changed selection, a new turn or a rewind releases the expanded text. The portable adapter keeps the ordinary transcript and skips this lookup.
+
+### Reading rows from several reports
+
+How many times did the classifier mistake walking or going downstairs for going upstairs? In the [two-report example](validation/README.md#how-many-windows-looked-like-going-upstairs), the answer for participant 14 needs a row from each table. Neither row fits in the initial excerpts.
+
+Main can pass one to four distinct `turn` values from the current truncated `prior_replies`. With `{"decisions":[],"reply_detail":{"turns":["<walking>","<downstairs>"]}}`, the next request includes both originals. If the tables are too large, Main can ask for the same literal string in each one.
+
+~~~json
+{"decisions":[],"reply_detail":{"turns":["<walking>","<downstairs>"],"match_line":"Person 14 |"}}
+~~~
+
+Each expanded entry keeps the opening, every complete matching line and the conclusion in source order. Overlaps appear once and gaps are marked. Matching is case sensitive. The string can contain up to 128 characters, including spaces and tabs. `reply_lines` pairs each turn with the one-based line numbers in the original, counting from the first line and advancing at each newline. The text keeps tab separators and drops terminal controls.
+
+The group shares 8 KiB, including source labels, line numbers and JSON escapes. If any original fails verification, has no match or exceeds the shared budget, the whole read fails. The last view remains available while the selection and evidence still apply. Main can narrow the match, request fewer reports or page through one turn.
+
+The tool result gives counts. The retrieved lines appear only in the selected model input. Codex retains tool arguments, including the search string, so use a short label such as a participant ID.
+
+## Reconstruct a request
+
+Suppose D01 defines how to split a dataset, D02 assigns folds, D03 scores each window, and D04 chooses features independently. D03 depends on D02, which depends on D01.
+
+1. At D03, the host budgets the cards in proximity order, D03, D02, D01. It supplies `dependency_groups` in the opposite direction, `[["D01"], ["D02"], ["D03"]]`. A constraint scoped to D01 belongs here. A constraint attached only to D04 stays out.
+2. Edit D01 to split by participant. Main can replace D02 and keep D03. D03 still scores the same metric, but its old explanation might mention the old folds. A native request excludes an attributed reply whose prerequisite version changed. An unaffected D04 reply is still available when you return to D04.
+3. The next normal turn uses the saved working selection. If a review retires every working tip, the host walks back along prerequisite edges to the first surviving choices. A live parallel tip stays selected. A review never switches to an unrelated card simply because it was created later.
+
+The native adapter records the versions used in the last model request of each completed turn. An edit arriving while a response is in flight cannot give that response credit for the new version.
+
+If a review retires the working card and the turn is interrupted, the committed change still stands. The host repairs the saved position on interruption or at restart, before the next request. The interrupted turn contributes no reply and cannot advance to a newly created card.
+
+During ordinary work, including a goal continuation, the next native request in the same turn already uses the surviving paths. Suppose D04 and D05 were two reports based on D02 and D03. The [goal review test](../tests/goal_review.py) retires D04, compacts the thread, restarts, then retires D05. Main sees D02, D03 and D02’s scoring rule before it adds D06. D06 depends on D02, so the next turn starts from D06 and D03. An explicit **Next input** preview waits for a typed message.
+
+Suppose D04 depends on D02 and D05 depends on D03. Work starts at D04 and D05. Retiring D04 leaves D05 as the sole working card. If the same review retires D05 after a restart, the next request starts at D02 and D03. The host remembers the original pair for this review. Selecting a new position, including explicitly choosing D05 alone, or advancing through new work ends that association. The [interrupted review test](../tests/reconnect.py) exercises this sequence in a real terminal.
+
+Retiring a join can expose more than eight inputs. The host keeps them all and lets the next turn advance or combine those paths without increasing their number. The same request budget applies. If the list of working IDs alone would exceed a quarter of the budget, `omitted_work_count` reports the number left out of that list.
+
+The [long project test](../tests/long_project.py) changes the validation split after 28 turns and a restart. It checks the actual requests to a scripted provider before and after two compactions. The evaluator still needs per-participant scores and the independent feature report still has its own working card.
+
+The selection is computed without a terminal. Run `python3 -IS tests/graph_request.py` to check version changes, joins, feedback loops and compact contexts. Run `python3 tests/harness.py bin/codex` to inspect requests delivered to a local scripted provider. Run `python3 tests/goal_resume.py bin/codex --compose` to follow two working cards through a native goal pause, exit and resume. Add `--portable` to the provider tests for a stock-only installation.
+
+### Browsing a saved fork
+
+An interrupted turn can leave new decisions on disk. In the [terminal test](../tests/branches.py), D04, D05 and D06 all start at D01. After a restart Main can call `record_decision` with `{"decisions":[],"branch_cursor":"current"}`. It gets one entry per direct branch, highest ID first. Each page holds up to 12 entries within 8 KiB. Continue with the returned `branch_cursor`. A new turn or changed selection invalidates it.
+
+`direct_branches` compares the original `derived_from` set with every saved working card. A retired member of a join cannot turn it into a match for the remaining card. Newer and older choices can appear together. No turn identity is inferred. A lookup leaves the pending preview alone and supplies no result or work receipt.
+
+The user [picks the chart](guide.md#find-a-saved-branch) at D05. Sending the next instruction selects D05 and its prerequisite D02, including the user's rule about equal weights. D01 and the table stay out of the projection. The portable adapter keeps the original chat history.
+
+### When reviews join
+
+Three reports share a data split. One report also depends on a metric and a sampling rule. You change the metric, then the split. The first review covers that report. The second covers the other reports and the metric itself.
+
+If the reports retire separately, the last withdrawal determines which review supplies the next working inputs. Retiring the metric joins its review to the split review. The next request now includes the sampling rule, even if the reports retired before the metric. The [terminal test](../tests/join_reviews.py) checks both orders across compaction and restart.
+
+The selector uses the original tip order and the live review for each retired tip. A single write can retire tips from several reviews together. The first event of that write identifies the batch in `retired_in`. Separate writes stay separate even when the model makes several tool calls before it reads the graph again. Older records without batch information retain their observed grouping. A manual restoration does not select a card again.
+
+### Switching between portable and native mode
+
+Upgrading Codex can move a thread to **Chat only** until a matching server is available. Portable mode leaves the transcript intact. It records the path versions used to prepare each graph selection and waits for both the host acknowledgement and the corresponding user item. A steer takes effect on delivery. An automatic continuation, an unmatched submission or a turn that also writes decisions leaves its ordinary answer unclassified.
+
+In portable mode, a goal continuation can start with an old selection in its transcript. Main can ask `record_decision` for the current turn’s working cards with `{"decisions":[],"work_cursor":"current"}`. The result contains a bounded `decision_context` with the usual page cursors and a separate `work_cursor`. Reading leaves any preview for the next typed input alone.
+
+For an automatic turn, returning the work cursor with a write establishes which selection Main saw. The tool returns an updated selection and cursor after the write. If refresh fails, the saved IDs still stand and `work_notice` explains the issue. A cursor expires when the turn ends, another input arrives or a newer lookup replaces it. Writes also check the saved position, the review that owns it, the selected key marks and the [versions of the inputs](#if-an-input-changes-while-main-is-working). Without a cursor, choices in a portable goal retain explicit dependencies and leave the working position alone. A delivered first prompt on an empty map can still start automatic following.
+
+On return to native mode, the selector can use those versions to keep or omit a reply. Portable requests have no window counter. An ordinary portable excerpt becomes eligible for recovery only after the adapter observes a live compaction. The native adapter checks that the original reply is absent before adding the excerpt.
+
+Codex can save a portable graph selection as additional context. On a later native request, the adapter replaces earlier selections it can match to local delivery records. The [host switch test](../tests/host_switch.py) follows the same thread through both directions, compaction and an edit to a prerequisite.
+
+### What survives a review
+
+When Main rewrites a decision in chat, the adapter compares the final text in the tool call with the previous version. It walks the original dependency edges from all changed decisions together. A newly flagged dependent goes to the nearest change, with ties settled by the order of the edits. The walk continues through choices Main reaffirmed or rewrote in the same call. Those choices, new cards and pending user corrections stay out of the review list.
+
+The order of review matters. Main might keep a report format while the scoring rule is still pending. If Main later changes or retires that rule, the report needs another check.
+
+If the report is [still pending](validation/README.md#what-if-main-has-already-read-the-report), it stays in its original review. Its revision advances once per call when a prerequisite changes, even through multiple paths. An edit in the graph lists affected cards that belong to other reviews separately. The new edit only asks Main to resolve its own cards.
+
+A keep, rewrite or retirement based on the old revision fails the whole write. For an active review the error includes `retry_read`, a read starting at the stale card. If the review has one pending card and the response fits in 4 KiB, `current_review` includes that page. Otherwise pass `retry_read` to `record_decision`. Reassess the choice against its current inputs before using the new revision. The read leaves the working selection alone.
+
+Even a [word-for-word confirmation](../tests/review_reconnect.py) can change the result. On confirmation, the adapter compares the set of live direct dependencies against the version that first entered review. This works across separate tool calls, **Accept locally** and a restart. Reordering the inputs or restoring the original set has no effect. A change follows the final edges, so a report that has already moved to another rule stays put. Decisions explicitly handled in the same call keep their outcomes.
+
+When a call also rewrites text on another card, each walk uses its own version of the graph. Both can pass through the other edit. Distance and then edit order decide who reviews a newly flagged shared result. A follow-up review can include `input_change` with up to four `added` and four `removed` IDs. The counts `more_added` and `more_removed` cover any others. If the preview is full, read the pending list by `review_id`. The IDs explain the change. Only current prerequisites supply context.
+
+| When the metric disappears | What Main sees next |
+|---|---|
+| You already approved the report | A pending marker. The review retains the previous text and `aligned: true` as evidence of that approval. |
+| Main keeps the report in the same call or after the withdrawal | The confirmed report. Its dependencies change only if the call supplies new ones. |
+| The report already uses another metric | The report and its plots keep their current inputs. |
+
+Withdrawals follow the dependencies that remain after the whole call. Only choices that still rely on the lost input need a check. A feedback loop can bring the initiating choice back into **Review changes**. Removing the last review source must leave every outstanding choice and quote with a resolution or a live review. Otherwise the call rolls back.
+
+The tool returns a bounded preview of the pending choices under `reviews`. Each list has a `review_id`. Main can page through it with `decisions=[]`, that ID and `after_id=next_after_id`. Within the same turn, the ID also lets Main resolve that list and reconnect detached quotations to eligible cards. Opening a review preserves the working position. After an interruption, **Review changes** opens the stored list on the original card. The [chat test](../tests/chat_review.py) checks the requests before and after compaction and restart.
+
+The [review example](../tests/review_budget.py) changes a benchmark split. Main can read all 16 affected choices after a restart, including one long report. The independent build manifest appears only in the whole map.
+
+| Read | Arguments to `record_decision` |
+| --- | --- |
+| First page of review 42 | `{"decisions":[],"review_id":42,"after_id":0}` |
+| Read-only decisions used by this review | `{"decisions":[],"decision_cursor":"<cursor from review 42>"}` |
+| Current rules for this rewrite | `{"decisions":[],"intent_cursor":"<cursor from review 42>"}` |
+| Files for a rewrite in this turn | `{"decisions":[],"patch_cursor":"<cursor from review 42>"}` |
+| Quotes that lost their last owner in the active review | `{"decisions":[],"review_id":42,"after_intent_id":0}` |
+| First page of the entire map | `{"decisions":[],"after_id":0}` |
+| More choices in either list | Keep the same scope and use the returned `next_after_id` as `after_id`. |
+| Remaining fields of one large choice | `{"decisions":[],"record_cursor":"…"}` |
+
+Each list page holds up to 12 records within 8 KiB. If a single record exceeds the budget, its decision and status arrive first. Follow its `record_cursor` until absent. Merge `fields` for that ID and revision, appending slices of a long array in `offset` order until its length reaches `total`. After a graph edit or restart, discard any unfinished record and read again from just before its ID. These reads leave the working selection unchanged.
+
+### Inputs from another branch
+
+In the [activity report](validation/README.md#how-much-detail-goes-in-the-report), D04 depends on a score and a reporting policy. Editing the split changes the score. Main needs the current policy to decide whether the short report still fits.
+
+The selector starts at the edited card and the choices still pending in its review. It follows `depends_on` through every branch, skips withdrawn cards and returns each additional input once. A kept choice still appears while another pending choice relies on it. A choice awaiting a different review carries only its status, ID and revision.
+
+Short lists include up to six inputs in `live_context`. Graph edits and **Continue review** can also include working cards there. When the list or its inputs need more space, Main reads the active `review_id` and follows the returned `decision_cursor` separately. These pages carry `review_only: true`, the review ID and a prerequisite-first list of `choices`. Use `more_dependencies` to finish a wide join. A new graph revision requires a fresh read of the review.
+
+Working cards in `live_context` are references. The review takes user requirements from the project, the edit, pending choices, explicit trial inputs and their prerequisites. A navigation link or an unrelated working card contributes no requirements. When a rule spans several branches, each page lists its owners in this review and counts the rest in `other_node_count`. The next ordinary request uses the saved working cards again. See [review isolation tests](../tests/review_input_test.py) and [rule tests](../tests/review_constraint_test.py).
+
+These read-only inputs leave file hints and the scope of writes unchanged.
+
+The [report test](../tests/review_handoff.py) starts with a report at D03, waiting for a review of its metric at D02. When an edit to D01 retires D02, the adapter follows the retirement record and lists D03 in the D01 review. A second retirement can move that entry again. Opening an older graph reads the same event log. A manual hide, a navigation link or a missing record cannot transfer a review.
+
+The handoff preserves the original receipt. A review page lists withdrawn prerequisites under `retired_inputs`. On a selected path, `review_cursor` gives only a `missing_input_count` for those inputs. The review adds no edge between D03 and D01. If the report should now depend directly on the split, Main can keep its wording and replace the inputs in one revision.
+
+```json
+{"decisions":[{"id":3,"revision":2,"review":"keep","depends_on":[1]}]}
+```
+
+An empty list makes D03 independent. Omitting `depends_on` preserves its stored edges. A stale revision or a replacement list containing a retired input rejects the entire write. The next request for D03 follows the saved dependencies and picks up any user rules on that path.
+
+Quotations can also outlive their original scope. Suppose D03 carries a user rule. An edit of D02 retires D03, then an edit of D01 retires D02. The [constraint recovery test](../tests/constraint_route.py) follows the rule to the review on D01 after a restart. The retirement records determine where to open the review. The dependencies at the time of the first edit determine where the quote can go. A later change of parent cannot add a new candidate. Until Main explicitly resolves the quote it stays out of the active selection.
+
+An edit to D03 can supply the old rule “Lowercase tags” alongside the user's correction “Preserve tag case.” Main needs both while checking dependent choices. When the user continues at the independent D07, the correction stays in chat and the temporary review data drops out of the native selection. If the review was interrupted, **Continue review** builds a new list from the unresolved choices.
+
+The adapter keeps a local checksum of each confirmed delivery. The native hook considers only earlier unpinned additional context named `decision_context`, `decision_event` or `decision_continuity`. The turn, type and exact data must match. It checks up to 4,096 candidates against the most recent 4,096 delivery records. User messages, tool results with a call ID, summaries and unrecognized entries stay in the request. Full conversation mode uses the original history. The [edit test](../tests/continuity.py) and [interrupted review test](../tests/reconnect.py) inspect these requests across restarts.
+
+### Editing a previous prompt
+
+With focus in chat and the editor empty, press **Esc** twice. Select a prompt with **← →** and press **Enter** to edit it. Codex rewinds to just before that prompt. Files, decisions, notes and the working position stay in place.
+
+The adapter asks the current App Server for turn IDs from the newest turn back to the selected prompt. It requests no message bodies. After Codex confirms the rewind, the graph stops using excerpts and quoted constraints from those turns. An affected **Ask once** card remains available locally. Its next selection carries the status `reverted` and leaves out the question and answer. Earlier material still follows the usual scope and version checks.
+
+If the withdrawn input replaced “Keep exports uncompressed” with “Always zip the archived exports,” the graph can restore the original rule. It follows the recorded changes to that rule back to the last surviving source, including changes to just one branch. The restored text keeps its original version for matching replies. Its write revision advances so an old tool call cannot overwrite it.
+
+A failed rewind changes nothing. While tracking is on, if the server cannot confirm the whole range, the adapter withdraws only the edited turn and shows a notice. Restoring an older quote requires a saved record of the change. The [rewind test](../tests/rewind.py) checks the next request and a second one after compaction and restart.
+
+### Returning from stock Codex
+
+You can edit an earlier prompt in stock Codex or while the graph is read-only. The next time you resume the thread with the graph launcher, the adapter checks the source turn IDs for saved quotes, edits, discussions and replies. The check asks for turn headers only. It stops as soon as it finds all the sources. A trial can inherit quotes and discussions without their original conversation. Those sources belong to the parent and stay in the trial.
+
+If any source is missing, the adapter reads the full list of IDs in both directions. Both lists must agree. The resumed thread and local evidence must still match the check. Otherwise the graph stays read-only for that session. Resume again to retry. After `/decisions off`, the adapter waits for `/decisions on` before saving any changes. The [return test](../tests/offline_rewind.py) checks both paths with the official CLI.
+
+### Forking a conversation
+
+An ordinary `/fork` copies the current map. A client can also ask the App Server to fork before a specific turn (`beforeTurnId`) or through it (`lastTurnId`). In that case the child keeps the project's decisions, notes and work position. It applies the same rule as a rewind to earlier answers, discussions and quoted constraints. The parent remains unchanged.
+
+For a fork at an earlier turn, the adapter checks the parent's turn IDs and the local database version before copying. If the boundary cannot be verified or the map changes during the check, the fork opens with Codex history alone. Use `/decisions on` there to start a fresh map. The [fork test](../tests/partial_fork.py) exercises both boundaries with the real App Server. The [history tests](../tests/history.py) also cover concurrent edits.
+
+### Reading a long dependency path
+
+A request can contain the text of D03, an ID for D02 and no entry for D01. `status: "read_details"` marks an ID whose text did not fit. `omitted_count` counts decisions that did not fit even as IDs. When either occurs, the adapter supplies a `decision_cursor`. Main can send `{"decisions":[],"decision_cursor":"…"}` to `record_decision` to read D01 and D02 in prerequisite order. An unrelated D04 stays out, even if a navigation link connects it to D03.
+
+Each page returns `choices` and `decision_total`, the number of missing entries across all pages. Pending choices keep their review markers. Members of a cycle share a `cycle` ID. A long list of direct inputs can continue in `more_dependencies` under the same ID until `dependency_count` is reached. Pages carry up to 12 entries within 8 KiB. Continue with the returned `decision_cursor` until absent. Read user rules separately with `intent_cursor`.
+
+The [page reader](../plugin/context_pages.py) retains ordered references for the active turn. A new path takes effect when Codex consumes the input. A map change, a thread switch or the end of the turn invalidates old cursors. The [long path test](../tests/decision_budget.py) uses 144 interleaved decisions to check that every missing choice arrives exactly once after compaction and resume.
+
+### Inspecting pending choices
+
+Suppose D07 is a report and D01 changed the train/test split. The next request can include this marker on the report.
+
+```json
+{"id":"D07","revision":2,"status":"needs_review","review_from":"D01"}
+```
+
+Main can call `record_decision` with `{"decisions":[],"review_cursor":"…"}` to inspect pending choices on the selected paths. Each page returns `pending` in prerequisite order and a `pending_total`. Each entry carries `previous_decision` for comparison and the current dependency IDs. The same page limits and cursor lifetime apply. Open the full review to see what happened to branches outside the selection.
+
+In the [terminal test](../tests/review_path.py), four of five affected choices lead to D07. Main reads those four after compaction and restart. Opening **Review from D01** on D07 shows all five. Continuing that review lets Main check the other branch too. Reading a page alone leaves the working position, decision statuses and quotation scopes unchanged.
+
+## Notes and discussions
+
+For a note C02 attached to C01 under D04, selecting C02 brings in C02, C01 and the decisions starting at D04. Selecting D04 alone brings in neither note. Pass an optional mapping of IDs to `Material(owner, parent, sources, turn)` as `material` to `select_context`. Traversal stops at an owner boundary. A decision under review contributes only its status.
+
+**Ask once** records the path version of each decision used for the question. If any of those paths has changed, a new selection includes the question with `reply_status: "outdated"`. The original answer remains available locally. Earlier answers without saved versions carry `unverified`. Trials check inherited answers against the trial's own decisions.
+
+A follow-up inherits the sources of current answers along its selected path. Suppose the report and scoring cards jointly led to a session score, then a follow-up proposed the column name `session_score`. Switching to participant scoring invalidates both answers. Checking the score's version adds no extra notes or decisions to the report. A question asked after the change sees the old answer's status and does not inherit its obsolete sources.
+
+In native mode, a completed one-off answer belongs to the discussion card. The host can keep the original turn when present and use the linked answer as a fallback. After compaction, the saved answer travels with the card. A turn that also changed a decision keeps its ordinary decision attribution. Portable mode leaves the host transcript intact.
+
+Ordinary replies on a note path carry a `targets` mapping from the cards in the delivered request to their versioned decisions. A reply to C01 can appear on its child C02. A sibling of C01 has a different path, even when both notes belong to D04. For a reply about two notes, either note can keep the existing reply in view. Recovering its excerpt after compaction requires both notes. Earlier records without targets keep their original decision-level scope.
+
+Complete cards share the request budget with decisions and user rules. When a packet has `omitted_material_count`, pass `decisions=[]` and its `material_cursor` to `record_decision`. Each page carries up to 12 entries within 8 KiB. Follow the returned cursor until absent. A long answer has a `reply_parts` count on the question and numbered `reply_part` entries under the same ID. Local storage keeps up to 16,000 characters of a reply and flags longer answers with `reply_truncated`. A changed card invalidates its pending page. The [material test](../tests/material_budget.py) follows 24 notes and an answer through compaction, restart and a change to the split.
+
+## User intent
+
+Main can associate a short, exact quotation with specific decisions or the project. For example, the user may require “Score every participant equally” while leaving the split strategy open. This requirement belongs in `user_intent` and the split choice belongs in `choices`. The launcher checks ordinary text against both the input sent by the client and the user item Codex reports for that turn. A confirmed edit can also supply its own correction.
+
+When you first enable tracking in an existing conversation, Main gets one opportunity to recover earlier constraints it can already quote exactly. The invitation survives a restart or a rejected input. It starts when Codex delivers the first ordinary input and expires on the next delivered input, at the end of the turn or when leaving the thread. Re-enabling an empty or cleared map cannot renew it.
+
+For example, Main can send `{"decisions":[],"intents":[{"quote":"Score every participant equally.","nodes":[1],"source":"history"}]}`. The local adapter checks up to four pages of 32 recent turns in the same thread. It uses the newest completed match, then reads the original item by ID. A quote must occur inside a single plain user message. Tool output, summaries, commands, attachments and interrupted turns cannot supply evidence. The adapter chooses the source turn and returns no history pages to Main. The lookup runs only when Main proposes an earlier quote. If the host lacks the read APIs, the check exceeds two seconds or a quote fails verification, Main can retry the batch without that quote. The [late start test](../tests/late_start.py) checks original turn IDs, branch scope, restart, compaction and clear.
+
+A write can include decisions and quotations in one transaction. Updates and retirement require the current intent ID and revision. Read all active quotes with `decisions=[]` and `after_intent_id=0`. Each page holds up to 12 complete quotations within 4 KiB. Continue from `next_after_intent_id` until absent. The model chooses scope and must recognize when a later instruction supersedes an older one. Exact text matching alone cannot check that judgment.
+
+The local SQLite database stores the selected quotations, scope, source turn and revision. Changes to a rule retain its previous quote, scope and source locally for [prompt edits](#editing-a-previous-prompt). After compaction, scoped intent takes precedence over the legacy recent-message fallback. Original user messages are retained in native history as provided by Codex. A projected view is a working context, with no access-control boundary.
+
+### When the rules exceed the context budget
+
+Imagine a validation table and a test table with different metrics. Their combined report should carry both scoring rules even after you add a long list of project requirements. The selector takes one reference per scope each round, starting with the project, then the working cards, then their prerequisites in order of distance. It keeps the host's order within each scope. A shared reference appears once. This order allocates space and gives no rule authority over another.
+
+The renderer adds whole quotations that fit. It counts UTF-8 bytes and reserves room for the host's XML delimiter escapes. When it skips an entry, it can still include a shorter one later. The graph preview uses the same calculation without fetching extra pages.
+
+An incomplete packet has `omitted_intent_count` and an `intent_cursor`. Main can pass the cursor to `record_decision` with `decisions=[]` and no other fields. The result contains only the remaining rules for that packet, up to 12 at a time within 4 KiB. Follow the latest page's `intent_cursor` until absent. The tool returns numeric IDs for updates and preserves the original scope and revision.
+
+The adapter holds the remaining references in memory. Moving the graph cursor leaves them alone. A new selection delivered to the turn, a map revision, a thread change or the end of the turn expires them. An edit's continuity data can have a separate cursor for the affected branches. The [budget test](../tests/context_budget.py) uses a real CLI and a scripted provider to check a join before and after compaction, retrieve every remaining quote and reject a cursor from a previous turn.
+
+### Rules for a rewrite in chat
+
+In the [two-report example](validation/README.md#which-report-gets-the-rule), Main changes the split at D01 while D02 owns the validation rule. The normal selection ends at D01. To check D02, Main reads the `review_id` returned by the rewrite with `decisions=[]`, even when the preview already lists every pending choice. If any rules apply, the result includes an `intent_cursor`.
+
+Follow that cursor alone with `decisions=[]`. Each page carries the review ID. The list covers the project, the rewritten choice, the choices still pending in that review and their current prerequisites. A confirmed choice can still contribute a rule while a pending choice depends on it. The [file list](#finding-files-on-a-long-path) has a narrower scope.
+
+```json
+{"review_id":42,"intent_total":1,"intents":[
+  {"id":7,"revision":2,"quote":"Give each window equal weight.","nodes":[2],"other_node_count":1}
+]}
+```
+
+Only matching owners appear in `nodes`. Here one more card shares the quote. To change D02 alone, include `nodes:[2]` with the rule's ID and revision. Distinct quotations keep their own IDs even if the visible text and nodes match. Project rules use `project:true`.
+
+Read the review again after changing a choice or quote. The cursor covers only that review in the current turn. **Continue review** in the graph can also retrieve the current rules this way. For quotations awaiting a new scope, use [the detached quote lookup](#when-a-scope-retires).
+
+A [new or revised rule](validation/README.md#changing-a-shared-rule-during-review) advances the revision of each pending choice that uses it. The same check runs on removal, restoration and transcript rewind. Project rules reach every open review. A rule scoped to a card reaches that card and its live dependents. The adapter compares each quote's text version on each card, so editing one branch of a shared quote preserves reads on the other branch. Choices explicitly settled in the same call keep their outcomes.
+
+### Changing one branch of a shared rule
+
+Suppose I01 says “Report participant-macro F1.” on both validation (D01) and test (D02). A combined report (D03) depends on both. The user then writes “For validation only, report window-level F1.” Main supplies the new quote and just the affected node.
+
+```json
+{"decisions":[],"intents":[{"id":1,"revision":1,"nodes":[1],"quote":"For validation only, report window-level F1."}]}
+```
+
+| Next selection | Effective metrics | Previous replies eligible for native recall |
+| --- | --- | --- |
+| D01 | Window-level F1 | The prior validation analysis is out of date. |
+| D02 | Participant-macro F1 | The test analysis still applies. |
+| D03 | Each metric with its own scope | The test analysis still applies. The comparison needs an update. |
+
+The new metric gets its own ID and source turn. The original keeps its ID, source and wording on D02. Its write revision advances so a stale edit cannot overwrite it. The adapter tracks the original text revision separately to keep the version of the test path stable. The tool returns both references in `saved_intents`, with the remaining scope under `retained`. If that scope already has an identical quote, the adapter reuses its reference.
+
+To withdraw only the D01 part of a shared rule, use `{"id":1,"revision":1,"nodes":[1],"retire":true}` against the initial revision. Omitting `nodes` retires the entire quote. A partial change takes the node IDs directly assigned to the quote. To replace the entire scope, Main can retire the previous rule and record a fresh quote in one transaction. The [branch test](../tests/branch_intent.py) exercises chat input, an edit in the graph, compaction and restart.
+
+### Withdrawing a requirement
+
+Suppose an early reply reports 341 excluded windows. Later the user sets a cutoff for both validation and audit. After the user drops the validation cutoff, the list of active validation rules looks just as it did before either instruction. Reusing the first count could give the wrong answer.
+
+Main can quote the withdrawal from the current user message.
+
+```json
+{
+  "decisions": [],
+  "intents": [{
+    "id": 1, "revision": 1, "nodes": [1], "retire": true,
+    "release_quote": "Drop the five-second cutoff for validation only."
+  }]
+}
+```
+
+The adapter checks up to 240 consecutive characters against one plain user message. Omit `release_quote` when the user supplied no suitable wording. This field applies only to a live rule. A placement or a release in a detached quote review has its own evidence.
+
+The [validation request](../tests/release_history.py) carries a separate historical record.
+
+```json
+{
+  "released_intent": {
+    "id": "I01",
+    "nodes": ["D01"],
+    "release_quote": "Drop the five-second cutoff for validation only."
+  }
+}
+```
+
+The newest applicable withdrawal appears in `released_intent`. Further withdrawals follow in `earlier_releases`, newest first. The selector groups shared notices by change and lists only owners in scope. A project withdrawal uses `project: true`. Active quotations get the available space first. If the wording would have to be cut short, only the ID and scope appear when they fit. A joined request can still carry I01 in `user_intent` for D03, the audit. A withdrawal grants no permissions.
+
+Reinstate the exact five-second rule for D01 and the earlier withdrawal disappears there. The same wording on a different node or at project scope has its own history. Dropping the rule again replaces the previous notice for that text and owner. A different withdrawn rule on D01 still appears. The adapter uses the previous wording locally for exact comparison and leaves it out of the withdrawal record sent to Main.
+
+Each affected path version includes the last release at each of its prerequisites, including its own card. The audit keeps its original evidence. A native rewind that removes the withdrawal restores the earlier version, subject to the surviving source turns. Older databases that lack explicit release records retain their existing version history. The adapter never guesses a withdrawal from a missing quotation.
+
+Native summaries and user messages remain in the transcript. Native composition excludes superseded, versioned replies from the selected path and from recall after compaction. Portable mode preserves the host's chat history. Both modes include the withdrawal in the graph context.
+
+### When a scope retires
+
+Suppose D04 specifies a report format and depends on D02, the scoring rule. Retiring D04 can leave “Score every participant equally” without a scope. A quote attached to another live card stays there. If its last card retires, the quote leaves ordinary projections and appears in `intent_review` for that edit. The receipt survives an interrupted turn. It carries historical evidence only.
+
+The selector walks the original dependency paths in each direction separately. It stops at the first live card on each path. This excludes siblings, links, work origins and newly added edges. Choices awaiting correction or review are ineligible until resolved. If the same card is edited again, its latest review can still resolve earlier quotes using each original dependency path.
+
+A report can join an open review after the original edit. For a report missing from the original list, the adapter uses its inputs when the withdrawal brought it into the review. It records the range of events for that batch. Later changes to the graph cannot add new candidates. Main can use `decisions=[]`, the active `review_id` and `after_intent_id=0` to read a page and refresh the candidates.
+
+The [candidate comparison test](../tests/compare_candidates.py) starts with 54 possible homes for “Give each participant one vote.” After a restart, the user opens the review from D55. Its new wording describes the participant score. On **Continue review**, `decision_continuity.opened_from` carries that card's ID, revision and current text if it still qualifies. This identifies the viewing position. The rule stays pending.
+
+To compare the choices for I01, Main can call `record_decision` with the active review ID and the quote ID.
+
+```json
+{"decisions":[],"review_id":72,"candidate_page":{"intent_id":1}}
+```
+
+Each page contains up to 12 current choices within 4 KiB. Their `relation` describes the original path from the retired scope to each `prerequisite` or `dependent`. A feedback loop or several lost inputs can put a card in `both` directions.
+
+| To read | Send with `decisions=[]` and the active `review_id` |
+| --- | --- |
+| More choices for this quote | Copy `next_candidate_page` into `candidate_page`. A preview with over 32 candidate IDs also supplies this continuation. |
+| More quotes | Copy `next_after_intent_id` into `after_intent_id`. |
+
+After a graph change or restart, start the comparison again with just the quote ID in `candidate_page`. When Main moves a rule, the adapter rechecks eligibility and the revisions of the targets Main inspected in this review. If another session edited one of those targets, Main must read its current wording before retrying. Changes to other branches leave the move available.
+
+To preserve the quote on D02, Main sends `{"decisions":[],"intents":[{"id":1,"revision":1,"nodes":[2]}]}`. The host verifies the receipt against the active edit or review, checks the candidates, keeps the original source turn and increments the quote's revision. A decision and quote can change in the same transaction. Main can explicitly retire an obsolete quote or leave it unresolved for a later review. See the [end-to-end example](../tests/reconnect.py).
+
+Main can also return to ordinary work first. A working path with eligible neighbors gets a `recoverable_count` and a `recovery_cursor`. The quote stays out of `user_intent`. In the [report example](../tests/recover_rule.py), the user confirms D03 after its metric retires. D03 can now carry the weighting rule.
+
+1. Main calls `record_decision` with `{"decisions":[],"recovery_cursor":"…"}`. Each page contains up to 12 historical quotes in 4 KiB. A quote with more than 32 eligible neighbors continues on another page. Each entry includes `previous_quote`, its ID, revision and candidate IDs on the selected paths.
+2. If the rule still applies to D03, Main sends `{"decisions":[],"restore_cursor":"…","intents":[{"id":1,"revision":1,"nodes":[3]}]}`. The cursor comes from the page listing D03. A portable work lookup also requires its current `work_cursor` on the write.
+3. The adapter verifies the current work, map and page, then moves the exact quote. The next selection includes it on D03. A changed map requires a fresh read. Changes to the wording, withdrawal and moves outside the selection stay in the full review.
+
+### Recovering a rule on separate paths
+
+In the [two-report example](../tests/shared_recovery.py), the validation metric D02 and test metric D06 carry the same instruction. Once both retire, the last retirement opens a single review. Each metric contributes its own original prerequisites and dependents. In a full comparison, `replaces` lists the retired IDs each candidate can cover. A shared prerequisite can cover both. A hidden or unverifiable review supplies no candidates.
+
+On the validation path, a local read returns the original quote and only the selected candidates. Placing the quote on D01 returns a new reference with `pending: true`. The outstanding reference keeps its ID, advances its revision and follows the last retirement among its remaining paths. Both references retain the original user message as evidence. If the remaining review cannot be reached, the write rolls back.
+
+If the exact quote already covers the destination, the adapter reuses that reference and its evidence. Rewinding a placement restores the former scope and removes only references created by that placement.
+
+### Resolving different outcomes in one review
+
+Suppose the validation report D01 still needs participant weighting and the test report now gives per-window counts. The original metrics were D02 and D06. In the full review, Main can inspect either metric by pairing its former ID with the quote ID.
+
+```json
+{"decisions":[],"review_id":72,"candidate_page":{"intent_id":1,"former_id":6}}
+```
+
+`former.previous_decision` gives the wording before the change. The page lists only D06's eligible neighbors, even when another path has many more choices. An empty list still lets Main check the old decision. Each continuation belongs to that quote and path. A candidate's `replaces` field lists all the former nodes a move would cover.
+
+| Intended outcome | Item in `intents` |
+| --- | --- |
+| Drop test, leave validation pending | `{"id":1,"revision":1,"retire":true,"nodes":[6]}` |
+| Restore validation, leave test pending | `{"id":1,"revision":1,"nodes":[1]}` |
+| Restore validation and drop test together | `{"id":1,"revision":1,"nodes":[1],"retire_nodes":[6]}` |
+
+Each row starts at revision 1. A release names former nodes. A move names live candidates. Omitting `nodes` with `retire:true` releases the whole quote. The adapter rejects a move that also releases a path its destination would cover. It checks the source records, the live review, the quote revision and inspected destinations before committing the change.
+
+If a release leaves work pending, `review_from` identifies the decision hosting the remaining review. For a combined move and release, `retained` carries that information. A local `restore_cursor` only supports placement. See the [terminal walkthrough](../tests/resolve_paths.py) and [three-path cases](../tests/intent_resolution.py).
+
+### Trials and merges
+
+The [trial adapter](../plugin/trials.py) saves the selected roots and decision versions when you draft an alternative. At first launch it takes the prerequisite closure of those roots in the saved map. The trial receives current project quotations and the intersection of each live quotation's scope with that closure. Each keeps its source turn and revision. Clearing the original map prevents an older proposal from importing constraints from the new map.
+
+Each selected discussion can have answer sources outside that closure. At launch the adapter checks the saved answer against the original project's current paths and the saved decisions under current rules. It translates matching versions into the trial's narrower scope. A mismatch keeps the answer unavailable even if dropping an outside rule would make its old version match again. The proposed alternative and subsequent trial edits can invalidate answers independently.
+
+Merge preview compares constraints on each side with the inherited IDs, revisions and scopes. It also checks which answers on the original paths would be outdated under the proposed changes. Applying the merge rechecks these results before staging files. Trial-only quotations and discussions stay in the trial.
+
+The review receipt stores the original card IDs, including notes and discussions. The adapter resolves those paths in the original thread on delivery or retry. After review, ordinary prompts use the saved working selection. See the [trial tests](../tests/alternatives.py) and the [CLI merge scenario](../tests/trial_context.py).
+
+Run the merge scenario again with `--rewind` to compare two histories. Both end with the same active requirements. An explicit withdrawal leaves the earlier scoring answer out of the merge. Editing the transcript to remove both the requirement and its withdrawal restores that answer. In both runs, the separate answer about participant groups remains out of date.
 
 ## Following new work
 
-`follow_work(parents, work, created)` computes the next working position independently of the host. The host passes only live decisions created from this selection during a successful normal turn. An empty working position stays empty. Temporary questions, edits and reviews never advance it. The adapter saves the result at the turn boundary, alongside any reply attribution, after checking that the user's selection still matches.
+`follow_work(parents, work, created)` computes the new tips from live decisions created on the current path. The host uses them to prepare the next request during ordinary work. At the end of a successful turn it checks the saved position again, then commits the new tips alongside any reply attribution. Temporary questions, edits and reviews never advance it.
+
+The [overlap test](../tests/branch_input.py) starts at D03 after compaction. Main records D05 with D01 as a prerequisite. D03 supplied the starting point.
+
+| When | Working position | Main input | Paths in that input |
+| --- | --- | --- | --- |
+| User asks for the check | D03 | D03 | `cohort.md` |
+| Main records D05 | D03 | D05, D01 | `settings.py` |
+| Main applies a patch | D03 | D05, D01 | `settings.py` |
+| Next turn after success | D05 | D05, D01 | `overlap.py`, `settings.py` |
+
+Native mode selects the new paths on the next model request. In portable mode a successful write with a confirmed working selection returns an updated `decision_context` when a branch opens. Earlier packets can remain in the transcript. The latest one takes precedence. A portable goal’s `work_cursor` still checks the saved position. Both modes use the usual budgets and page cursors.
+
+For the rest of a joint request the host passes `keep_unrelated=True` so that every explicitly selected input stays available. A reply can use material seen before the branch appeared. Its history entry keeps the original sources too. After compaction, D05 alone can recover the patch path but cannot retrieve an excerpt shared with D03.
 
 The function finds terminal groups among the new decisions by walking their explicit prerequisites. It keeps parallel tips in creation order and treats a cycle as one group. If new paths include some working decisions as prerequisites, the other parallel working decisions stay selected. If none do, the new tips replace the original working decisions. Selected notes and discussion cards remain attached. A work origin identifies where a new decision came from and adds no prerequisite of its own.
 
+On a fresh graph, the host seeds the first selection with that turn's own decisions. An explicit **Use full conversation** stores an empty selection and prevents this initial step, including after resume.
+
 ## Graph preview
 
-The [Context panel](../plugin/preview.py) passes the cursor and explicitly selected cards to the same `Composer.plan` used for native requests. It shows the ordered decisions that fit the host budget, including review and ID-only markers. The comparison uses the saved working position as its baseline. Moving the cursor leaves the working position, active turn and cached request intact.
+The [Context panel](../plugin/preview.py) passes the cursor and explicitly selected cards to the same `Composer.plan` used for native requests. It shows the ordered decisions that fit the host budget, including review and ID-only markers. The workspace compares a preview with the latest active branch, or the saved position between turns. `/decision`, arrow movements and **Esc** leave the working position, active turn and cached request intact. The next ordinary instruction commits the preview, even if the user recalled that instruction from input history.
+
+The [input adapter](../plugin/inputs.py) snapshots the selection at `turn/start` or `turn/steer`. It matches the response ID, turn and a short-lived digest of each text part to the thread's completed user message. Only then can the selection change the running turn. A rejected request or an undelivered steer leaves the saved position alone. The host discards unmatched receipts at turn completion or disconnect.
+
+When a steer changes paths, earlier decisions keep their original source cards. The next request builds a fresh context. Only decisions created on the new path can advance that selection. A later explicit **Work from here** still takes precedence for future inputs. The [terminal test](../tests/steer.py) checks both submitted steers and editable queued drafts against requests received by the provider.
 
 The panel uses the last known window size or the host default until the first request. It caches a local snapshot of up to 4,096 indexed replies while the graph is open. Estimates refresh after an indexed turn completes or the compaction epoch changes. Recall needs a known epoch and counts candidate excerpts that fit the budget. The native host checks which replies are actually present before applying the plan. Portable mode shows chat-only composition with the full history.
 

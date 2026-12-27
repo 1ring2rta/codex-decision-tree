@@ -1,0 +1,537 @@
+"""Cell geometry and the saved versus prospective context on the live map."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
+from bridge import Bridge
+from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
+
+ANSI = re.compile(r"\x1b\[[\d;]*m")
+
+
+class WorkspaceLayout(unittest.TestCase):
+    def setUp(self):
+        home = TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.ui = ui = Panel(Mock(), graph_native=True)
+        ui.bridge = bridge = Bridge(Path(home.name), ui)
+        bridge.experimental = bridge.native = True
+        bridge.select(str(uuid4()))
+        ui.command("on")
+        self.view, self.board, self.composer = ui.project, ui.board, ui.composer
+        self.board.organize = False
+
+    def screen(self, rows, cols):
+        lines = self.view.workspace_lines(rows, cols)
+        self.assertEqual(len(lines), rows)
+        plain = [ANSI.sub("", s) for s in lines]
+        for s in plain:
+            self.assertEqual(sum(map(width, s)), cols, s)
+        return "\n".join(plain)
+
+    def fork(self):
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=text,
+                        title=title,
+                        reason="Why",
+                        impact="Result",
+                        depends_on=parents,
+                        links=[5] if n == 2 else [],
+                    )
+                    for n, (text, title, parents) in enumerate(
+                        [
+                            ("Split by participant.", "Validation", []),
+                            ("Fit a classifier.", "Model", [1]),
+                            ("Report accuracy by subject.", "Metrics", [2]),
+                            ("Share validation predictions.", "Export", [2]),
+                            ("Use the original labels.", "Labels", []),
+                        ],
+                        1,
+                    )
+                ]
+            )
+        )
+        self.composer.use([3, 4])
+
+    def test_saved_fork_and_browsing_use_distinct_contexts(self):
+        self.fork()
+        v, c = self.view, self.composer
+        with patch.object(c, "history", wraps=c.history) as read:
+            # The graph gets twelve lines above the prompt at 80 × 24,
+            # with the last column reserved against terminal auto-wrap.
+            screen = self.screen(12, 79)
+            self.assertIn("5 pending", screen)
+            self.assertIn("Working · D03 + D04", screen.splitlines()[0])
+            self.assertIn("Context   D03 D04 D02 D01", screen)
+            self.assertIn("Report accuracy by subject.", screen)
+            self.assertIn("Share validation predictions.", screen)
+            self.assertEqual(v.node, 3)
+            v.key(LEFT)
+            preview = self.screen(27, 148)
+            self.assertIn("Preview", preview)
+            self.assertIn("Working · D03 + D04", preview)
+            self.assertRegex(preview, r"Depends on +D01")
+            self.assertRegex(preview, r"Feeds +D03 D04")
+            self.assertRegex(preview, r"Related +D05")
+            self.assertIn("− D03 D04", preview)
+            self.assertEqual(v.context_preview.summary.order, (2, 1))
+            self.assertEqual(c.work, (3, 4))
+            self.assertEqual(read.call_count, 1)
+        self.assertFalse(self.ui.bridge.writer)
+
+    def test_clear_and_undo_cover_a_project_release_before_the_first_card(self):
+        b, c = self.board, self.composer
+
+        def withdraw(ref):
+            text = "Apply a cutoff."
+            drop = "Drop the cutoff."
+            b.record(
+                dict(decisions=[], intents=[dict(quote=text, project=True)]),
+                turn=f"start-{ref}",
+                texts=(text,),
+            )
+            b.record(
+                dict(
+                    decisions=[],
+                    intents=[dict(id=ref, revision=1, retire=True, release_quote=drop)],
+                ),
+                turn=f"drop-{ref}",
+                texts=(drop,),
+            )
+
+        withdraw(1)
+        initial = c.project_only(128000)
+        self.assertEqual(initial["released_intent"]["id"], "I01")
+        self.view.ask_clear()
+        self.assertIn(
+            "Clear project requirements and withdrawal notices",
+            "".join(self.view.render(25, 148)),
+        )
+        self.view.key("y")
+        self.assertFalse(c.project_only(128000))
+        with self.assertRaisesRegex(ValueError, "Nothing to clear"):
+            self.view.ask_clear()
+        self.view.undo()
+        self.assertEqual(c.project_only(128000), initial)
+        self.view.ask_clear()
+        self.view.key("y")
+        withdraw(2)
+        with self.assertRaisesRegex(ValueError, "freshly cleared"):
+            self.view.undo()
+        self.assertEqual(c.project_only(128000)["released_intent"]["id"], "I02")
+
+    def test_change_to_requirements_while_clear_is_open_preserves_the_new_state(self):
+        self.fork()
+        self.view.ask_clear()
+        text = "Keep the originals."
+        self.board.record(
+            dict(decisions=[], intents=[dict(quote=text, project=True)]),
+            turn="update",
+            texts=(text,),
+        )
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.view.key("y")
+        self.assertEqual(self.board.intents[1]["quote"], text)
+        self.assertEqual(len(self.board.rows), 5)
+
+    def test_split_rules_change_the_preview_with_no_extra_graph_rows(self):
+        self.fork()
+        v, c, board = self.view, self.composer, self.board
+        old, new = "Use per-subject scores.", "Use per-window scores."
+        original = self.screen(25, 148)
+        board.record(
+            dict(decisions=[], intents=[dict(quote=old, nodes=[3, 4])]),
+            turn="start",
+            texts=(old,),
+        )
+        self.assertIn("D03+D04  " + old, self.screen(25, 148))
+        board.record(
+            dict(decisions=[], intents=[dict(id=1, revision=1, quote=new, nodes=[3])]),
+            turn="next",
+            texts=(new,),
+        )
+        both = self.screen(25, 148)
+        self.assertIn("D03  " + new, both)
+        self.assertIn("D04  " + old, both)
+        self.assertIn(old, both)
+        self.assertIn(new, both)
+        self.assertEqual(original.count("╭"), both.count("╭"))
+        self.assertIn("I01→D04", self.screen(12, 79))
+        v.select(4)
+        other = self.screen(25, 148)
+        self.assertIn(old, other)
+        self.assertNotIn(new, other)
+        self.assertEqual(c.work, (3, 4))
+
+    def test_withdrawal_in_context_does_not_display_an_old_rule_on_that_path(self):
+        self.fork()
+        board = self.board
+        old = "Use per-subject scores."
+        board.record(
+            dict(decisions=[], intents=[dict(quote=old, nodes=[3, 4])]),
+            turn="start",
+            texts=(old,),
+        )
+        board.record(
+            dict(
+                decisions=[], intents=[dict(id=1, revision=1, retire=True, nodes=[3])]
+            ),
+            turn="release",
+            texts=("Drop the metric rule on the report.",),
+        )
+        joined = self.screen(25, 148)
+        self.assertIn("Withdrawn  I01 · D03", joined)
+        self.assertIn("D04  " + old, joined)
+        self.view.select(3)
+        report = self.screen(25, 148)
+        self.assertIn("Withdrawn  I01 · D03", report)
+        self.assertNotIn(old, report)
+        self.view.select(4)
+        self.assertNotIn("Withdrawn", self.screen(25, 148))
+        self.assertEqual(self.composer.work, (3, 4))
+        self.assertFalse(self.ui.bridge.writer)
+
+    def test_rule_counts_separate_hidden_text_from_off_request_pages(self):
+        self.fork()
+        texts = tuple(f"Use row {n}." + "字" * 135 for n in range(8))
+        self.board.record(
+            dict(decisions=[], intents=[dict(quote=t, project=True) for t in texts]),
+            turn="seed",
+            texts=texts,
+        )
+        self.composer.last_window = 32000
+        compact = self.screen(12, 79)
+        self.assertIn("Rules 1/8", compact)
+        self.assertIn("I01→All", compact)
+        full = self.screen(25, 148)
+        self.assertIn("1/8 in context", full)
+        self.assertIn("1 shown · 7 more on request", full)
+        self.assertNotIn("Use row 1.", full)
+        self.assertNotIn("intent_cursor", full)
+        self.assertFalse(self.composer.native_pages or self.composer.input_pages)
+        self.composer.last_window = 8192
+        self.assertIn("Rules 0/8", self.screen(12, 79))
+        self.assertNotIn("I01→All", self.screen(12, 79))
+        request = self.composer.project("turn", 8192)["context"]
+        self.assertEqual(request["omitted_intent_count"], 8)
+        self.assertIn("intent_cursor", request)
+        self.assertNotIn("user_intent", request)
+
+    def test_review_and_offscreen_links(self):
+        self.fork()
+        self.board.correct(self.board.rows[1], "Use a new validation split.")
+        self.view.select(2)
+        text = self.screen(18, 80)
+        self.assertIn("3 to review", text)
+        self.assertIn("Review from D01", text)
+        self.assertIn("Related D05", text)
+        self.view.select(1)
+        self.assertIn("Review   3 pending", self.screen(18, 80))
+
+    def test_pending_note_opens_the_source_without_committing_its_preview(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        note = v.parts.add(3, b.rows[3], "Check coverage by age")
+        b.correct(b.rows[1], "Keep households in a single fold")
+        v.select(note)
+        ui.focus = True
+        for height, columns in [(12, 65), (18, 82), (27, 156)]:
+            frame = self.screen(height, columns)
+            self.assertIn("Review from D01", frame)
+            self.assertNotIn("review_cursor", frame)
+        before = (v.node, v.prompt_selection(), self.composer.work, b.seq)
+        ui.key(ENTER)
+        self.assertEqual(v.menu.picker.rows[1][1], "Review from D01")
+        ui.key(DOWN)
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.number, 1)
+        self.assertEqual({r["id"] for r in ui.dialog.pending(ui)}, {1, 2, 3, 4})
+        ui.key(ESC)
+        self.assertTrue(ui.focus)
+        self.assertEqual(
+            before, (v.node, v.prompt_selection(), self.composer.work, b.seq)
+        )
+        self.assertFalse(self.composer.native_pages or self.composer.input_pages)
+        self.assertFalse(ui.bridge.writer)
+
+    def choose_action(self, prefix):
+        menu = self.view.menu
+        for i, (_, name, _) in enumerate(menu.picker.rows):
+            if name.startswith(prefix):
+                menu.picker.index = i
+                self.ui.key(ENTER)
+                return
+        self.fail(f"Missing {prefix}")
+
+    def test_branch_preview_restores_the_whole_join_and_never_commits_it(self):
+        self.fork()
+        b, ui, v, c = self.board, self.ui, self.view, self.composer
+        child = dict(
+            decision="Plot each person", reason="Why", impact="Chart", depends_on=[2]
+        )
+        b.record(dict(decisions=[child]), origins=[4, 3])
+        b.record(dict(decisions=[dict(child, decision="Separate report")]), origins=[3])
+        c.use([3, 4])
+        self.screen(20, 100)
+        ui.focus = True
+        ui.key(ENTER)
+        self.choose_action("Branches from D03 + D04")
+        self.assertEqual(len(v.menu.picker.rows), 1)
+        self.assertIn("D06", v.menu.picker.rows[0][1])
+        ui.key(ESC)
+        ui.key(ESC)
+        self.assertIsNone(v.prompt_selection())
+        v.select(4)
+        v.picks = {3: None}
+        ui.key(ENTER)
+        self.choose_action("Branches from D04 + D03")
+        ui.key(ENTER)
+        self.assertEqual(v.prompt_selection(), (6,))
+        self.assertEqual(c.work, (3, 4))
+        ui.key(ENTER)
+        self.choose_action("Explore project")
+        self.choose_action("Return from branch")
+        self.assertEqual(v.prompt_selection(), (4, 3))
+        self.assertEqual(c.work, (3, 4))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_wide_fork_renders_visible_cards_and_rejects_a_changed_target(self):
+        from board import Board
+
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Plot {i} participants", reason="Why", impact="Chart"
+                    )
+                    for i in range(28)
+                ]
+            ),
+            origins=[2],
+        )
+        ui.focus = True
+        v.select(2)
+        ui.key(ENTER)
+        self.choose_action("Branches from here")
+        self.assertEqual(len(v.menu.picker.rows), 28)
+        for _ in range(20):
+            ui.key(DOWN)
+        for height in (2, 5, 12, 31, 48):
+            output = v.menu.render(height, 55)
+            self.assertEqual(len(output), height)
+            self.assertIn("D13", " ".join(output))
+        other = Board(b.home, b.thread)
+        other.correct(other.rows[13], "Replace the chart")
+        ui.key(ENTER)
+        self.assertIn("Branches changed", ui.message)
+        self.assertEqual(v.prompt_selection(), (2,))
+        self.assertFalse(v.trail)
+
+    def test_join_offers_distinct_reviews_and_rejects_a_stale_menu(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=3, revision=1, depends_on=[2, 5]),
+                    dict(
+                        decision="Average across folds",
+                        reason="Compare reports",
+                        impact="Joint result",
+                        depends_on=[3, 4],
+                    ),
+                ]
+            )
+        )
+        # D01 retains the join. The new edit at D05 is reachable on its
+        # own even though every downstream choice already belongs to D01.
+        b.correct(b.rows[1], "First change")
+        b.correct(b.rows[5], "Second change")
+        ui.focus = True
+        v.select(6)
+        ui.key(ENTER)
+        ui.key(DOWN)
+        ui.key(ENTER)
+        options = v.menu.picker.rows
+        self.assertEqual(
+            [r[1] for r in options], ["Review from D01", "Review from D05"]
+        )
+        ui.key(DOWN)
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.number, 5)
+        self.assertEqual([r["id"] for r in ui.dialog.pending(ui)], [5])
+        ui.key(ESC)
+        self.assertEqual(v.node, 6)
+        ui.key(ENTER)
+        ui.key(DOWN)
+        ui.key(ENTER)
+        ui.key(DOWN)
+        # A different process can replace the edit while actions are open.
+        from board import Board
+
+        other = Board(b.home, b.thread)
+        other.correct(other.rows[5], "Third change")
+        ui.key(ENTER)
+        self.assertFalse(ui.dialog)
+        self.assertIn("review changed", ui.message.lower())
+        self.assertFalse(ui.bridge.writer)
+
+    def test_rule_labels_stay_whole_and_quotes_cannot_control_the_terminal(self):
+        self.fork()
+        quote = "按人汇总。\n\x1b[2J\u202e" + "指标" * 70
+        texts = (quote, *[f"Limit {i}." for i in range(7)])
+        self.board.record(
+            dict(decisions=[], intents=[dict(quote=q, nodes=[3, 4]) for q in texts]),
+            turn="start",
+            texts=texts,
+        )
+        wide = self.screen(27, 148)
+        self.assertIn("D03+D04  按人汇总。", wide)
+        self.assertNotIn("\x1b", wide)
+        self.assertNotIn("\u202e", wide)
+        self.assertEqual(self.board.intents[1]["quote"], quote)
+        for cols in range(32, 81):
+            with self.subTest(cols=cols):
+                text = self.screen(12, cols)
+                line = next(s.strip() for s in text.splitlines() if "Rules" in s)
+                self.assertRegex(line, r"^Rules(?:  I\d\d→D03\+D04)+ \+\d+$")
+                shown, hidden = line.count("→"), int(line.rsplit("+", 1)[-1])
+                self.assertEqual(shown + hidden, len(texts))
+
+    def test_bumping_a_graph_edge_keeps_all_working_tips(self):
+        self.fork()
+        self.screen(12, 79)
+        self.ui.command("")
+        self.ui.key(RIGHT)
+        self.assertEqual(self.view.node, 3)
+        self.assertFalse(self.view.browsed)
+        self.assertIn("Context   D03 D04 D02 D01", self.screen(12, 79))
+        self.assertIsNone(self.view.prompt_selection())
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_short_split_still_shows_focus_and_escape(self):
+        self.fork()
+        self.screen(1, 12)
+        self.ui.command("")
+        self.assertIn("Esc  D03", self.screen(1, 12))
+        self.ui.key(DOWN)
+        for h in (1, 2):
+            screen = self.screen(h, 45)
+            self.assertIn("Esc Chat", screen)
+            self.assertIn("D04  Share validation", screen)
+        self.ui.key(ESC)
+        self.assertIn("Next input · D04", self.screen(2, 45))
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_narrow_resize_and_text_in_unused_rows(self):
+        self.fork()
+        text = "Include a stratified estimate of performance on each held-out subject."
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        id=2,
+                        revision=1,
+                        decision=text,
+                        title="Metrics",
+                        reason="Why",
+                        impact="Result",
+                    )
+                ]
+            )
+        )
+        self.view.select(2)
+        screen = self.screen(20, 40)
+        self.assertIn("subject.", screen)
+        self.assertEqual(screen, self.screen(20, 40))
+        self.assertEqual(self.view.canvas.viewport[3], 1)
+        self.ui.parts.add(2, self.board.rows[2], chr(0x4E2D) * 80)
+        self.view.select(-1)
+        for compact in (False, True):
+            self.view.canvas.compact = compact
+            for rows, cols in ((3, 1), (5, 12), (9, 32), (15, 53), (25, 80), (32, 148)):
+                self.screen(rows, cols)
+                self.assertIn(self.view.node, self.view.canvas.cards)
+
+    def test_empty_map_then_scroll_with_keyboard_and_mouse(self):
+        self.assertIn("No active decisions", self.screen(10, 38))
+        v = self.view
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Step {n}",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[n - 1] if n > 1 else [],
+                    )
+                    for n in range(1, 31)
+                ]
+            )
+        )
+        screen = self.screen(16, 80)
+        bar = v.bar
+        self.assertIn("29–30 / 30", screen.splitlines()[bar.row])
+        v.mouse(0, 0, bar.row, False)
+        self.screen(16, 80)
+        self.assertEqual(v.canvas.origin[0], 0)
+        v.mouse(0, 0, bar.row, True)
+        for key in (RIGHT, RIGHT, LEFT):
+            v.key(key)
+            self.screen(14, 38)
+            self.assertIn(v.node, v.canvas.cards)
+        self.assertEqual(self.composer.work, ())
+
+    def test_tall_terminal_preserves_chat_space_and_stable_split(self):
+        v = self.view
+        height = v.context_preview.workspace_height
+        self.assertEqual(height(v, 110, 245), 7)
+        self.fork()
+        self.assertEqual(height(v, 24, 79), 12)
+        self.assertEqual(height(v, 38, 147), 18)
+        top = height(v, 110, 245)
+        self.assertLessEqual(top, 30)
+        for n in (1, 2, 4, 5):
+            v.select(n)
+            self.assertEqual(height(v, 110, 245), top)
+            self.screen(top, 245)
+            self.assertIn(n, v.canvas.cards)
+        # Another step along a path does not consume more rows.
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Archive results.",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[3],
+                    )
+                ]
+            )
+        )
+        self.assertEqual(height(v, 110, 245), top)
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(decision=f"Choice {i}", reason="Why", impact="Result")
+                    for i in range(20)
+                ]
+            )
+        )
+        self.assertEqual(height(v, 110, 245), 55)
+
+
+if __name__ == "__main__":
+    unittest.main()

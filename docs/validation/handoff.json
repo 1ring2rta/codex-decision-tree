@@ -1,0 +1,65 @@
+{
+  "workspace": "codex-decision-tree",
+  "work": ["publish", "score", "inspect"],
+  "nodes": {
+    "recording": {
+      "kind": "input",
+      "text": "Use the two recorded UCI HAR validation runs. Both predict the same 7,352 windows from 21 participants."
+    },
+    "split": {
+      "text": "Keep each participant in one fold.",
+      "depends_on": ["recording"]
+    },
+    "labels": {
+      "text": "Check the names of the activities against the source data.",
+      "depends_on": ["recording"]
+    },
+    "score": {
+      "kind": "task",
+      "text": "Give every participant the same weight. Report mean accuracy across participants.",
+      "depends_on": ["split"],
+      "links": ["publish"]
+    },
+    "inspect": {
+      "kind": "task",
+      "text": "Check participant 14's walking predictions under each split.",
+      "depends_on": ["labels", "split"]
+    },
+    "approval": {
+      "kind": "review",
+      "text": "Approve the release notes."
+    },
+    "publish": {
+      "kind": "task",
+      "text": "Send the report to the team.",
+      "depends_on": ["score", "inspect", "approval"]
+    }
+  },
+  "holds": {
+    "approval": {
+      "status": "paused",
+      "reason": "The report owner paused publication.",
+      "source": "Example release checklist"
+    }
+  },
+  "access": {
+    "recording": {
+      "citation_only": ["docs/validation/README.md"],
+      "allowed_read": [
+        {
+          "path": "docs/validation/predictions.csv",
+          "sha256": "177962ae04a269c409344a45b11835ac99c3d24e3899e834c0b349be88848ace",
+          "fields": {
+            "participant": "Participant ID",
+            "actual": "Correct activity ID",
+            "window_prediction": "Prediction from a split by window",
+            "person_prediction": "Prediction from a split by person"
+          }
+        }
+      ]
+    },
+    "score": {"write_under": ["reports/scores"]},
+    "inspect": {"write_under": ["reports/errors"]},
+    "publish": {"write_under": ["release"]}
+  }
+}

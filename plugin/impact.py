@@ -1,6 +1,9 @@
 """Read-only impact previews and resumable review receipts."""
 
+from itertools import islice
+
 from graph import Graph, tag
+from components import plain
 from keys import ENTER, ESC, scroll
 from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, prose
 
@@ -17,6 +20,16 @@ def outcome(old, row):
     if not old["value"]:
         return "added"
     return "changed" if row["value"] != old["value"] else "kept"
+
+
+def reference_text(row, *, short=False):
+    """Describe a card outside this review without borrowing pending text."""
+    if not row or row.get("retired"):
+        return "unavailable"
+    if row.get("needs_review") or row.get("correction"):
+        return "pending"
+    value = row["value"]
+    return (short and value.get("title")) or value["decision"]
 
 
 class Page:
@@ -66,26 +79,75 @@ class Page:
 
 
 class Impact(Page):
-    def __init__(self, ui, before, proposed=None, *, back=None):
+    def __init__(self, ui, before, proposed=None, *, back=None, candidate=None):
         self.before, self.proposed = before, proposed
         self.number = before[0]["id"]
+        self.opened_from = (
+            (candidate, ui.board.rows[candidate]["revision"])
+            if candidate is not None
+            else None
+        )
         self.back = back
         super().__init__(
             f"{tag(self.number)}   "
             + ("Review changes" if proposed is None else "Review impact")
         )
-        self.graph = Graph(ui.board.rows)
+        self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
         scope = {row["id"] for row in before}
         self.outside = [n for n in self.graph.timeline if n not in scope]
         self.excluded = [n for n in self.graph.affected(self.number) if n not in scope]
 
     def pending(self, ui):
-        return [
-            ui.board.rows[r["id"]]
-            for r in self.before
-            if r["id"] in ui.board.rows
-            and outcome(r, ui.board.rows[r["id"]]) == "pending"
-        ]
+        owner = self.before[0].get("review_owner")
+        for_review = []
+        for old in self.before:
+            row = ui.board.rows.get(old["id"])
+            if row and (
+                outcome(old, row) == "pending"
+                or (row["id"] == self.number and ui.board.reviews.includes(row, owner))
+            ):
+                for_review.append(row)
+        return for_review
+
+    def constraints(self, ui):
+        if self.proposed is not None:
+            return {}
+        # A stale open dialog cannot inherit the next edit's quotations.
+        row = ui.board.rows.get(self.number, {})
+        span = row.get("review_span")
+        if not span or span[0] != self.before[0].get("review_owner"):
+            return {}
+        return ui.board.pending_intents(self.number)
+
+    def neighbors(self, nodes):
+        """Keep the card that opened the review visible on a wide branch."""
+        if not nodes:
+            return "No eligible card yet"
+        first = self.opened_from[0] if self.opened_from else None
+        shown = list(islice(nodes, 4))
+        if first in nodes:
+            shown = [first, *(n for n in shown if n != first)][:4]
+        extra = len(nodes) - len(shown)
+        return "  ".join(map(tag, shown)) + (f"  +{extra}" if extra else "")
+
+    def paths(self, recovery, paths):
+        """Pair each old choice with its own candidates in the full review."""
+        lines = []
+        for old, choices in paths.items():
+            origin = recovery.former.get(old)
+            if origin is None:
+                lines.append(("Review unavailable", tag(old)))
+            else:
+                lines.append(
+                    (origin.decision, f"{tag(old)}  →  {self.neighbors(choices)}")
+                )
+        space = getattr(self, "cols", 80) - max(len(ids) for _, ids in lines) - 3
+        for title, ids in lines:
+            if space >= 16:
+                yield DIM, f"{fit(title, min(space, 48))}   {ids}"
+            else:
+                yield DIM, title
+                yield DIM, ids
 
     def content(self, ui):
         rows = ui.board.rows
@@ -94,18 +156,62 @@ class Impact(Page):
             yield REVIEW, "This decision is no longer available."
             return
         preview = self.proposed is not None
-        yield DIM, "Previous"
-        yield "", self.before[0]["value"]["decision"]
-        yield ACCENT, (
-            "Proposed"
-            if preview
-            else "Current" + (" · awaiting Main" if top.get("correction") else "")
-        )
+        change = top.get("review_input_change") if not preview else None
+        if change and change.get("changed_results"):
+            names = "  ".join(map(tag, change["changed_results"]))
+            yield DIM, "The cited result changed or is no longer available"
+            yield REVIEW, names
+        elif change:
+            yield DIM, "Inputs changed · current choices"
+            for field, title in (("removed", "Removed"), ("added", "Added")):
+                if ids := change.get(field):
+                    names = "  ".join(map(tag, ids))
+                    if more := change.get("more_" + field):
+                        names += f"  +{more}"
+                    line = f"{title}   {names}"
+                    # Show both sides of a swap without opening either
+                    # card. Another review's wording may still be pending.
+                    space = getattr(self, "cols", 80) - len(line) - 3
+                    if len(ids) == 1 and space >= 16:
+                        text = reference_text(rows.get(ids[0]))
+                        line += "   " + fit(text, space).rstrip()
+                    yield "", line
+        else:
+            yield DIM, "Previous"
+            yield "", self.before[0]["value"]["decision"]
+        title = "Proposed" if preview else "Current"
+        if not preview and top.get("correction"):
+            title += " · awaiting Main"
+        elif not preview and self.number in ui.board.reviews.at_source:
+            title += " · pending"
+        yield ACCENT, title
         yield BOLD, self.proposed if preview else top["value"]["decision"]
-        count = len(self.before) - 1
+        if pending := self.constraints(ui):
+            yield "", ""
+            yield REVIEW, f"User constraints to review · {len(pending)}"
+            recovery = ui.board.recovery
+            for ref, item in pending.items():
+                paths = recovery.paths.get(ref)
+                scope = (
+                    f"{len(paths)} paths" if paths else f"from {tag(item['nodes'][0])}"
+                )
+                yield DIM, f"I{ref:02}   {scope}"
+                for line in plain(item["quote"]).splitlines():
+                    yield "", line
+                if paths:
+                    yield from self.paths(recovery, paths)
+                else:
+                    choices = recovery.relations[ref]
+                    yield DIM, ("Eligible   " if choices else "") + self.neighbors(
+                        choices
+                    )
+        affected, elsewhere = self.before[1:], []
+        if preview:
+            affected, elsewhere = ui.board.reviews.partition(self.number, affected)
+        count = len(affected)
         yield "", ""
         yield REVIEW if count else DIM, f"Downstream review · {count}"
-        for old in self.before[1:]:
+        for old in affected:
             n = old["id"]
             row = rows.get(n) or old
             status = (
@@ -117,10 +223,19 @@ class Impact(Page):
                     else "indirect"
                 )
             )
-            yield REVIEW if status == "pending" else BOLD, f"{tag(n)}   {status}"
-            yield "", row["value"]["decision"]
+            via = old.get("review_via")
+            suffix = f" · via {tag(via)}" if via else ""
+            yield (
+                REVIEW if status == "pending" else BOLD
+            ), f"{tag(n)}   {status}{suffix}"
+            if status != "superseded":
+                yield "", row["value"]["decision"]
         if self.excluded and preview:
             yield DIM, "Already being edited · " + " ".join(map(tag, self.excluded))
+        if elsewhere:
+            yield DIM, f"Other open reviews · {len(elsewhere)}"
+            for row, owner in elsewhere:
+                yield DIM, f"{tag(row['id'])}   Review from {tag(owner)}"
         others = [n for n in self.outside if n not in self.excluded]
         if others:
             yield DIM, f"Outside this review · {len(others)}"
@@ -136,13 +251,10 @@ class Impact(Page):
             )
             for n in ids[:4]:
                 if n in rows and (n in nearby or len(ids) <= 4):
-                    value = rows[n]["value"]
-                    yield DIM, f"{tag(n)}   " + (
-                        value.get("title") or value["decision"]
-                    )
+                    yield DIM, f"{tag(n)}   " + reference_text(rows[n], short=True)
         if preview:
             yield DIM, "Main will check the implementation and review only dependent choices."
-        elif not self.pending(ui):
+        elif not self.pending(ui) and not self.constraints(ui):
             if any(outcome(r, rows.get(r["id"])) == "superseded" for r in self.before):
                 yield DIM, "Superseded choices belong to a later review."
             else:
@@ -150,7 +262,7 @@ class Impact(Page):
 
     def footer(self, ui, cols):
         if self.proposed is None:
-            if not self.pending(ui):
+            if not self.pending(ui) and not self.constraints(ui):
                 return "↑↓ Scroll   Esc back"
             action = "Continue review"
         else:
@@ -163,8 +275,15 @@ class Impact(Page):
         elif key == ENTER:
             if self.proposed is None:
                 pending = self.pending(ui)
-                if pending:
-                    ui.bridge.review(self.number, pending)
+                if pending or self.constraints(ui):
+                    ui.bridge.review(
+                        self.number,
+                        pending,
+                        expected=self.before,
+                        opened_from=self.opened_from,
+                    )
+                    if ui.workspace:
+                        ui.project.resume_work()
                     ui.message = "Review sent"
                 ui.dialog = None
                 return

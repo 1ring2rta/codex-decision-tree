@@ -1,0 +1,492 @@
+"""Whole selected material, reply versions, and bounded scoped recovery."""
+
+from contextlib import closing
+from itertools import chain
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
+from board import Board
+from compose import Composer, projected_bytes
+from components import Components
+
+
+def choice(text, *parents):
+    return dict(decision=text, reason="Why", impact="Effect", depends_on=list(parents))
+
+
+class MaterialTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home, self.thread = Path(tmp.name), str(uuid4())
+        self.board = b = Board(self.home, self.thread)
+        b.toggle(True)
+        b.record(
+            dict(
+                decisions=[
+                    choice("Split by session"),
+                    choice("Score every fold", 1),
+                    choice("Prepare export"),
+                ]
+            )
+        )
+        self.c = Composer(b)
+        self.parts = self.c.parts
+
+    def pages(self, packet, *, composer=None):
+        c = composer or self.c
+        seen = set()
+        token = packet.get("material_cursor")
+        while token:
+            self.assertNotIn(token, seen)
+            seen.add(token)
+            args = dict(decisions=[], material_cursor=token)
+            page = c.board.record(args, context_pages=c.native_pages)
+            self.assertEqual(page["material_total"], packet["omitted_material_count"])
+            self.assertTrue(0 < len(page["material"]) <= 12)
+            self.assertLessEqual(
+                len(json.dumps(page, ensure_ascii=False).encode()), 8192
+            )
+            self.assertEqual(c.board.record(args, context_pages=c.native_pages), page)
+            yield page["material"]
+            token = page.get("material_cursor")
+
+    def test_only_selected_material_survives_resume_and_compaction(self):
+        b, c, p = self.board, self.c, self.parts
+        p.add(2, b.rows[2], "Private draft")
+        common = p.add(2, b.rows[2], "Shared note")
+        tips = [p.add(common, b.rows[2], name) for name in ("Alpha", "Beta")]
+        p.add(2, b.rows[2], "Sibling")
+        c.use(tips)
+        for instance in (c, Composer(Board(self.home, self.thread))):
+            packet = instance.project("work", 128000, 1)["context"]
+            self.assertEqual(
+                [r["note"] for r in packet["material"]],
+                ["Alpha", "Beta", "Shared note"],
+            )
+            self.assertNotIn("material_cursor", packet)
+            self.assertNotIn("Private draft", str(packet))
+            self.assertNotIn("Sibling", str(packet))
+            self.assertEqual(packet["work"], ["C03", "C04"])
+        self.assertEqual(b.record(dict(decisions=[]))["total"], 3)
+        c.use([2])
+        self.assertNotIn("material", c.project("owner", 128000)["context"])
+        c.use([])
+        self.assertEqual(c.project("full", 128000), {})
+
+    def test_review_withholds_attached_text_then_keeps_only_the_question(self):
+        b, c, p = self.board, self.c, self.parts
+        source = c.decision_index().path_versions
+        node = p.add(2, b.rows[2], "Which records?", "sent", sources={2: source[2]})
+        p.finish(node, "done", "All sessions", turn="old")
+        c.use([node])
+        data = c.project("before", 128000)["context"]
+        self.assertEqual(data["material"][0]["reply"], "All sessions")
+        b.correct(b.rows[1], "Split by participant")
+        pending = c.project("before", 128000)["context"]
+        self.assertNotIn("material", pending)
+        self.assertNotIn("material_cursor", pending)
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=1, revision=2, decision="Split by participant"),
+                    dict(id=2, revision=2, review="keep"),
+                ]
+            )
+        )
+        clean = Composer(Board(self.home, self.thread)).project("resumed", 128000)[
+            "context"
+        ]
+        self.assertEqual(
+            clean["material"][0],
+            dict(
+                id="C01",
+                root="D02",
+                parent="D02",
+                question="Which records?",
+                reply_status="outdated",
+            ),
+        )
+        self.assertNotIn("All sessions", str(clean))
+        self.assertEqual(p.items[node]["answer"], "All sessions")
+
+    def test_complete_a_hidden_question_without_reopening_the_map(self):
+        b, c, p = self.board, self.c, self.parts
+        node = p.add(
+            2,
+            b.rows[2],
+            "Which fold?",
+            "sent",
+            sources={2: c.decision_index().path_versions[2]},
+        )
+        b.clear(b.seq)
+        p.refresh()
+        p.finish(node, "done", "Second fold", turn="running")
+        self.assertEqual(p.items, {})
+        self.assertEqual(b.rows, {})
+        b.undo_clear()
+        c.use([node])
+        restored = c.project("restore", 32000)["context"]["material"][0]
+        self.assertEqual(restored["reply"], "Second fold")
+        self.assertNotIn("reply_status", restored)
+
+    def test_small_prerequisites_leave_room_for_more_complete_notes(self):
+        b, c, p = self.board, self.c, self.parts
+        parent = p.add(2, b.rows[2], "A" * 860)
+        child = p.add(parent, b.rows[2], "B" * 860)
+        c.use([child])
+        data = c.project("selected", 32000)["context"]
+        self.assertEqual(len(data["choices"]), 2)
+        self.assertEqual([r["id"] for r in data["material"]], ["C02", "C01"])
+        self.assertNotIn("material_cursor", data)
+        self.assertLessEqual(projected_bytes(data), 32000 // 12)
+
+    def test_combined_answer_checks_both_sources_without_replaying_other_notes(self):
+        b, c, p = self.board, self.c, self.parts
+        second = p.add(3, b.rows[3], "Private export note")
+        path = c.decision_index().path_versions
+        n = p.add(
+            2,
+            b.rows[2],
+            "Compare",
+            "sent",
+            [(second, b.rows[3])],
+            sources={2: path[2], 3: path[3]},
+        )
+        p.finish(n, "done", "Use the same metric", turn="compare")
+        c.use([n])
+        packet = c.project("report", 8192)["context"]
+        self.assertNotIn("Private export", str(packet))
+        self.assertEqual(packet["material"][0]["reply"], "Use the same metric")
+        self.assertEqual({r["id"] for r in packet["choices"]}, {"D01", "D02"})
+        b.record(dict(decisions=[dict(id=3, revision=1, key=True)]))
+        self.assertIn("Use the same metric", str(c.project("report", 8192)))
+        quote = "Round the export to three decimals."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=quote, nodes=[3])]),
+            texts=(quote,),
+            turn="change",
+        )
+        data = c.project("report", 8192)["context"]
+        self.assertNotIn(quote, str(data))
+        self.assertEqual(data["material"][0]["reply_status"], "outdated")
+        self.assertNotIn("Use the same metric", str(data))
+        b.record(
+            dict(decisions=[], intents=[dict(id=1, revision=1, retire=True)]),
+            turn="release",
+            texts=("Drop the rounding requirement.",),
+        )
+        after = c.project("report", 8192)["context"]
+        self.assertEqual(after["material"][0]["reply_status"], "outdated")
+        self.assertNotIn("Use the same metric", str(after))
+        self.assertNotIn("D03", str(after))
+        b.revert_turns({"change", "release"})
+        restored = c.project("report", 8192)["context"]
+        self.assertEqual(restored["material"][0]["reply"], "Use the same metric")
+
+    def test_pagination_preserves_whole_notes_and_every_answer_character(self):
+        b, c, p = self.board, self.c, self.parts
+        hidden = p.add(2, b.rows[2], "Hidden")
+        node = 2
+        expected = {}
+        for i in range(18):
+            note = f"Entry {i} " + ("💾" if i % 2 else "<") * 1170
+            node = p.add(node, b.rows[2], note)
+            expected[f"C{-node:02}"] = note
+        question = "Read this first " + "💾" * 1170
+        n = p.add(
+            node,
+            b.rows[2],
+            question,
+            "sent",
+            sources={2: c.decision_index().path_versions[2]},
+        )
+        answer = 'First line.\n💾*<x>"\\ ' * 1500
+        p.finish(n, "done", answer, turn="long")
+        c.use([n])
+        self.assertNotEqual(n, hidden)
+        for window in (8192, 32000, 128000, 256000):
+            data = c.project("material", window)["context"]
+            self.assertLessEqual(
+                projected_bytes(data), max(1024, min(16384, window // 12))
+            )
+            pages = list(self.pages(data))
+            self.assertGreater(len(pages), 1)
+            rows = data.get("material", []) + list(chain.from_iterable(pages))
+            self.assertNotIn("Hidden", str(rows))
+            self.assertEqual(
+                {r["id"]: r["note"] for r in rows if "note" in r}, expected
+            )
+            self.assertEqual(sum("note" in r for r in rows), 18)
+            (main,) = [r for r in rows if "question" in r]
+            self.assertEqual(main["question"], question)
+            self.assertTrue(main["reply_truncated"])
+            parts = [r for r in rows if "reply_part" in r]
+            self.assertEqual(
+                [r["reply_part"] for r in parts],
+                list(range(1, main["reply_parts"] + 1)),
+            )
+            self.assertTrue(all(r["id"] == main["id"] for r in parts))
+            self.assertEqual("".join(r["reply"] for r in parts), answer[:16000])
+
+    def test_material_cursor_is_bound_to_the_submitted_view_and_revision(self):
+        b, c, p = self.board, self.c, self.parts
+        n = p.add(2, b.rows[2], "Check " + "x" * 1190, "sent")
+        c.use([n])
+        packet = c.project("ask", 8192)["context"]
+        token = packet["material_cursor"]
+        (page,) = list(self.pages(packet))
+        self.assertEqual(page[0]["reply_status"], "sent")
+        for invalid in (
+            dict(after_id=0),
+            dict(intents=[]),
+            dict(decision_cursor=token),
+            dict(intent_cursor=token),
+            dict(review_id=1),
+        ):
+            with self.assertRaises(ValueError):
+                b.record(
+                    dict(decisions=[], material_cursor=token, **invalid),
+                    context_pages=c.native_pages,
+                )
+        c.use([3])
+        p.add(3, b.rows[3], "Another branch")
+        self.assertEqual(list(self.pages(packet)), [page])
+        other = Components(Board(self.home, self.thread))
+        other.refresh()
+        other.finish(n, "interrupted", "Partial answer")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            list(self.pages(packet))
+        fresh = c.project("ask", 8192)["context"]
+        self.assertNotEqual(fresh["material_cursor"], token)
+        (updated,) = list(self.pages(fresh))
+        self.assertNotIn("Partial answer", str(updated))
+        self.assertEqual(updated[0]["reply_status"], "interrupted")
+        c.finish("ask", False)
+        with self.assertRaisesRegex(ValueError, "active request"):
+            list(self.pages(fresh))
+
+    def test_legacy_local_store_is_readable_before_and_after_a_new_question(self):
+        b, c, p = self.board, self.c, self.parts
+        with closing(sqlite3.connect(b.db)) as db, db:
+            db.execute(
+                "CREATE TABLE components(id INTEGER PRIMARY KEY,root INTEGER,parent INTEGER,text TEXT,state TEXT,answer TEXT DEFAULT '')"
+            )
+            db.execute(
+                "INSERT INTO components VALUES(1,2,2,'Older question','done','Legacy answer')"
+            )
+        c.use([-1])
+        first = c.project("legacy", 8192)["context"]["material"][0]
+        self.assertEqual(first["reply_status"], "unverified")
+        self.assertEqual(first["reply"], "Legacy answer")
+        added = p.add(-1, b.rows[2], "Local note")
+        c.use([added])
+        current = c.project("new", 8192)["context"]
+        self.assertEqual(current["material"][1], first)
+
+    def test_migrate_reply_index_and_keep_answers_off_sibling_paths(self):
+        b, c, p = self.board, self.c, self.parts
+        with closing(sqlite3.connect(b.db)) as db, db:
+            db.execute(
+                "CREATE TABLE turn_sources(turn TEXT PRIMARY KEY, owners TEXT NOT NULL, excerpt TEXT NOT NULL, epoch INTEGER NOT NULL)"
+            )
+        c.use([2])
+        versions = c.decision_index().path_versions
+        n = p.add(2, b.rows[2], "One shot", "sent", sources={2: versions[2]})
+        c.start("ask", (2,))
+        c.project("ask", 128000, 0)
+        c.reply = "This reply belongs to C01."
+        p.finish(n, "done", c.reply, turn="ask")
+        c.finish("ask", True, discussion=n)
+        sibling = p.add(2, b.rows[2], "Other analysis")
+        resumed = Composer(Board(self.home, self.thread))
+        for i, node in enumerate([2, sibling]):
+            resumed.use([node])
+            response = resumed.project(f"path-{i}", 128000, 1)
+            self.assertEqual(response["omit"], ["ask"])
+            self.assertEqual(response["recalled"], [])
+        resumed.use([n])
+        same = resumed.project("selected", 128000, 0)
+        self.assertEqual(same["context"]["material"][0]["reply_turn"], "ask")
+        self.assertNotIn("reply", same["context"]["material"][0])
+        self.assertEqual(same["recalled"], [["ask", "This reply belongs to C01."]])
+        self.assertEqual(same["reply_nodes"], {"ask": ["C01"]})
+        present = resumed.project("selected", 128000, 1, assistant_turns=["ask"])
+        self.assertEqual(present["context"]["recent_assistant_nodes"], [["C01"]])
+        self.assertEqual(present["context"]["material"][0]["reply_turn"], "ask")
+        self.assertNotIn("reply", present["context"]["material"][0])
+        self.assertFalse(present["recalled"])
+        self.assertNotIn("reply_nodes", present)
+        compacted = resumed.project("selected", 128000, 1)
+        self.assertEqual(
+            compacted["context"]["material"][0]["reply"], "This reply belongs to C01."
+        )
+        self.assertEqual(compacted["recalled"], [])
+        resumed.use([])
+        self.assertEqual(resumed.project("full", 128000, 1), {})
+
+    def test_visible_answer_does_not_duplicate_a_truncated_local_copy(self):
+        b, c, p = self.board, self.c, self.parts
+        c.use([2])
+        c.project("long", 128000, 0)
+        card = p.add(
+            2,
+            b.rows[2],
+            "Explain",
+            "sent",
+            sources={2: c.decision_index().path_versions[2]},
+        )
+        c.reply = "x" * 18000
+        p.finish(card, "done", c.reply, turn="long")
+        c.finish("long", True, discussion=card)
+        c.use([card])
+        plan = c.project("next", 12000, 0, assistant_turns=["long"])
+        self.assertFalse(plan["recalled"])
+        item = plan["context"]["material"][0]
+        self.assertEqual(item["reply_turn"], "long")
+        self.assertEqual(item["question"], "Explain")
+        self.assertNotIn("reply", item)
+        self.assertNotIn("reply_truncated", item)
+        self.assertEqual(plan["context"]["recent_assistant_nodes"], [["C01"]])
+        self.assertTrue(p.items[card]["reply_meta"]["truncated"])
+
+    def test_joint_reply_uses_last_projected_targets_after_browsing_and_restart(self):
+        b, c, p = self.board, self.c, self.parts
+        a, beta, other = (
+            p.add(2, b.rows[2], text) for text in ("First", "Second", "Third")
+        )
+        child = p.add(a, b.rows[2], "Recheck the first")
+        c.use([a, beta])
+        c.project("pair", 32000)
+        # A different position is saved while the original turn finishes.
+        c.use([other])
+        c.reply = "Joint answer"
+        c.finish("pair", True)
+        fresh = Composer(Board(self.home, self.thread))
+        self.assertEqual(fresh.history(0).replies[0].targets, {a: 2, beta: 2})
+        excluded = fresh.project("other", 32000, 1)
+        self.assertEqual(excluded["omit"], ["pair"])
+        self.assertEqual(excluded["recalled"], [])
+        fresh.use([child])
+        partial = fresh.project("partial", 32000, 1)
+        self.assertEqual((partial["omit"], partial["recalled"]), ([], []))
+        fresh.use([child, beta])
+        self.assertEqual(
+            fresh.project("all", 32000, 1)["recalled"], [["pair", "Joint answer"]]
+        )
+        fresh.use([2])
+        resumed = Composer(Board(self.home, self.thread))
+        self.assertEqual(resumed.project("owner", 32000, 1)["omit"], ["pair"])
+        b.correct(b.rows[1], "Split by group")
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=1, revision=2, decision="Split by group"),
+                    dict(id=2, revision=2, review="keep"),
+                ]
+            )
+        )
+        resumed.use([a, beta])
+        revised = resumed.project("revised", 32000, 1)
+        self.assertEqual(revised["omit"], ["pair"])
+        self.assertEqual(revised["recalled"], [])
+
+    def test_discussion_link_and_fallback_share_the_same_byte_limit(self):
+        b, c, p = self.board, self.c, self.parts
+        turn = str(uuid4())
+        c.use([2])
+        c.project(turn, 32000)
+        n = p.add(
+            2,
+            b.rows[2],
+            "Compare",
+            "sent",
+            sources={2: c.decision_index().path_versions[2]},
+        )
+        answer = "<A>💾" * 64
+        p.finish(n, "done", answer, turn=turn)
+        c.reply = answer
+        c.finish(turn, True, discussion=n)
+        c.use([n])
+        paths = set()
+        for budget in range(1200, 1950, 11):
+            plan = c.project("next", budget * 12)
+            packet = plan["context"].copy()
+            if plan["recalled"]:
+                paths.add("history")
+                packet["prior_replies"] = [
+                    dict(turn=t, nodes=plan["reply_nodes"][t], text=s)
+                    for t, s in plan["recalled"]
+                ]
+                self.assertEqual(
+                    packet["prior_replies"],
+                    [dict(turn=turn, nodes=["C01"], text=answer)],
+                )
+                self.assertEqual(packet["material"][0]["reply_turn"], turn)
+                self.assertNotIn("reply", packet["material"][0])
+            else:
+                paths.add("page")
+                (page,) = list(self.pages(packet))
+                self.assertEqual(page[0]["reply"], answer)
+            self.assertLessEqual(projected_bytes(packet), budget)
+        self.assertEqual(paths, {"history", "page"})
+
+    def test_question_that_changes_a_decision_keeps_ordinary_attribution(self):
+        b, c, p = self.board, self.c, self.parts
+        c.use([2])
+        n = p.add(2, b.rows[2], "Choose a format", "sent")
+        c.start("ask", (2,))
+        c.project("ask", 128000, 0)
+        before = b.rows.copy()
+        saved = b.record(dict(decisions=[choice("Use a summary", 2)]), origins=c.focus)
+        c.changed(before, saved["saved"])
+        c.project("ask", 128000, 0)
+        c.reply = "Use a summary"
+        p.finish(n, "done", c.reply, turn="ask")
+        c.finish("ask", True, discussion=n)
+        self.assertIsNone(c.history(0).replies[0].discussion)
+        self.assertFalse(c.project("follow-up", 128000, 0)["omit"])
+
+    def test_all_three_cursors_share_a_budget_without_cross_reads(self):
+        b, c, p = self.board, self.c, self.parts
+        quotes = tuple(f"Rule {n} " + "☁" * 221 for n in range(8))
+        b.record(
+            dict(
+                decisions=[
+                    choice(f"Layer {n} " + "<" * 210, n - 1) for n in range(4, 25)
+                ],
+                intents=[dict(quote=q, project=True) for q in quotes],
+            ),
+            turn="seed",
+            texts=quotes,
+        )
+        n = p.add(24, b.rows[24], "🧪" * 1200)
+        c.use([n])
+        packet = c.project("work", 8192)["context"]
+        self.assertLessEqual(projected_bytes(packet), 1024)
+        fields = ("material_cursor", "intent_cursor", "decision_cursor")
+        self.assertEqual(len(c.native_pages), 3)
+        for field in fields:
+            for other in fields:
+                args = {"decisions": [], field: packet[other]}
+                if field == other:
+                    page = b.record(args, context_pages=c.native_pages)
+                    self.assertIn(field.replace("_cursor", "_total"), page)
+                else:
+                    with self.assertRaises(ValueError):
+                        b.record(args, context_pages=c.native_pages)
+        self.assertNotIn("material", str(b.record(dict(decisions=[]))))
+        b.clear(b.seq)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            list(self.pages(packet))
+
+
+if __name__ == "__main__":
+    unittest.main()

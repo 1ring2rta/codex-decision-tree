@@ -1,0 +1,102 @@
+"""Match local prompt selections to the user messages consumed by one thread."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+
+from compose import InputPath, PortableInput
+
+
+def text_parts(content):
+    return tuple(
+        part["text"]
+        for part in content or ()
+        if part.get("type") == "text" and isinstance(part.get("text"), str)
+    )
+
+
+def signature(texts):
+    # Do not retain drafts or large pastes while waiting for Codex to consume
+    # an input. Part boundaries matter when checking the source of a quote.
+    return tuple(sha256(text.encode()).digest() for text in texts)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewInput:
+    """A temporary selection bound to the edit or merge that requested it."""
+
+    receipt: tuple[int, int]
+    nodes: tuple[int, ...]
+    pages: tuple
+    portable: PortableInput | None = None
+    snapshots: tuple[tuple[str, str], ...] = ()
+    opened_from: tuple[int, int] | None = None
+
+
+@dataclass
+class Submission:
+    content: tuple[bytes, ...]
+    path: InputPath | None
+    expected: str | None
+    review: ReviewInput | None = None
+    organize: bool = False
+    history: bool = False
+    turn: str | None = None
+    portable: PortableInput | None = None
+    snapshots: tuple[tuple[str, str], ...] = ()
+    internal: bool = False
+
+
+class SubmittedInputs(dict):
+    """A request receipt identifies the turn. A user item identifies delivery."""
+
+    def add(
+        self,
+        request,
+        texts,
+        path,
+        expected,
+        *,
+        review=None,
+        organize=False,
+        history=False,
+        portable=None,
+        snapshots=(),
+        internal=False,
+    ):
+        if request is None or not texts:
+            return
+        # Bound unmatched receipts even with an older host missing notifications.
+        if len(self) >= 64:
+            del self[next(iter(self))]
+        self[request] = Submission(
+            signature(texts),
+            path,
+            expected,
+            review,
+            organize,
+            history,
+            portable=portable,
+            snapshots=snapshots,
+            internal=internal,
+        )
+
+    def acknowledge(self, request, result):
+        if item := self.get(request):
+            turn = result.get("turnId") or (result.get("turn") or {}).get("id")
+            if turn and (not item.expected or turn == item.expected):
+                item.turn = turn
+            else:
+                del self[request]
+
+    def consume(self, turn, texts):
+        if not turn or not self or not texts:
+            return
+        key = signature(texts)
+        for request, item in self.items():
+            if item.turn == turn and item.content == key:
+                return self.pop(request)
+
+    def finish(self, turn):
+        for request, item in tuple(self.items()):
+            if turn in (item.turn, item.expected):
+                del self[request]

@@ -13,8 +13,10 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from board import Board
 from bridge import Bridge
 from canvas import Layout
-from graph import Graph
+from graph import Graph, link_version
+from handoff import change_result, select
 from panel import Panel, width, ENTER, ESC, END, LEFT, RIGHT
+from patch_paths import TurnPatches
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
 
@@ -56,6 +58,141 @@ class GraphPreview(unittest.TestCase):
         for row in lines:
             self.assertEqual(sum(map(width, row)), w, row)
         return "\n".join(lines)
+
+    def test_scoped_file_locations_follow_the_context_preview(self):
+        patches = TurnPatches()
+        patches.begin(dict(id="patch", status="inProgress"), (2,))
+        patches.complete(
+            self.board.files.root,
+            dict(
+                id="patch",
+                status="completed",
+                changes=[
+                    dict(path=p, kind=dict(type="add"))
+                    for p in ("score.py", "rules.py")
+                ],
+            ),
+        )
+        with self.board.write() as db:
+            patches.store(db, "first", self.board.files.workspace)
+        self.board.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(3)
+            self.assertIn("Patched  rules.py  +1", self.screen(46, 180))
+            self.view.select(6)
+            self.assertNotIn("Patched", self.screen(46, 180))
+            self.assertEqual(self.composer.work, (3,))
+
+    def test_checked_result_is_visible_only_on_the_work_path(self):
+        b = self.board
+        plan = dict(thread=b.thread, work=["D02"])
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            change_result(plan, select(plan)["handoff"], "93.79% by person")
+        b.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(3)
+            self.assertIn("Result D02  93.79% by person", self.screen(46, 180))
+            self.view.select(6)
+            self.assertNotIn("93.79%", self.screen(46, 180))
+            self.assertEqual(self.composer.work, (3,))
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            change_result(plan, select(plan)["handoff"], None)
+        b.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(3)
+            preview = self.screen(46, 180)
+            self.assertIn("Result D02 · withdrawn", preview)
+            self.assertNotIn("93.79%", preview)
+            self.view.select(6)
+            self.assertNotIn("withdrawn", self.screen(46, 180))
+
+    def test_local_result_hold_is_visible_without_offering_a_review(self):
+        b = self.board
+        plan = dict(thread=b.thread, work=["D02"])
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            change_result(plan, select(plan)["handoff"], "Original measurement")
+        self.composer.project("first", 128000)
+        b.record(
+            dict(
+                decisions=[dict(b.rows[3]["value"], id=3, revision=1, uses_results=[2])]
+            ),
+            received_results=self.composer.cache.basis.results,
+        )
+        self.bridge.cwd = b.home
+        self.bridge.select(b.thread)
+        self.ui.command("")
+        self.view = self.ui.project
+        self.view.select(3)
+        for native in (True, False):
+            self.bridge.native = native
+            display = self.screen(46, 180)
+            self.assertIn("Unavailable here  D03", display)
+            self.assertNotIn("Original measurement", display)
+            self.assertNotIn("1 decision on request", display)
+        self.assertEqual(b.seq, self.bridge.board.seq)
+        self.assertFalse(b.reviews.pending(3))
+
+    def test_shared_patch_notice_follows_visible_sources_only(self):
+        patches = TurnPatches()
+        for key, owners in (("split", (1,)), ("export", (2,)), ("other", (6,))):
+            patches.begin(dict(id=key, status="inProgress"), owners)
+            patches.complete(
+                self.board.files.root,
+                dict(
+                    id=key,
+                    status="completed",
+                    changes=[dict(path="run/settings.py", kind=dict(type="update"))],
+                ),
+            )
+        with self.board.write() as db:
+            patches.store(db, "first", self.board.files.workspace)
+        self.board.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(3)
+            self.assertIn("Shared  D01 · D02  settings.py", self.screen(46, 180))
+            for node in (1, 2, 6):
+                self.view.select(node)
+                screen = self.screen(46, 180)
+                self.assertNotIn("Shared  ", screen)
+                self.assertIn("Patched  run/settings.py", screen)
+
+    def test_file_page_notice_is_scoped_and_does_not_create_or_consume_cursors(self):
+        changes = TurnPatches()
+        changes.begin(dict(id="edit", status="inProgress"), (1,))
+        changes.complete(
+            self.board.files.root,
+            dict(
+                id="edit",
+                status="completed",
+                changes=[
+                    dict(path=f"model/{i}.py", kind=dict(type="update"))
+                    for i in range(20)
+                ],
+            ),
+        )
+        with self.board.write() as db:
+            changes.store(db, "edit", self.board.files.workspace)
+        packet = self.composer.project("inspect", 128000)["context"]
+        token = packet["patch_cursor"]
+        pages = self.composer.native_pages
+        with patch.object(
+            self.board.files, "pages", side_effect=AssertionError("cursor")
+        ):
+            self.view.select(3)
+            self.assertIn(
+                "Patched  model/19.py  +7 · more on request", self.screen(46, 180)
+            )
+            self.view.select(6)
+            self.assertNotIn("on request", self.screen(46, 180))
+        self.assertIs(self.composer.native_pages, pages)
+        page = self.board.record(
+            dict(decisions=[], patch_cursor=token), context_pages=pages
+        )
+        self.assertEqual(page["patch_group_total"], 12)
 
     def test_frontier_ignores_references_notes_and_processing(self):
         b = self.board
@@ -168,8 +305,8 @@ class GraphPreview(unittest.TestCase):
         self.assertNotIn("From D03", drawing)
         for compact in (True, False):
             v.canvas.compact = compact
-            for width in (74, 112, 148, 80):
-                self.screen(32, width)
+            for columns in (74, 112, 148, 80):
+                self.screen(32, columns)
                 self.assertIs(v.canvas.layout, layout)
                 self.assertEqual(
                     v.canvas.column_ids, tuple(range(v.canvas.viewport[2]))
@@ -306,6 +443,45 @@ class GraphPreview(unittest.TestCase):
         # The card on the same row can belong to a parallel branch.
         self.assertIn(base.move(29, 0, -1), (27, 28))
 
+    def test_arrows_reach_every_card_after_reflow(self):
+        def check(rows, items):
+            graph = Graph(rows, items)
+            base = Layout(graph, items)
+            transitions = {}
+            for n in base.pos:
+                root = items[n]["root"] if n < 0 else n
+                layout = base.focused(graph, items, graph.anchors.get(root))
+                transitions[n] = {
+                    layout.move(n, axis, sign) for axis in (0, 1) for sign in (-1, 1)
+                }
+            for start in transitions:
+                seen = {start}
+                todo = [start]
+                while todo:
+                    for card in transitions[todo.pop()] - seen:
+                        seen.add(card)
+                        todo.append(card)
+                self.assertEqual(seen, set(base.pos), (rows, start))
+
+        # Enumerate every possible subset of the ten forward links on five
+        # cards. In particular, 2 → 3 → 4 plus 2 → 4 used to strand D03.
+        edges = [(n, p) for n in range(1, 6) for p in range(1, n)]
+        for mask in range(1 << len(edges)):
+            rows = {n: {"value": {"depends_on": []}} for n in range(1, 6)}
+            for bit, (n, p) in enumerate(edges):
+                if mask & (1 << bit):
+                    rows[n]["value"]["depends_on"].append(p)
+            check(rows, {})
+
+        # A jump can also split peer cards across projected columns.
+        paths = [[], [1], [1], [], [1, 2, 4], [], [1, 2, 5, 6], [1, 5]]
+        rows = {n: {"value": {"depends_on": ps}} for n, ps in enumerate(paths, 1)}
+        check(rows, {})
+        rows[4]["derived_from"] = [-1]
+        rows[5]["value"]["depends_on"].append(7)
+        rows[9] = {"value": {"links": [1]}}
+        check(rows, {-1: {"root": 3, "parent": 3, "also": [6]}})
+
     def test_note_tracks_the_owner_and_work_origins_do_not_enter_context(self):
         b, v = self.board, self.view
         note = self.ui.parts.add(1, b.rows[1], "Origin")
@@ -384,30 +560,40 @@ class GraphPreview(unittest.TestCase):
                 ]
             }
         )
-        return Graph(b.rows).suggestions.get(source)
+        return target in Graph(b.rows).related(source)
 
-    def test_suggestion_is_local_dismissible_and_stale_safe(self):
+    def test_direct_link_and_removal_from_the_other_end_stay_local(self):
         b, v = self.board, self.view
-        v.select(2)
-        original = self.suggest()
-        self.assertIn("Suggested link  D04 ↔ D06", self.screen())
-        self.assertNotIn(6, v.graph.links(4))
-        self.ui.key(ENTER)
-        self.ui.key(END)
-        self.ui.key(ENTER)
-        for h, w in [(32, 140), (16, 80), (12, 50), (24, 82)]:
-            self.assertIn("Add link", self.screen(h, w))
-        self.assertIn("Shared export policy", self.screen())
-        self.ui.key("2")
-        self.assertIn("Dismiss suggestion", self.screen())
-        self.ui.key(ENTER)
+        self.assertTrue(self.suggest())
+        self.assertEqual(Graph(b.rows).related(6), [3, 4])
+        self.assertEqual(b.rows[4]["value"]["links"], [6])
+        self.assertNotIn("link_hint", b.rows[4])
+        v.select(6)
         self.assertNotIn("Suggested link", self.screen())
+        self.ui.key(ENTER)
+        self.assertNotIn("Review link", self.screen())
+        menu = v.menu
+        more = next(
+            i for i, row in enumerate(menu.picker.rows) if row[1] == "More actions"
+        )
+        self.ui.key(str(more + 1))
+        self.ui.key(END)
+        for h, w in [(32, 140), (16, 80), (12, 50), (24, 82)]:
+            self.assertIn("Remove link to D04", self.screen(h, w))
+        self.assertIn("Decision 4", self.screen())
+        self.ui.key(ENTER)
+        self.assertEqual(Graph(b.rows).related(6), [3])
         self.assertFalse(self.suggest())
         self.assertFalse(self.suggest(6, 4))
-        self.assertFalse(Graph(Board(self.bridge.home, b.thread).rows).suggestions)
         b.record(
-            {
-                "decisions": [
+            dict(decisions=[dict(id=4, revision=b.rows[4]["revision"], links=[6])])
+        )
+        self.assertNotIn(6, Graph(Board(self.bridge.home, b.thread).rows).related(4))
+        self.assertFalse(self.bridge.writer)
+        self.assertEqual(self.composer.work, (3,))
+        b.record(
+            dict(
+                decisions=[
                     dict(
                         id=6,
                         revision=b.rows[6]["revision"],
@@ -416,45 +602,118 @@ class GraphPreview(unittest.TestCase):
                         impact="effect",
                     )
                 ]
-            }
+            )
         )
-        new = self.suggest()
-        self.assertNotEqual(original, new)
-        other = Board(self.bridge.home, b.thread)
-        other.correct(other.rows[6], "Incoming correction")
-        with self.assertRaisesRegex(ValueError, "changed"):
-            b.resolve_link(4, new, True)
-        self.assertFalse(Graph(b.rows).suggestions)
-        self.assertNotIn(6, Graph(b.rows).links(4))
-        self.assertFalse(self.bridge.writer)
+        self.assertTrue(self.suggest())
 
-    def test_accept_suggestion_preserves_context_and_existing_edges(self):
+    def test_link_additions_preserve_context_dependencies_and_other_links(self):
         b = self.board
         b.record({"decisions": [dict(id=4, revision=1, links=[2])]})
-        self.assertFalse(self.suggest(4, 2))
-        self.assertFalse(self.suggest(2, 4))
+        self.assertTrue(self.suggest(4, 2))
+        self.assertTrue(self.suggest(2, 4))
         self.assertFalse(self.suggest(4, 3))
         self.assertFalse(self.suggest(3, 4))
-        hint = self.suggest()
-        self.assertEqual(
-            b.record({"decisions": []})["records"][3]["suggest_link"]["id"], 6
-        )
+        self.assertEqual(b.rows[4]["revision"], 2)
         before = Graph(b.rows)
-        b.resolve_link(4, hint, True)
+        self.assertTrue(self.suggest())
+        self.assertTrue(self.suggest(6, 4))
+        self.assertTrue(self.suggest())
         after = Graph(b.rows)
         self.assertEqual(before.frontier, after.frontier)
         self.assertEqual(after.references[4], [2, 6])
+        self.assertEqual(after.references[6], [])
+        self.assertEqual(b.rows[4]["revision"], 3)
         self.assertIn(4, after.links(6))
         self.assertEqual(list(after.affected(6)), [])
+        self.assertEqual(b.record({"decisions": []})["records"][3]["links"], [2, 6])
         selection, packet, _ = self.composer.context([4], 128000)
         self.assertEqual(selection.order, (4, 3, 1, 2))
         self.assertNotIn("Shared export policy", str(packet))
         self.assertNotIn("D06", str(packet))
-        with self.assertRaises(ValueError):
-            b.resolve_link(4, hint, True)
         for target in [4, 999, True]:
             with self.assertRaises(ValueError):
                 self.suggest(4, target)
+
+    def test_repeating_a_link_on_a_root_leaves_every_dependent_alone(self):
+        b = self.board
+        b.record(
+            dict(decisions=[dict(decision="Export", reason="Why", impact="Effect")])
+        )
+        before = {n: row for n, row in b.rows.items() if n != 1}
+        self.assertTrue(self.suggest(1, 7))
+        self.assertEqual({n: b.rows[n] for n in before}, before)
+        self.assertFalse(any(r.get("needs_review") for r in b.rows.values()))
+        self.assertEqual(self.composer.work, (3,))
+        seq = b.seq
+        repeated = dict(
+            b.rows[1]["value"],
+            id=1,
+            revision=2,
+            suggest_link=dict(id=7, reason="Shared export policy"),
+        )
+        b.record(dict(decisions=[repeated]))
+        self.assertEqual(b.seq, seq)
+        b.remove_link(7, 1, 1, 2)
+        seq = b.seq
+        b.record(dict(decisions=[dict(id=7, revision=1, links=[1])]))
+        self.assertEqual(b.seq, seq)
+        self.assertFalse(Graph(b.rows).related(7))
+        self.assertFalse(any(r.get("needs_review") for r in b.rows.values()))
+
+    def test_stale_removal_preserves_link_and_existing_review(self):
+        b = self.board
+        self.suggest()
+        first, second = b.rows[4]["revision"], b.rows[6]["revision"]
+        other = Board(self.bridge.home, b.thread)
+        other.correct(other.rows[6], "Incoming correction")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            b.remove_link(4, first, 6, second)
+        self.assertIn(6, Graph(b.rows).related(4))
+        self.assertEqual(b.rows[6]["correction"], "Incoming correction")
+        self.assertFalse(b.rows[4].get("needs_review"))
+
+    def test_reading_an_older_board_honors_removals_and_both_versions(self):
+        b = self.board
+        hint = dict(
+            id=6,
+            reason="Shared export policy",
+            version=link_version(b.rows[4], b.rows[6]),
+        )
+        with b.write() as db:
+            b.append(db, dict(b.rows[4], link_hint=hint))
+        seq = b.seq
+        b = Board(self.bridge.home, b.thread)
+        self.assertEqual(Graph(b.rows).related(4), [6])
+        record = b.record({"decisions": []})["records"][3]
+        self.assertNotIn("suggest_link", record)
+        self.assertEqual(record["links"], [6])
+        self.assertEqual(b.seq, seq)
+        other = b.rows[6]
+        for changed in (
+            dict(other, dismissed_links={"4": hint["version"]}),
+            dict(other, value=dict(other["value"], decision="Revised")),
+            dict(other, retired=True),
+        ):
+            self.assertFalse(Graph({**b.rows, 6: changed}).related(4))
+        b.remove_link(6, other["revision"], 4, b.rows[4]["revision"])
+        self.assertFalse(Graph(Board(self.bridge.home, b.thread).rows).related(4))
+
+    def test_reciprocal_links_disappear_together_without_review(self):
+        b = self.board
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=4, revision=1, links=[6, 2]),
+                    dict(id=6, revision=1, links=[4]),
+                ]
+            )
+        )
+        b.remove_link(4, 2, 6, 2)
+        self.assertEqual(Graph(b.rows).related(4), [2])
+        self.assertNotIn(4, Graph(b.rows).related(6))
+        self.assertFalse(any(r.get("needs_review") for r in b.rows.values()))
+        with self.assertRaisesRegex(ValueError, "Link changed"):
+            b.remove_link(4, 3, 6, 3)
 
     def test_movement_uses_the_request_plan_without_mutating_it(self):
         c = self.composer
@@ -491,6 +750,58 @@ class GraphPreview(unittest.TestCase):
         self.assertFalse(self.bridge.writer)
         self.assertEqual(self.board.seq, 6)
 
+    def test_recall_sources_follow_the_delivered_plan_without_showing_text(self):
+        c = self.composer
+        for i, n in enumerate((1, 2, 2, 2, 3)):
+            c.use([n])
+            c.project(str(i), 128000, 2)
+            c.reply = "Private reply " + str(i)
+            c.finish(str(i), True)
+        c.use([3])
+        sent = c.project("active", 128000, 3)
+        self.assertEqual([ref for ref, _ in sent["recalled"]], ["4", "3", "0"])
+        with patch.object(c, "history", wraps=c.history) as read:
+            screen = self.screen()
+            preview = self.view.context_preview
+            self.assertIn("3 recall", screen)
+            self.assertIn("2 more replies on request", screen)
+            self.assertNotIn(sent["context"]["reply_cursor"], screen)
+            self.assertRegex(screen, r"Recall from +D03 D02 D01")
+            self.assertEqual(preview.summary.recall_sources, (3, 2, 1))
+            self.assertNotIn("Private reply", screen)
+            self.assertIn(
+                "3 recall · D03 D02 D01",
+                next(preview.workspace_context(self.view, 120, True))[1],
+            )
+            self.view.select(2)
+            self.assertIn("3 recall", self.screen())
+            self.assertEqual(preview.summary.recall_sources, (2,))
+            self.view.select(6)
+            self.assertNotIn("Recall from", self.screen())
+            self.assertFalse(preview.summary.recall_sources)
+            self.assertEqual(read.call_count, 1)
+            self.assertIs(sent, c.project("active", 128000, 3))
+
+    def test_repeated_projection_refreshes_visibility_without_rereading_history(self):
+        c = self.composer
+        c.use([1])
+        c.project("audit", 128000, 0)
+        c.reply = "Check overlap"
+        c.finish("audit", True)
+        c.use([3])
+        visible = c.project("review", 128000, 1, assistant_turns=["audit"])
+        self.assertFalse(visible["recalled"])
+        with patch.object(c, "history", wraps=c.history) as read:
+            self.assertNotIn("Recall from", self.screen())
+            self.assertEqual(read.call_count, 1)
+            replayed = c.project("review", 128000, 1, assistant_turns=[])
+            self.assertIn("Recall from", self.screen())
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(replayed["reply_nodes"], {"audit": ["D01"]})
+            self.assertIs(replayed, c.project("review", 128000, 1))
+            self.assertNotIn("Check overlap", self.screen())
+            self.assertEqual(read.call_count, 2)
+
     def test_review_and_selected_material(self):
         v = self.view
         v.select(3)
@@ -502,7 +813,7 @@ class GraphPreview(unittest.TestCase):
         b = self.board
         b.correct(b.rows[1], "New choice")
         preview = self.screen()
-        self.assertIn("Review · ID only", preview)
+        self.assertIn("Review from D01", preview)
         self.assertNotIn("Notes / replies", preview)
         self.assertIn("Review only", self.screen(23, 82))
         self.assertIn("New choice", preview)
@@ -517,6 +828,25 @@ class GraphPreview(unittest.TestCase):
             self.ui.command("")
             self.view = self.ui.project
             self.assertNotIn("Main input", self.screen())
+
+    def test_material_preview_uses_the_same_whole_cards_as_the_request(self):
+        b, c = self.board, self.composer
+        node = 3
+        for n in range(8):
+            node = self.ui.parts.add(node, b.rows[3], f"Topic {n} " + "x" * 820)
+        c.use([node])
+        self.view.select(node)
+        packet = c.project("report", 32000)["context"]
+        text = self.screen()
+        count = len(packet["material"])
+        self.assertTrue(0 < count < 8)
+        self.assertIn(f"{count} in · {8-count} on request", text)
+        self.assertNotIn(packet["material_cursor"], text)
+        self.assertIs(c.project("report", 32000)["context"], packet)
+        self.ui.parts.finish(node, "interrupted", "Do not rely on this")
+        before = c.project("report", 32000)["context"]
+        self.assertNotIn("Do not rely on this", str(before))
+        self.assertEqual(before["material"][0]["reply_status"], "interrupted")
 
     def test_window_limits_match_the_next_request(self):
         self.board.record(
@@ -544,11 +874,28 @@ class GraphPreview(unittest.TestCase):
         )
         self.assertEqual(summary.missing, packet["omitted_count"])
         self.assertIn("ID only · budget", text)
-        self.assertIn(f"{summary.missing} over budget", text)
+        sent = sum("decision" in item for item in packet["choices"])
+        pending = 21 - sent
+        self.assertIn(f"{sent} of 21 decisions", text)
+        self.assertIn(f"{pending} decisions on request", text)
+        self.assertIn("decision_cursor", packet)
+        self.assertNotIn(packet["decision_cursor"], text)
         self.assertIn("ID only", self.screen(24, 82))
         c.project("test", 128000)
-        self.assertNotIn("over budget", self.screen())
+        self.assertNotIn("on request", self.screen())
         self.assertEqual(len(self.view.context_preview.summary.order), 21)
+
+    def test_review_marker_is_not_a_decision_body(self):
+        self.board.correct(self.board.rows[1], "A different constraint")
+        self.view.select(3)
+        packet = self.composer.project("review", 32000)["context"]
+        self.assertIn("review_cursor", packet)
+        self.assertNotIn("decision_cursor", packet)
+        self.assertEqual(sum("decision" in c for c in packet["choices"]), 2)
+        text = self.screen()
+        self.assertIn("Review from D01", text)
+        self.assertIn("2 of 3 decisions", text)
+        self.assertIn("1 decision on request", text)
 
     def test_widths_and_viewport(self):
         v = self.view

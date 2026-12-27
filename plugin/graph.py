@@ -1,11 +1,33 @@
 """Thread-local project path, causal dependencies and navigation links."""
 
 from collections import deque
+from collections.abc import Mapping
 from functools import cached_property
 import hashlib
 import json
+import re
 
-from context_selector import dependency_groups
+from context_selector import (
+    dependency_groups,
+    dependency_order,
+    dependents,
+    review_paths,
+)
+from reviews import ReviewIndex
+
+CARD = re.compile(r"[DC](?:0[1-9]|[1-9][0-9]{1,18})")
+
+
+def card_ids(text, limit):
+    """Decode a local card address. Never silently drop or reorder a target."""
+    refs = text.split("+")
+    if (
+        not 1 <= len(refs) <= limit
+        or len(set(refs)) != len(refs)
+        or not all(CARD.fullmatch(ref) for ref in refs)
+    ):
+        raise ValueError("Invalid card selection · Check the address")
+    return tuple(int(ref[1:]) * (1 if ref[0] == "D" else -1) for ref in refs)
 
 
 def tag(number):
@@ -25,34 +47,224 @@ def fingerprint(row):
 
 
 def link_version(a, b):
-    """Bind a suggestion to both choices, independent of which end proposed it."""
+    """Remember a removal in either direction until a choice or its inputs change."""
     return "".join(fingerprint(row) for row in sorted((a, b), key=lambda r: r["id"]))
 
 
-def pending_link(rows, n):
-    row = rows[n]
-    hint = row.get("link_hint")
-    if not hint:
-        return None
-    other = rows.get(hint["id"])
-    if not other:
-        return None
+def link_removed(row, other):
+    for a, b in ((row, other), (other, row)):
+        version = a.get("dismissed_links", {}).get(str(b["id"]))
+        if version and version == link_version(row, other):
+            return True
+    return False
+
+
+def missing_link(row, other):
     for a, b in ((row, other), (other, row)):
         if a.get("retired") or a.get("needs_review") or a.get("correction"):
-            return None
+            return False
         if b["id"] in a.get("derived_from", ()) or any(
             b["id"] in a["value"].get(k, ()) for k in ("depends_on", "links")
         ):
-            return None
-        if a.get("dismissed_links", {}).get(str(b["id"])) == hint["version"]:
-            return None
-    if hint["version"] == link_version(row, other):
-        return hint
+            return False
+    return not link_removed(row, other)
+
+
+def related_links(rows, row):
+    """Read valid links from older boards without writing during resume."""
+    links = row["value"].get("links", ())
+    hint = row.get("link_hint")
+    if hint and (other := rows.get(hint["id"])):
+        if missing_link(row, other) and hint["version"] == link_version(row, other):
+            return [*links, hint["id"]]
+    return links
+
+
+def processed(row):
+    # Earlier boards stored only agreement. An edit also leaves the
+    # pending list, without implying agreement with the original choice.
+    return row.get("processed", row["aligned"])
 
 
 def is_key(row):
     override = row.get("key_override")
     return row["value"].get("key", False) if override is None else override
+
+
+def decision_parents(rows):
+    return {
+        n: tuple(row["value"].get("depends_on", ()))
+        for n, row in rows.items()
+        if not row.get("retired")
+    }
+
+
+def affected_by_inputs(rows, scopes):
+    """Visit the changed inputs and their live dependents, once per card."""
+    if not scopes:
+        return ()
+    if None in scopes:
+        return rows
+    parents = decision_parents(rows)
+    # Hiding an input removes it from the live graph. Include it as a
+    # starting point without crossing other previously hidden cards.
+    for n in scopes:
+        parents.setdefault(n, ())
+    return dependency_order(dependents(parents), scopes)
+
+
+def result_reviews(rows, lost, history, *, changed=()):
+    """Start at the consumers. Leave pending work with its existing editor."""
+    groups = {
+        n: []
+        for n in sorted(lost)
+        if not rows[n].get("needs_review") and not rows[n].get("correction")
+    }
+    index = ReviewIndex(rows, history=history)
+    # A child may have been kept while its parent was still pending.
+    # Reopen it only on a new change to the cited source, never on a
+    # routine write that happens to find the same outstanding review.
+    pending = {
+        n: index.sources.get(n, n)
+        for n in lost
+        if (n in index.sources or n in index.at_source)
+        and any(p in changed for p in lost[n])
+    }
+    extensions = {}
+    for root, child in review_paths(
+        dependents(decision_parents(rows)), (*groups, *sorted(pending))
+    ):
+        row = rows[child]
+        if not row.get("needs_review") and not row.get("correction"):
+            if root in pending:
+                extensions.setdefault(pending[root], []).append((root, child))
+            else:
+                groups[root].append(child)
+    # Replacing a receipt must carry all of its unfinished work forward,
+    # including a child reconnected while the first review was open.
+    for n, owner in index.sources.items():
+        if owner in groups:
+            groups[owner].append(n)
+    return groups, extensions
+
+
+class LiveParents(Mapping):
+    """Read edges on demand when a review touches only a few paths."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __getitem__(self, n):
+        row = self.rows[n]
+        if row.get("retired"):
+            raise KeyError(n)
+        return row["value"].get("depends_on", ())
+
+    def __iter__(self):
+        return (n for n, row in self.rows.items() if not row.get("retired"))
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+
+def unfinished_reviews(rows, roots=None, *, retiring=(), history=None):
+    """Match pending choices to the live edit that owns their review."""
+    sources = ReviewIndex(rows, retiring=retiring, history=history).sources
+    if roots is None:
+        return sources
+    return {n: root for n, root in sources.items() if root in roots}
+
+
+def chat_reviews(before, rows, changes, *, history=None, reconnected=()):
+    """Return new review lists and pending choices whose inputs changed."""
+    handled = dict.fromkeys(
+        n
+        for n, _, value in changes
+        if n in before and ("decision" in value or "review" in value)
+    )
+    roots = [
+        n
+        for n in handled
+        if not before[n]["correction"]
+        and not rows[n].get("retired")
+        and (
+            n in reconnected
+            or before[n]["value"]["decision"] != rows[n]["value"]["decision"]
+        )
+    ]
+    if not roots:
+        return {}, []
+    # A pending parent can change after a child was already kept. Recheck
+    # settled children, leaving pending ones in their existing reviews.
+    # A second rewrite of the same source must carry its pending work forward.
+    # The same batch can retire a review source and rewrite the edit
+    # receiving its unfinished work. Route before replacing any receipt.
+    retiring = {n for n, _, v in changes if v.get("review") == "retire"}
+    previous = unfinished_reviews(rows, roots, retiring=retiring, history=history)
+    groups = {}
+    refresh = []
+    if not reconnected:
+        paths = review_paths(dependents(decision_parents(before)), roots)
+    elif all(n in reconnected for n in roots):
+        paths = review_paths(dependents(decision_parents(rows)), roots)
+    else:
+        paths = review_paths(
+            dependents(decision_parents(before)),
+            roots,
+            reconnected=reconnected,
+            current=dependents(decision_parents(rows)),
+        )
+    for root, n in paths:
+        if n not in before:
+            continue
+        old = before[n]
+        if n in handled or old["correction"] or rows[n].get("retired"):
+            continue
+        if old.get("needs_review") and n not in previous:
+            refresh.append(n)
+            continue
+        # When several reviews are revised at once, keep each pending
+        # choice with its own source, even if a closer input also changed.
+        source = previous.pop(n, root)
+        groups.setdefault(source, []).append(n)
+    for n, root in previous.items():
+        if n not in handled and rows[n].get("needs_review"):
+            groups.setdefault(root, []).append(n)
+    return groups, refresh
+
+
+def withdrawal_reviews(before, rows, changes, hosts):
+    """Find choices that still rely on a newly withdrawn premise.
+
+    A withdrawal cannot host its own review. Follow its opening receipt
+    to a surviving edit. Walk the final edges so an explicit reconnection
+    also protects the work that depends on the reconnected choice.
+    """
+    grouped = {}
+    refresh = []
+    if not hosts:
+        return grouped, refresh
+    handled = {n for n, _, value in changes if "decision" in value or "review" in value}
+    parents = decision_parents(rows)
+    # Lost inputs are no longer live. Include just those starting points
+    # in the reverse index, excluding every earlier retirement.
+    parents.update(dict.fromkeys(hosts, ()))
+    for lost, n in review_paths(dependents(parents), hosts):
+        row = rows[n]
+        if n not in before or n in handled:
+            continue
+        if row.get("correction"):
+            continue
+        if row.get("needs_review"):
+            refresh.append(n)
+            continue
+        if not hosts[lost]:
+            raise ValueError(
+                f"Withdrawing {tag(lost)} leaves {tag(n)} without a review. "
+                f"Reassess {tag(n)} in the same call or reconnect it first."
+            )
+        grouped.setdefault(hosts[lost], []).append((lost, n))
+    return grouped, refresh
 
 
 def validate(rows):
@@ -68,8 +280,9 @@ def validate(rows):
 
 
 class Graph:
-    def __init__(self, rows, items=None):
+    def __init__(self, rows, items=None, *, reviews=None):
         items = items or {}
+        self.review_sources = reviews.sources if reviews else unfinished_reviews(rows)
         self.parents = {}
         self.children = {}
         self.branches = {None: []}
@@ -78,7 +291,6 @@ class Graph:
         self.backlinks = {}
         self.origins = {}
         self.derived = {}
-        self.suggestions = {}
         self.keys = set()
         self.linked = False
         for number in sorted(rows):
@@ -94,10 +306,6 @@ class Graph:
                     self.linked = True
                     self.origins[number].append(source)
                     self.derived.setdefault(source, []).append(number)
-            if hint := pending_link(rows, number):
-                reverse = self.suggestions.get(hint["id"])
-                if not reverse or reverse["id"] != number:
-                    self.suggestions[number] = hint
             if is_key(row):
                 self.keys.add(number)
             parents = [
@@ -113,7 +321,7 @@ class Graph:
             self.branches.setdefault(root, []).append(number)
             refs = [
                 p
-                for p in row["value"].get("links", ())
+                for p in related_links(rows, row)
                 if p in rows and not rows[p].get("retired")
             ]
             self.references[number] = refs
@@ -136,14 +344,13 @@ class Graph:
 
     def affected(self, number):
         """Breadth-first, counting each decision only once across diamonds."""
-        queue = deque([number])
-        seen = {number}
-        while queue:
-            for child in self.children.get(queue.popleft(), ()):
-                if child not in seen:
-                    seen.add(child)
-                    queue.append(child)
-                    yield child
+        for _, child in review_paths(self.children, [number]):
+            yield child
+
+    def related(self, number):
+        return list(
+            dict.fromkeys(self.references[number] + self.backlinks.get(number, []))
+        )
 
     def links(self, number):
         parents = self.parents[number]

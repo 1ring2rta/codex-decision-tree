@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=$(dirname "$(readlink -f -- "$0")")
+if [[ ${1:-} == --handoff ]]; then
+  shift
+  exec python3 -IS "$base/../plugin/handoff.py" "$@"
+fi
+if [[ ${1:-} == --demo ]]; then
+  shift
+  exec python3 -IS "$base/../scripts/demo.py" "$@"
+fi
 exec "$base/codex" --decisions "$@"

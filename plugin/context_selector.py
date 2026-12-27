@@ -1,8 +1,9 @@
 """Select opaque references for one request. No storage, I/O or message formats."""
 
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
+from dataclasses import dataclass, field, replace
+from itertools import chain
 
 Ref = str | int
 
@@ -14,6 +15,33 @@ class DecisionIndex:
     # Known versions include retired decisions. Absent IDs have unknown ownership.
     versions: Mapping[Ref, str]
     review: Set[Ref] = frozenset()
+    # An optional version covers all prerequisites and applicable constraints.
+    # Older reply receipts have only a direct content version.
+    path_versions: Mapping[Ref, str] = field(default_factory=dict)
+    intents: Mapping[Ref, Sequence[Ref]] = field(default_factory=dict)
+    project_intents: Sequence[Ref] = ()
+    review_sources: Mapping[Ref, Ref] = field(default_factory=dict)
+    # A candidate for restoring a quote does not inherit it yet.
+    recoverable: Mapping[Ref, Collection[Ref]] = field(default_factory=dict)
+    # Only accepted results with unchanged prerequisites have an input version.
+    result_inputs: Mapping[Ref, str] = field(default_factory=dict)
+    # A replacement uses the inputs before folding this cycle's results.
+    result_bases: Mapping[Ref, str] = field(default_factory=dict)
+    result_status: Mapping[Ref, str] = field(default_factory=dict)
+    # Used when project rules are the only context available to Main.
+    project_version: str = ""
+    # Citations rank results or their withdrawal notices already in scope.
+    result_citations: Mapping[Ref, Sequence[Ref]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Material:
+    """One selected attachment can lead to its parent, never to its siblings."""
+
+    owner: Ref
+    parent: Ref
+    sources: Mapping[Ref, str] = field(default_factory=dict)
+    turn: Ref | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +49,13 @@ class Reply:
     ref: Ref
     owners: Mapping[Ref, str]
     recoverable: bool = False
+    path_versioned: bool = False
+    discussion: Ref | None = None
+    # Actual working IDs mapped to their versioned decision owners. Only
+    # needed when two paths can share a decision without sharing a note.
+    targets: Mapping[Ref, Ref] = field(default_factory=dict)
+    # An answer on this path can have extra inputs from a previous join.
+    evidence: Mapping[Ref, Mapping[Ref, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +64,111 @@ class Selection:
     review: frozenset[Ref]
     omit: Mapping[Ref, str]
     recall: tuple[Ref, ...]
+    groups: tuple[tuple[Ref, ...], ...] = ()
+    intents: tuple[Ref, ...] = ()
+    material: tuple[Ref, ...] = ()
+    outdated: frozenset[Ref] = frozenset()
+    discussions: Mapping[Ref, Ref] = field(default_factory=dict)
+    review_sources: Mapping[Ref, Ref] = field(default_factory=dict)
+    recoverable: Mapping[Ref, tuple[Ref, ...]] = field(default_factory=dict)
+    recall_targets: Mapping[Ref, tuple[Ref, ...]] = field(default_factory=dict)
+    visible_targets: Mapping[Ref, tuple[Ref, ...]] = field(default_factory=dict)
+    results: tuple[Ref, ...] = ()
+    result_status: Mapping[Ref, str] = field(default_factory=dict)
+    # A joint reply can remain in the native history on just one branch.
+    # Its additional sources matter for writes without selecting those cards.
+    reply_inputs: Mapping[Ref, str] = field(default_factory=dict)
+    # The unabridged assignment keeps its order. Limited views use this prefix.
+    priority_results: tuple[Ref, ...] = ()
+    direct_result_count: int = 0
+    result_prerequisites: frozenset[Ref] = frozenset()
+
+
+def material_order(material, tips, owners):
+    """Visit explicit tips first, then one level of each selected path at a time."""
+    queue = deque((ref, material[ref].owner) for ref in tips if ref in material)
+    seen = set()
+    while queue:
+        ref, owner = queue.popleft()
+        if ref in seen or owner not in owners:
+            continue
+        item = material.get(ref)
+        if item is None or item.owner != owner:
+            continue
+        seen.add(ref)
+        yield ref
+        queue.append((item.parent, owner))
+
+
+def source_status(index, sources):
+    """Missing versions prevent recall without proving a joint reply obsolete."""
+    status = "current"
+    for ref, expected in sources.items():
+        if not expected:
+            status = "unknown"
+        elif ref in index.review or (
+            ref in index.versions and ref not in index.parents
+        ):
+            return "superseded"
+        elif ref not in index.path_versions:
+            status = "unknown"
+        elif index.path_versions[ref] != expected:
+            return "superseded"
+    return status
+
+
+def sources_changed(index, sources):
+    """Unverified sources also make an earlier answer unsafe to reuse."""
+    return source_status(index, sources) != "current"
+
+
+def reply_matches(index, reply, selected):
+    """Count matching cards and flag obsolete inputs in a single pass.
+
+    Return None on incomplete attribution. A branch can be unselected
+    while its version remains current, including after a navigation edit.
+    """
+    versions = index.path_versions if reply.path_versioned else index.versions
+    matches = 0
+    stale = False
+    for card in reply.targets or reply.owners:
+        owner = reply.targets.get(card, card)
+        expected = reply.owners[owner]
+        if not expected or not index.versions.get(owner):
+            return None
+        actual = versions.get(owner)
+        eligible = actual == expected and owner not in index.review
+        # A known retired owner has no current path. Missing version
+        # information on a live owner alone does not prove a change.
+        if not eligible and (
+            actual is not None or owner not in index.parents or owner in index.review
+        ):
+            stale = True
+        if card in reply.evidence:
+            status = source_status(index, reply.evidence[card])
+            if status == "superseded":
+                stale = True
+            if status != "current":
+                continue
+        if eligible and card in selected:
+            matches += 1
+    return matches, stale and reply.path_versioned
+
+
+def answer_inputs(index, material, tip):
+    """Versions used by current answers on this path, beyond its own decision."""
+    if tip not in material:
+        return {}
+    owner = material[tip].owner
+    if owner in index.review:
+        return {}
+    inputs = {}
+    for ref in material_order(material, (tip,), {owner}):
+        sources = material[ref].sources
+        if sources and not sources_changed(index, sources):
+            inputs.update(sources)
+    inputs.pop(owner, None)
+    return inputs
 
 
 def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref]):
@@ -42,6 +182,46 @@ def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref])
         seen.add(ref)
         yield ref
         queue.extend(parents[ref])
+
+
+def split_work(
+    parents: Mapping[Ref, Sequence[Ref]],
+    roots: Iterable[Ref],
+    holds: Collection[Ref],
+) -> tuple[tuple[Ref, ...], dict[Ref, tuple[Ref, ...]]]:
+    """Partition explicit endpoints without letting one hold stop every branch.
+
+    Visit each reachable node once per endpoint. A shared prerequisite or a
+    feedback loop can explain several holds, including one on the endpoint.
+    A missing edge cannot silently turn a dependent into an independent task.
+    """
+    ready, blocked = [], {}
+    for root in dict.fromkeys(roots):
+        if root not in parents:
+            raise ValueError("Unknown work endpoint")
+        causes = []
+        for node in dependency_order(parents, (root,)):
+            if any(parent not in parents for parent in parents[node]):
+                raise ValueError("Missing prerequisite in the selected graph")
+            if node in holds:
+                causes.append(node)
+        if causes:
+            blocked[root] = tuple(causes)
+        else:
+            ready.append(root)
+    return tuple(ready), blocked
+
+
+def review_prerequisites(parents: Mapping[Ref, Sequence[Ref]], affected: Iterable[Ref]):
+    """Find inputs beyond a change and its pending list, nearest first.
+
+    Walk through every affected choice, even when a cycle returns to the
+    source. The caller already has those choices on the review receipt.
+    """
+    roots = dict.fromkeys(affected)
+    for ref in dependency_order(parents, roots):
+        if ref not in roots:
+            yield ref
 
 
 def dependency_groups(nodes, parents, children):
@@ -77,22 +257,98 @@ def dependency_groups(nodes, parents, children):
     return components
 
 
+def dependents(parents):
+    """Index reverse edges once for all paths in the same selection."""
+    children = {n: [] for n in parents}
+    for child, inputs in parents.items():
+        for parent in inputs:
+            if parent in children:
+                children[parent].append(child)
+    return children
+
+
+def review_paths(children, roots, *, reconnected=(), current=None):
+    """Visit a dependent once, from its closest edit. Input order breaks ties.
+
+    A text edit follows the original edges. A confirmed change of inputs
+    follows the remaining edges. In a mixed batch each traversal stays on
+    its own graph even where the paths cross.
+    """
+    queue = deque((root, root) for root in dict.fromkeys(roots))
+    claimed = {root for root, _ in queue}
+    # Roots never need their own review. A root on the other version of
+    # the graph can still be the only route to a downstream choice.
+    original = revised = claimed
+    if current is not None:
+        original = claimed.difference(reconnected)
+        revised = claimed.intersection(reconnected)
+    while queue:
+        root, parent = queue.popleft()
+        if current is not None and root in reconnected:
+            edges, visited = current, revised
+        else:
+            edges, visited = children, original
+        for child in edges.get(parent, ()):
+            if child in visited:
+                continue
+            queue.append((root, child))
+            if current is not None:
+                visited.add(child)
+            if child not in claimed:
+                claimed.add(child)
+                yield root, child
+
+
+def dependency_schedule(parents, order):
+    """A prerequisite-first execution order, with each feedback loop in one group."""
+    rank = {n: i for i, n in enumerate(order)}
+    edges = {n: tuple(p for p in parents[n] if p in rank) for n in rank}
+    children = dependents(edges)
+    return tuple(
+        tuple(sorted(group, key=rank.__getitem__))
+        for group in dependency_groups(reversed(rank), edges, children)
+    )
+
+
+def direct_branches(
+    work: Sequence[Ref], origins: Iterable[tuple[Ref, Sequence[Ref]]]
+) -> tuple[Ref, ...]:
+    """List live cards started from exactly this selection, in caller order.
+
+    The caller supplies original, unpruned source IDs. Neither an overlapping
+    join nor a prerequisite is evidence that a card started here. A shared
+    origin says nothing about which turn created the cards.
+    """
+    selected = set(work)
+    if not selected:
+        return ()
+    return tuple(
+        node
+        for node, sources in origins
+        if len(sources) == len(selected) and selected == set(sources)
+    )
+
+
 def follow_work(
     parents: Mapping[Ref, Sequence[Ref]],
     work: Sequence[Ref],
     created: Iterable[Ref],
+    *,
+    keep_unrelated: bool = False,
 ) -> tuple[Ref, ...]:
-    """Advance a completed turn to its own new tips, in creation order.
+    """Find a turn's own new tips, in creation order.
 
     The host supplies live cards created from this work and excludes temporary
     requests. Existing leaves elsewhere on the map cannot redirect the user.
+    During a joint request keep_unrelated retains every selected input even
+    when none of the new paths declares it as a prerequisite.
     """
     if not work:
         return ()
     new = tuple(dict.fromkeys(n for n in created if n in parents))
     if not new:
         return tuple(work)
-    if len(new) == len(work) == 1 and work[0] in parents:
+    if not keep_unrelated and len(new) == len(work) == 1 and work[0] in parents:
         # The common linear case needs no traversal, even on a deep map.
         return new
 
@@ -112,9 +368,464 @@ def follow_work(
 
     # Explicit edges identify the particular branch that moved. With only
     # provenance, the whole working group advanced. Keep attached material.
-    separate = not reachable.isdisjoint(work)
+    separate = keep_unrelated or not reachable.isdisjoint(work)
     keep = (n for n in work if n not in parents or (separate and n not in reachable))
     return tuple(n for n in new if n in tips) + tuple(keep)
+
+
+@dataclass(frozen=True, slots=True)
+class Retirement:
+    """The write batch that retired a card and its current review, if known."""
+
+    batch: int
+    review: Ref | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewTips:
+    # Only selected paths can contribute prerequisites to the next request.
+    selected: tuple[Ref, ...]
+    # Other retired paths can join later, while the review remains open.
+    original: tuple[Ref, ...]
+    owner: Ref | None
+
+
+def review_tips(
+    work: Sequence[Ref],
+    original: Sequence[Ref],
+    retired: Mapping[Ref, Retirement],
+    previous: Ref | None = None,
+) -> ReviewTips:
+    """Select the paths involved in the last withdrawal of working tips.
+
+    Work can already be at the inputs of retired tips when two reviews
+    join. Revisit the original selection only for a verified transfer.
+    """
+    if not work:
+        return ReviewTips((), (), None)
+    current = set(work)
+    at_inputs = current.isdisjoint(original)
+    if at_inputs and (
+        previous is None
+        or not original
+        or any(n not in retired or retired[n].review is None for n in original)
+    ):
+        original = work
+        at_inputs = False
+
+    # Reopening a card in history does not select it again.
+    tips = tuple(
+        n
+        for n in original
+        if n in current or (n in retired and retired[n].review is not None)
+    )
+    live = tuple(n for n in tips if n not in retired)
+    if live:
+        owners = (retired[n].review for n in tips if n in retired)
+        return ReviewTips(live, tips, next((o for o in owners if o is not None), None))
+    if not at_inputs and all(retired[n].review is None for n in current):
+        # A local hide cannot recall an earlier branch on its own.
+        return ReviewTips(tuple(work), tuple(work), None)
+
+    # A single write can settle several reviews. Consecutive writes can
+    # precede the same model request. Preserve the actual write boundary.
+    batch = max(retired[n].batch for n in tips)
+    last = {n for n in tips if retired[n].batch == batch}
+    owners = dict.fromkeys(
+        retired[n].review for n in tips if n in last and retired[n].review is not None
+    )
+    if at_inputs and (
+        previous not in owners
+        or any(retired[n].review not in owners for n in current if n in retired)
+    ):
+        # An unrelated review of the inputs begins a fresh selection.
+        return review_tips(work, work, retired)
+    selected = tuple(n for n in tips if n in last or retired[n].review in owners)
+    return ReviewTips(selected, tips, next(iter(owners), None))
+
+
+def reconnect_work(
+    parents: Mapping[Ref, Sequence[Ref]], work: Sequence[Ref], retired: Set[Ref]
+) -> tuple[Ref, ...]:
+    """Keep surviving tips. If every tip retired, find their first live inputs."""
+    live = tuple(n for n in work if n in parents and n not in retired)
+    if live:
+        return live
+    queue = deque(work)
+    seen = set()
+    found = []
+    while queue:
+        n = queue.popleft()
+        if n in seen:
+            continue
+        seen.add(n)
+        if n in retired:
+            queue.extend(parents.get(n, ()))
+        elif n in parents:
+            found.append(n)
+    return tuple(found)
+
+
+def adjacent_choices(
+    parents: Mapping[Ref, Sequence[Ref]],
+    sources: Sequence[Ref],
+    retired: Set[Ref],
+    *,
+    children: Mapping[Ref, Sequence[Ref]] | None = None,
+) -> tuple[Ref, ...]:
+    """Find live neighbors through retired cards on the original dependency paths."""
+    return tuple(adjacent_relations(parents, sources, retired, children=children))
+
+
+def adjacent_relations(
+    parents: Mapping[Ref, Sequence[Ref]],
+    sources: Sequence[Ref],
+    retired: Set[Ref],
+    *,
+    children: Mapping[Ref, Sequence[Ref]] | None = None,
+) -> dict[Ref, str]:
+    """Explain each neighbor's position relative to a lost scope.
+
+    Walk each direction separately. Walking down after walking up would include
+    siblings that happen to share an input.
+    """
+    if not sources or any(n not in retired for n in sources):
+        return {}
+    if children is None:
+        children = dependents(parents)
+    result = dict.fromkeys(reconnect_work(parents, sources, retired), "prerequisite")
+    for n in reconnect_work(children, sources, retired):
+        result[n] = "both" if n in result else "dependent"
+    return result
+
+
+def replacement_choices(
+    paths: Mapping[Ref, Mapping[Ref, str]],
+) -> dict[Ref, str]:
+    """Merge nearest neighbors without letting one wide path fill the first page."""
+    result = {}
+    queues = deque(iter(neighbors.items()) for neighbors in paths.values())
+    while queues:
+        neighbors = queues.popleft()
+        for n, relation in neighbors:
+            if n in result:
+                if result[n] != relation:
+                    result[n] = "both"
+                continue
+            result[n] = relation
+            queues.append(neighbors)
+            break
+    return result
+
+
+def remaining_scopes(
+    paths: Mapping[Ref, Collection[Ref]],
+    targets: Collection[Ref],
+    *,
+    release: Collection[Ref] = (),
+) -> tuple[Ref, ...]:
+    """Each former scope can be covered, released or left for later."""
+    uncovered = tuple(
+        origin
+        for origin, neighbors in paths.items()
+        if not any(n in neighbors for n in targets)
+    )
+    if not release:
+        return uncovered
+    if not set(release).issubset(uncovered):
+        raise ValueError(
+            "Release only former nodes outside the chosen candidates' paths"
+        )
+    return tuple(origin for origin in uncovered if origin not in release)
+
+
+def intent_order(index: DecisionIndex, order: Sequence[Ref]):
+    """Take one reference per scope each round, skipping shared references."""
+    queues = deque()
+    if index.project_intents:
+        queues.append(iter(index.project_intents))
+    for ref in order:
+        if scope := index.intents.get(ref):
+            queues.append(iter(scope))
+    seen = set()
+    while queues:
+        scope = queues.popleft()
+        for ref in scope:
+            if ref not in seen:
+                seen.add(ref)
+                yield ref
+                queues.append(scope)
+                break
+
+
+def _reply_paths(index, selection, roots, material):
+    """Assign each reply target to its closest working path, once.
+
+    Walk feedback loops as a unit. Each working tip starts a branch.
+    Linear steps share that branch until the inputs diverge.
+    """
+    groups = {n: g for g in selection.groups for n in g}
+    groups.update((n, (n,)) for n in selection.material)
+    paths = {}
+    for n in roots:
+        if n not in groups and n in material:
+            # The decision can still be in scope when review hides its notes.
+            n = material[n].owner
+        if n in groups:
+            tip = groups[n][0]
+            paths[tip] = tip
+    # Each new branch follows a known branch closer to the working tip.
+    branches = {tip: (None, 0) for tip in paths}
+    queue = deque(paths)
+    while queue:
+        n = queue.popleft()
+        if n in material:
+            card = material[n]
+            parent = card.parent
+            if parent not in material or material[parent].owner != card.owner:
+                parent = card.owner
+            parents = (groups[parent][0],)
+        else:
+            parents = dict.fromkeys(
+                groups[p][0]
+                for member in groups[n]
+                for p in index.parents[member]
+                if p in groups and groups[p][0] != n
+            )
+        branch = paths[n]
+        for parent in parents:
+            if parent in paths:
+                continue
+            if len(parents) > 1:
+                branches[parent] = branch, branches[branch][1] + 1
+                paths[parent] = parent
+            else:
+                paths[parent] = branch
+            queue.append(parent)
+    return {n: paths.get(g[0], g[0]) for n, g in groups.items()}, branches
+
+
+def _branch_priority(branches, counts):
+    # An untouched branch takes precedence over a deeper split on one
+    # already represented. Then prefer the least used branches.
+    priority = {}
+    for branch, (parent, depth) in branches.items():
+        if parent is not None and parent not in counts:
+            priority[branch] = priority[parent]
+        elif branch in counts:
+            priority[branch] = len(branches) + counts[branch]
+        else:
+            priority[branch] = depth
+    return priority
+
+
+INLINE_EXCERPTS = 3
+
+
+def direct_excerpts(
+    targets: Mapping[Ref, tuple[Ref, ...]], cards: Collection[Ref]
+) -> dict[Ref, Ref]:
+    """Find the newest eligible individual result for each named card.
+
+    The host supplies the same newest-first, version-checked references
+    used for automatic recall. A joint answer cannot stand in for a
+    particular card, even when every owner was requested.
+    """
+    remaining = set(cards)
+    found = {}
+    if remaining:
+        for turn, sources in targets.items():
+            if len(sources) == 1 and sources[0] in remaining:
+                card = sources[0]
+                found[card] = turn
+                remaining.remove(card)
+                if not remaining:
+                    break
+    return found
+
+
+def deferred_excerpts(
+    selection: Selection, included: Collection[Ref]
+) -> tuple[Ref, ...]:
+    """Schedule eligible replies that did not fit, once per actual projection.
+
+    A setup shared by every branch does not replace the individual results.
+    Offer one direct result per uncovered source before revisiting a busy
+    source. Within each round preserve the host's newest-first order.
+    """
+    targets = selection.recall_targets
+    sent = set(included)
+    counts = {}
+
+    def source(cards):
+        return cards[0] if len(cards) == 1 else frozenset(cards)
+
+    for cards in chain(
+        selection.visible_targets.values(), (targets[t] for t in sent if t in targets)
+    ):
+        counts[source(cards)] = 1
+    rounds = {}
+    for turn, cards in targets.items():
+        if turn in sent:
+            continue
+        # A joined answer can still supply evidence for a branch without
+        # a direct result. Keep it together and count it only once.
+        group = source(cards)
+        level = counts.get(group, 0)
+        rounds.setdefault((level, len(cards) > 1), []).append(turn)
+        counts[group] = level + 1
+    return tuple(turn for key in sorted(rounds) for turn in rounds[key])
+
+
+def select_excerpts(
+    index: DecisionIndex,
+    selection: Selection,
+    roots: Sequence[Ref],
+    budget: int,
+    cost: Callable[[Ref], int],
+    *,
+    material: Mapping[Ref, Material] | None = None,
+    limit: int = INLINE_EXCERPTS,
+) -> tuple[Ref, ...]:
+    """Choose eligible excerpt IDs. The host supplies the cost of each ID.
+
+    Prefer direct work, then unrepresented branches. A shared reply covers
+    all its paths in one slot. Prefer fresh coverage over repeating a path,
+    then break ties in the supplied reply order.
+    """
+    if not selection.recall or budget <= 0 or limit <= 0:
+        return ()
+    candidates = selection.recall_targets
+    remaining = set(roots)
+    chosen, costs = [], {}
+    if len(selection.recall) <= limit:
+        # No competition for space. Avoid a second walk of a long dependency
+        # chain just to return the same excerpts.
+        costs = {ref: cost(ref) for ref in selection.recall}
+        if sum(costs.values()) <= budget:
+            return selection.recall
+    paths, branches = _reply_paths(index, selection, roots, material or {})
+    counts = {}
+    skipped = set()
+    while len(chosen) < limit and budget > 0:
+        priority = _branch_priority(branches, counts)
+        best = None
+        first = -1 if remaining else min(priority.values(), default=0)
+        for ref, cards in candidates.items():
+            if ref in skipped:
+                continue
+            if not remaining.isdisjoint(cards):
+                rank = -1
+            elif len(cards) == 1:
+                rank = priority.get(paths[cards[0]], len(branches))
+            else:
+                rank = min(priority.get(paths[n], len(branches)) for n in cards)
+            # Once the report is covered, prefer a reply specific to a
+            # missing input over another report that also used that input.
+            overlap = len(cards) > 1 and any(paths[n] in counts for n in cards)
+            score = rank, overlap
+            if best is not None and score >= best[0]:
+                continue
+            if ref not in costs:
+                costs[ref] = cost(ref)
+            if costs[ref] > budget:
+                skipped.add(ref)
+                continue
+            best = score, ref
+            if rank == first and not overlap:
+                break
+        if best is None:
+            break
+        _, ref = best
+        chosen.append(ref)
+        skipped.add(ref)
+        budget -= costs[ref]
+        if len(chosen) == limit:
+            break
+        remaining.difference_update(candidates[ref])
+        seen = set()
+        for n in candidates[ref]:
+            branch = paths[n]
+            while branch in branches and branch not in seen:
+                seen.add(branch)
+                counts[branch] = counts.get(branch, 0) + 1
+                branch = branches[branch][0]
+    return tuple(chosen)
+
+
+def prioritize_results(
+    index: DecisionIndex,
+    selection: Selection,
+    roots: Sequence[Ref],
+    *,
+    material: Mapping[Ref, Material] | None = None,
+) -> Selection:
+    """Put the selected work and the evidence for its choices within reach.
+
+    Preserve the existing eligibility boundary. Reading an upstream report
+    does not imply that a worker based its answer on that report.
+    """
+    if not (selection.results or selection.result_status):
+        return selection
+    material = material or {}
+    owners = tuple(material[n].owner if n in material else n for n in roots)
+    eligible = set(selection.results)
+    priority = dict.fromkeys(n for n in owners if n in eligible)
+    working = tuple(priority)
+    order = selection.order
+    sources = {}
+    changed = {}
+    if index.result_citations:
+        for n in order:
+            for source in index.result_citations.get(n, ()):
+                if n in selection.review:
+                    if source in selection.result_status:
+                        changed[source] = None
+                elif source in eligible:
+                    sources[source] = None
+    if not (working or sources or changed):
+        return selection
+
+    priority.update(sources)
+    direct_count = len(priority)
+    # Keep the scoring rule near its score. Each walk handles shared
+    # citations and cycles without revisiting the same report.
+    supporting = frozenset()
+    if sources or changed:
+        selected = set(order)
+        inputs = tuple(
+            n for n in dependency_order(index.parents, sources) if n in selected
+        )
+        priority.update(dict.fromkeys(n for n in inputs if n in eligible))
+        # Pending choices can surface the reason for review. Never rank a
+        # new summary on the strength of an unconfirmed citation.
+        notices = tuple(
+            n for n in dependency_order(index.parents, changed) if n in selected
+        )
+        supporting = frozenset(chain(inputs, notices))
+        order = tuple(
+            dict.fromkeys(
+                chain(
+                    (n for n in owners if n in selected),
+                    sources,
+                    changed,
+                    inputs,
+                    notices,
+                    order,
+                )
+            )
+        )
+    if working and len(priority) < len(eligible):
+        for n in dependency_order(index.parents, working):
+            if n in eligible:
+                priority[n] = None
+    return replace(
+        selection,
+        order=order,
+        priority_results=tuple(priority),
+        direct_result_count=direct_count,
+        result_prerequisites=supporting,
+    )
 
 
 def select_context(
@@ -123,35 +834,136 @@ def select_context(
     replies: Iterable[Reply] = (),
     *,
     current: Ref | None = None,
+    material: Mapping[Ref, Material] | None = None,
+    allow_recovery: bool = True,
+    visible: Collection[Ref] = (),
 ) -> Selection:
     """Return ordered candidates. The caller owns rendering and retention checks."""
-    order = tuple(dependency_order(index.parents, roots))
+    material = material or {}
+    roots = tuple(roots)
+    owners = (material[n].owner if n in material else n for n in roots)
+    order = tuple(dependency_order(index.parents, owners))
     if not order:
         return Selection((), frozenset(), {}, ())
     selected = set(order)
+    groups = dependency_schedule(index.parents, order)
+    intents = tuple(intent_order(index, order))
     review = frozenset(selected.intersection(index.review))
+    # An edit explains a pending choice. It cannot extend the selection
+    # after that choice has moved to another path.
+    review_sources = {
+        n: index.review_sources[n]
+        for n in review
+        if n in index.review_sources and index.review_sources[n] in selected
+    }
+    candidates = {}
+    if allow_recovery and index.recoverable:
+        for n in order:
+            if n not in review:
+                for ref in index.recoverable.get(n, ()):
+                    candidates.setdefault(ref, {})[n] = None
+    path = tuple(material_order(material, roots, selected - review)) if material else ()
+    selected_cards = selected.union(path) if path else selected
+    outdated = frozenset(
+        n
+        for n in path
+        if material[n].sources and sources_changed(index, material[n].sources)
+    )
+    # A selected discussion already carries its answer (or its status).
+    # Do not also replay a shortened excerpt of the same answer.
+    attached = {material[n].turn: n for n in path if material[n].turn is not None}
+    discussions = {}
     omit = {}
-    recall = []
+    recall = {}
+    present = {}
+    reply_inputs = {}
     for reply in replies:
         if reply.ref == current or not reply.owners:
             continue
-        # Partial attribution is insufficient to suppress or reconstruct a reply.
-        if any(
-            not version or not index.versions.get(ref)
-            for ref, version in reply.owners.items()
-        ):
-            continue
-        matches = sum(
-            ref in selected and ref not in review and index.versions[ref] == version
-            for ref, version in reply.owners.items()
-        )
-        if not matches:
-            if selected.isdisjoint(reply.owners):
+        if reply.discussion is not None:
+            if any(
+                not version or not index.versions.get(ref)
+                for ref, version in reply.owners.items()
+            ):
+                continue
+            # The answer belongs to one Ask once card, not every sibling
+            # with the same decision owner. No fallback to a partial excerpt.
+            if attached.get(reply.ref) != reply.discussion:
                 omit[reply.ref] = "outside_selection"
-            elif not review.isdisjoint(reply.owners):
+            elif reply.discussion in outdated:
+                omit[reply.ref] = "superseded"
+            elif reply.ref in visible:
+                present[reply.ref] = (reply.discussion,)
+                discussions[reply.discussion] = reply.ref
+            elif not reply.recoverable:
+                discussions[reply.discussion] = reply.ref
+            continue
+        if reply.targets and (
+            set(reply.targets.values()) != reply.owners.keys()
+            or any(
+                (material[n].owner if n in material else n) != owner
+                for n, owner in reply.targets.items()
+                if n in selected_cards
+            )
+        ):
+            # Incomplete or contradictory attribution cannot identify a reply.
+            continue
+        targets = reply.targets or reply.owners
+        result = reply_matches(index, reply, selected_cards)
+        if result is None:
+            continue
+        matches, stale = result
+        if not matches:
+            if not review.isdisjoint(reply.owners):
                 omit[reply.ref] = "needs_review"
+            elif selected_cards.isdisjoint(targets):
+                omit[reply.ref] = "outside_selection"
             else:
                 omit[reply.ref] = "superseded"
-        elif reply.recoverable and matches == len(reply.owners):
-            recall.append(reply.ref)
-    return Selection(order, review, omit, tuple(recall))
+        elif stale:
+            omit[reply.ref] = "superseded"
+        elif matches == len(targets) and reply.ref not in attached:
+            if reply.ref in visible:
+                present[reply.ref] = tuple(targets)
+            elif reply.recoverable:
+                recall[reply.ref] = tuple(targets)
+        elif (
+            matches
+            and matches < len(targets)
+            and reply.path_versioned
+            and reply.ref in visible
+        ):
+            for sources in (reply.owners, *reply.evidence.values()):
+                for owner, version in sources.items():
+                    if (
+                        owner not in selected
+                        and version
+                        and index.path_versions.get(owner) == version
+                    ):
+                        reply_inputs[owner] = version
+    return Selection(
+        order,
+        review,
+        omit,
+        tuple(recall),
+        groups,
+        intents,
+        path,
+        outdated,
+        discussions,
+        review_sources,
+        {ref: tuple(nodes) for ref, nodes in candidates.items()},
+        recall,
+        present,
+        (
+            tuple(n for n in order if n in index.result_inputs and n not in review)
+            if index.result_inputs
+            else ()
+        ),
+        {
+            n: status
+            for n, status in index.result_status.items()
+            if n in selected and n not in review
+        },
+        reply_inputs,
+    )

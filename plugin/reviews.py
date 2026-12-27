@@ -1,0 +1,221 @@
+"""Route unfinished reviews without changing decision edges or receipt history."""
+
+import json
+
+
+class StaleReview(ValueError):
+    """A pending choice still belongs to this review but needs another look."""
+
+    def __init__(self, number, receipt):
+        super().__init__(
+            f"Stale decision D{number:02}. No changes saved. "
+            f"Reassess the current inputs from review_id={receipt} before retrying."
+        )
+        # A read starts at this card even when the review spans many pages.
+        self.retry_read = dict(decisions=[], review_id=receipt, after_id=number - 1)
+
+
+def changed_inputs(db, before, rows, changes):
+    """Compare a kept choice with its first pending version, even after resume."""
+    result = {}
+    for n in dict.fromkeys(
+        n
+        for n, _, value in changes
+        if n and ("decision" in value or value.get("review") == "keep")
+    ):
+        old, row = before.get(n), rows[n]
+        if (
+            not old
+            or not old.get("needs_review")
+            or row.get("retired")
+            or row.get("needs_review")
+        ):
+            continue
+        if row["value"]["decision"] != old["value"]["decision"]:
+            continue  # Text edits already use the original paths.
+        # A withdrawn prerequisite can put a later report back on the
+        # same receipt. Its latest flag starts that comparison.
+        loss = old.get("review_loss")
+        start = loss["span"][0] if loss else old.get("review_owner")
+        opening = None
+        if start:
+            # The by_id index seeks straight to this card, including in
+            # very large reviews. The full receipt need not be loaded.
+            entry = db.execute(
+                "SELECT payload FROM events WHERE id=? AND seq>=? ORDER BY seq LIMIT 1",
+                (n, start),
+            ).fetchone()
+            if entry:
+                first = json.loads(entry[0])
+                if first.get("needs_review") and first.get("review_owner") == old.get(
+                    "review_owner"
+                ):
+                    opening = first
+        # Earlier boards may have a flag without a receipt. Compare the
+        # last known version in that case. Retirements propagate separately.
+        previous = set((opening or old)["value"].get("depends_on", ()))
+        current = set(row["value"].get("depends_on", ()))
+        change = {}
+        for field, diff in (
+            ("added", current - previous),
+            ("removed", previous - current),
+        ):
+            live = sorted(p for p in diff if p in rows and not rows[p].get("retired"))
+            if live:
+                change[field] = live[:4]
+                if len(live) > 4:
+                    change["more_" + field] = len(live) - 4
+        if change:
+            result[n] = change
+    return result
+
+
+def read_receipt(db, cutoff, owner):
+    """Verify the original receipt even when its card has since been edited."""
+    event = db.execute(
+        "SELECT id,payload FROM events WHERE seq=? AND seq>?", (owner, cutoff)
+    ).fetchone()
+    if event:
+        n, payload = event
+        root = json.loads(payload)
+        span = root.get("review_span")
+        if span and span[0] == owner:
+            return n, span, root.get("review_base", owner)
+
+
+def live_sources(receipts, rows, source_for, *, retiring=()):
+    """Follow actual retirements. Resolve shared tails once, including broken ones."""
+    resolved = {}
+    for original in receipts:
+        receipt, path = original, set()
+        while receipt and receipt not in resolved and receipt not in path:
+            path.add(receipt)
+            number = source_for(receipt)
+            row = rows.get(number)
+            if not row or not row.get("review_span"):
+                break
+            if not row.get("retired"):
+                resolved[receipt] = number
+                break
+            # A local hide is reversible. It grants no other review the
+            # right to handle the hidden source's unfinished choices.
+            if not row.get("retired_at") and number not in retiring:
+                break
+            receipt = row.get("review_owner")
+        target = resolved.get(receipt)
+        resolved.update(dict.fromkeys(path, target))
+        if target is not None:
+            yield original, target
+
+
+class ReviewIndex:
+    """A view of the current board. A receipt stays with its originating edit."""
+
+    def __init__(self, rows, *, retiring=(), history=None):
+        origins = {
+            span[0]: n for n, row in rows.items() if (span := row.get("review_span"))
+        }
+        self.receipts = {}
+        self.pending_receipts = set()
+        self.sources = {}
+        self.inherited = {}
+        self.at_source = set()
+        if not origins:
+            return
+
+        def source_for(receipt):
+            if receipt in origins:
+                return origins[receipt]
+            if history:
+                return history.get(receipt)
+
+        targets = dict(live_sources(origins, rows, source_for, retiring=retiring))
+        self.receipts = {
+            original: rows[n]["review_span"][0] for original, n in targets.items()
+        }
+        for n, row in rows.items():
+            if not row.get("needs_review") or row.get("retired"):
+                continue
+            if span := row.get("review_span"):
+                self.pending_receipts.add(span[0])
+            owner = row.get("review_owner")
+            source = targets.get(owner)
+            if source is None:
+                continue
+            if source == n:
+                # A feedback path can return a pending choice to its own
+                # receipt. It belongs on the page, without a link to itself.
+                self.at_source.add(n)
+                continue
+            self.sources[n] = source
+            loss = row.get("review_loss")
+            if loss or source != origins[owner]:
+                self.inherited.setdefault(source, {})[n] = (
+                    loss["via"] if loss else origins[owner]
+                )
+
+    def receipt(self, row):
+        """Return the live receipt, including a trial's own pending root."""
+        return self.receipts.get(row.get("review_owner"))
+
+    def includes(self, row, owner):
+        return (
+            owner is not None
+            and not row.get("retired")
+            and (row.get("needs_review") or row.get("correction"))
+            and self.receipt(row) == owner
+        )
+
+    def pending(self, source):
+        result = [source] if source in self.at_source else []
+        result.extend(n for n, origin in self.sources.items() if origin == source)
+        return result
+
+    def partition(self, source, affected):
+        """An explicit graph edit can replace its own review, never a neighbor's."""
+        own, elsewhere = [], []
+        for row in affected:
+            n = row["id"]
+            owner = n if n in self.at_source else self.sources.get(n)
+            if owner is not None and owner != source:
+                elsewhere.append((row, owner))
+            else:
+                own.append(row)
+        return own, elsewhere
+
+    def withdrawal_hosts(self, changes):
+        """Route a batch through its opening reviews, even across a feedback loop."""
+        withdrawn = dict.fromkeys(
+            n for n, _, value in changes if value.get("review") == "retire"
+        )
+        hosts = {}
+        for n in withdrawn:
+            if n not in self.sources and n not in self.at_source:
+                continue
+            source, seen = n, set()
+            while source in withdrawn and source not in seen:
+                seen.add(source)
+                source = self.sources.get(source)
+            hosts[n] = None if source in seen else source
+        return hosts
+
+    def received(self, source, previous):
+        """Did this exact review acquire work from a different source?"""
+        if source in self.at_source and source not in previous.at_source:
+            return True
+        current = self.inherited.get(source, {})
+        earlier = previous.inherited.get(source, {})
+        return any(n not in earlier for n in current)
+
+    def check_changes(self, rows, owner, changes, *, explicit_id):
+        """Validate against the opening scope, before applying any retirement."""
+        for n, _, value in changes:
+            row = rows.get(n, {})
+            pending = row.get("needs_review")
+            # An edit can acknowledge the initiating user correction or
+            # add a new choice. A write by review_id can only settle items
+            # that were already on that receipt.
+            if not explicit_id and "review" not in value and not pending:
+                continue
+            if not pending or self.receipt(row) != owner:
+                raise ValueError("Update only pending decisions in this review")

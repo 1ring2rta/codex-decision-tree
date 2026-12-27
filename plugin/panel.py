@@ -6,7 +6,7 @@ from board import clean, processed
 from bridge import ERRORS
 from graph import Graph, tag, is_key
 from compose import Composer
-from components import Components, label
+from components import Components, label as card_label
 
 from keys import (
     Picker,
@@ -106,8 +106,9 @@ def fit(text, limit):
 
 
 class Panel:
-    def __init__(self, repaint):
+    def __init__(self, repaint, *, graph_native=False):
         self.repaint = repaint
+        self.graph_native = graph_native
         self.bridge = None
         self.select(None)
 
@@ -119,13 +120,14 @@ class Panel:
         self.parts = Components(board) if board else None
         self.last_node = None
         self.action = "Edit"
-        self.visible = bool(board and board.enabled)
+        self.visible = bool(board and board.tracking_requested)
         self.focus = self.history = False
         self.index = self.scroll = 0
         self.opened = set()
         self.graph_mode = None
         self.in_graph = False
         self.graph_seq = self.preview_key = None
+        self.review_key = None
         self.collapsed = set()
         self.toolbar = None
         self.killed = ""
@@ -138,7 +140,51 @@ class Panel:
         self.caret = None
         self.message = ""
         self.text = ""
+        if self.graph_native and self.visible:
+            self.open_project()
         self.repaint()
+
+    @property
+    def workspace(self):
+        return bool(
+            self.graph_native and self.project and self.board.tracking_requested
+        )
+
+    @property
+    def side_open(self):
+        return getattr(self.bridge, "side_open", False) is True
+
+    @property
+    def native_input(self):
+        return self.side_open or (self.workspace and self.bridge.native_prompt)
+
+    @property
+    def captured(self):
+        """The native editor owns input until the user focuses the graph."""
+        if self.native_input:
+            return False
+        if self.workspace:
+            return self.focus or self.project.modal
+        return self.focus
+
+    @property
+    def fullscreen(self):
+        return bool(
+            self.project
+            and self.captured
+            and (not self.workspace or self.project.modal)
+        )
+
+    def open_project(self):
+        from project import Project
+
+        self.parts.refresh()
+        rows = self.tree()
+        current = rows[self.index][0] if self.focus and rows else self.last_node
+        if current is None and self.composer and self.composer.caption:
+            current = self.composer.valid(self.composer.work)[0]
+        self.project = Project(self, current)
+        self.focus = not self.workspace
 
     @property
     def composer(self):
@@ -156,36 +202,35 @@ class Panel:
         try:
             if self.board is None:
                 return self.notice("Waiting for Main. Try again.")
+            if self.board.read_only and arg not in ("", "off"):
+                return self.notice(self.board.read_only)
             if arg in ("on", "off"):
                 if arg == "on" and not self.bridge.experimental:
                     return self.notice("CLI lacks the required App Server API")
                 if arg == "off":
                     self.board.disable_native()
+                    self.bridge.forget_inputs()
                     self.bridge.composer = None
                     self.select(self.board)
                     self.stock_requested = True
                     self.notice("Decisions off · Returning to stock Codex when idle")
                 else:
-                    self.board.toggle(True)
-                    self.bridge.composer = Composer(self.board)
+                    self.board.toggle(True, has_history=self.bridge.has_history is True)
+                    if not self.composer:
+                        self.bridge.composer = Composer(self.board)
                     self.select(self.board)
             else:
                 self.board.refresh()
-                from project import Project
-
-                self.parts.refresh()
-                rows = self.tree()
-                current = rows[self.index][0] if self.focus and rows else self.last_node
-                if current is None and self.composer and self.composer.caption:
-                    current = self.composer.work[0]
-                self.project = Project(self, current)
-                self.focus = True
-                if arg == "clear":
+                if not self.workspace:
+                    self.open_project()
+                if not arg:
+                    self.focus = True
+                elif arg == "clear":
                     self.project.ask_clear()
                 elif arg == "undo":
                     self.project.undo()
                     return self.repaint()
-                self.notice("")
+                self.notice("" if self.workspace else self.board.read_only)
         except ValueError as exc:
             self.notice(str(exc))
         except ERRORS:
@@ -199,7 +244,9 @@ class Panel:
             if self.cache_key is not None and self.cached_rows:
                 previous = self.cached_rows[self.index][0]
             self.graph = Graph(
-                self.board.rows, self.parts.items if self.parts else None
+                self.board.rows,
+                self.parts.items if self.parts else None,
+                reviews=self.board.reviews,
             )
             self.graph_seq = version
             self.candidates = {
@@ -327,10 +374,20 @@ class Panel:
         return rows
 
     def review_status(self, number):
+        # The graph redraws while Codex streams. Count a large review
+        # only when its choices or detached constraints change.
+        key = self.board.seq, self.board.intent_version, number
+        if key != self.review_key:
+            self.review_text = self._review_status(number)
+            self.review_key = key
+        return self.review_text
+
+    def _review_status(self, number):
         from impact import outcome
 
         before = self.board.review_before(number)
-        if len(before) < 2:
+        quotes = len(self.board.pending_intents(number))
+        if len(before) < 2 and not quotes:
             return ""
         counts = {}
         for old in before[1:]:
@@ -339,7 +396,10 @@ class Panel:
                 continue
             state = outcome(old, row)
             counts[state] = counts.get(state, 0) + 1
-        return "   ".join(f"{count} {name}" for name, count in counts.items())
+        parts = [f"{count} {name}" for name, count in counts.items()]
+        if quotes:
+            parts.append(f"{quotes} constraint{'s' if quotes > 1 else ''} to review")
+        return "   ".join(parts)
 
     def begin(self, row, action="Edit", node=None):
         if not self.board.enabled:
@@ -358,6 +418,8 @@ class Panel:
 
     def send_edit(self, before, text):
         self.bridge.correct(before[0], text, expected=before)
+        if self.workspace:
+            self.project.resume_work()
         self.message = "Edit sent"
         self.editing = self.dialog = None
         self.text = ""
@@ -421,6 +483,8 @@ class Panel:
                         self.project.picks.clear()
                     self.project.timeline = False
                     self.project.select(node)
+                    if self.workspace and self.action == "Ask":
+                        self.project.resume_work()
             self.editing = None
             self.text = ""
         elif key in (HOME, "\x01"):
@@ -586,8 +650,8 @@ class Panel:
                 if self.target > 0
                 else self.parts.items[self.target]["text"]
             )
-            others = "".join(" + " + label(n) for n, _ in self.also)
-            quote = f"{self.action} · {label(self.target)}{others}   " + parent
+            others = "".join(" + " + card_label(n) for n, _ in self.also)
+            quote = f"{self.action} · {card_label(self.target)}{others}   " + parent
         quoted = list(prose(quote, cols))
         max_rows = min(3, max(1, height - 12))
         if len(quoted) > max_rows:
@@ -815,14 +879,6 @@ class Panel:
                     ("›" if i == self.toolbar else " ") + s
                     for i, s in enumerate(self.tools())
                 ),
-            )
-        if enabled and self.graph.suggestions and height >= 14 and not self.editing:
-            n = next(iter(self.graph.suggestions))
-            top.append(
-                (
-                    ACCENT,
-                    f"Suggested link  {tag(n)} ↔ {tag(self.graph.suggestions[n]['id'])}",
-                )
             )
         if height >= 10:
             top.append(rule)

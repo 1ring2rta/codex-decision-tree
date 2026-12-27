@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps", "scripts")]
 from board import Board
 from bridge import Bridge, encode
-from compose import Composer, closure, packed, packet
+from compose import Composer, closure, packed, packet, snapshot_tag
 from components import Components
-from main import backend, identity
+from hosts import HELPERS, MANIFEST, backend, identity
 from panel import Panel, ENTER, END, ESC
 from prepare import adapt
 
@@ -69,16 +69,88 @@ class TestCompose(unittest.TestCase):
         self.add("Second", 4)
         self.add("Joined", 7, 8)
         self.add("Independent")
-        self.assertEqual(c.project("main", 128000)["context"]["work"], ["D04"])
+        self.assertEqual(c.project("main", 128000)["context"]["work"], ["D09", "D10"])
+        self.assertEqual(c.work, (4,))
+        self.assertEqual(Composer(self.board).work, (4,))
         c.finish("main", True)
         self.assertEqual(c.work, (9, 10))
         self.assertEqual(Composer(self.board).work, (9, 10))
         self.assertEqual(c.project("next", 128000)["context"]["work"], ["D09", "D10"])
         n = self.add("Advance only the second", 10)
         self.assertEqual(self.board.rows[n]["derived_from"], [9, 10])
+        self.assertEqual(c.project("next", 128000)["context"]["work"], ["D11", "D09"])
         c.finish("next", True)
         self.assertEqual(c.work, (n, 9))
         self.assertEqual(Composer(self.board).work, c.work)
+
+    def test_new_branch_reads_only_its_dependencies_before_completion(self):
+        c, b = self.c, self.board
+        for n in (4, 6):
+            c.use([n])
+            c.project(str(n), 128000)
+            c.reply = f"Evidence for {n}"
+            c.finish(str(n), True)
+        c.use([4])
+        old = c.project("check", 128000, 1)
+        self.assertEqual(old["recalled"], [["4", "Evidence for 4"]])
+        version = c.sources[4]
+        self.add("Verify the split", 6)
+        current = c.project("check", 128000, 1)
+        self.assertEqual(current["context"]["work"], ["D07"])
+        self.assertEqual(
+            [r["id"] for r in current["context"]["choices"]], ["D07", "D06", "D05"]
+        )
+        self.assertEqual(current["recalled"], [["6", "Evidence for 6"]])
+        self.assertEqual(current["omit"], ["4"])
+        self.assertIs(current, c.project("check", 128000, 1))
+        self.assertEqual(c.patch_scope(), (7,))
+        self.assertEqual(c.focus, (4,))
+        self.assertEqual(Composer(b).work, (4,))
+        # The answer still spans two paths. It cannot claim an edit
+        # to the old path made after that path left the request.
+        b.correct(b.rows[4], "New report")
+        self.assertNotIn("New report", packed(c.project("check", 128000, 1)))
+        self.assertEqual(c.sources[4], version)
+        c.reply = "Joint conclusion"
+        c.finish("check", True)
+        self.assertEqual(Composer(b).work, (7,))
+        self.assertNotIn("Joint conclusion", packed(c.project("later", 128000, 2)))
+
+    def test_request_keeps_joint_and_private_material_then_cancels_follow(self):
+        c, b = self.c, self.board
+        note = c.parts.add(4, b.rows[4], "Scope of the comparison")
+        sibling = c.parts.add(4, b.rows[4], "Unselected evidence")
+        c.use([4, 6, note])
+        c.project("join", 128000)
+        self.add("Independent proposal")
+        current = c.project("join", 128000)["context"]
+        self.assertEqual(current["work"], ["D07", "D04", "D06", f"C{-note:02}"])
+        self.assertIn("Scope of the comparison", packed(current))
+        self.assertNotIn("Unselected evidence", packed(current))
+        self.assertEqual(c.patch_scope(), (4, 6, note, 7))
+        c.finish("join", False)
+        self.assertEqual(Composer(b).work, (4, 6, note))
+        self.assertNotIn("Independent proposal", packed(c.project("resume", 128000)))
+        self.add("Another proposal")
+        c.use([sibling])
+        self.assertNotIn("Another proposal", packed(c.project("resume", 128000)))
+        c.finish("resume", True)
+        self.assertEqual(Composer(b).work, (sibling,))
+
+    def test_temporary_questions_and_full_chat_do_not_follow_mid_turn(self):
+        c = self.c
+        c.use([6])
+        c.start("ask", (4,))
+        c.project("ask", 128000)
+        self.add("Temporary", 5)
+        self.assertNotIn("Temporary", packed(c.project("ask", 128000)))
+        c.finish("ask", True)
+        c.use([])
+        c.project("full", 128000)
+        self.add("Unselected", 5)
+        self.assertFalse(c.project("full", 128000))
+        c.finish("full", True)
+        self.assertTrue(Composer(self.board).full)
 
     def test_no_jump_for_other_turns_or_changes(self):
         b, c = self.board, self.c
@@ -124,7 +196,7 @@ class TestCompose(unittest.TestCase):
         c.finish("another writer", True)
         self.assertEqual(Composer(self.board).work, (4,))
 
-    def test_portable_follow_retains_material_and_does_not_index_replies(self):
+    def test_follow_without_delivery_keeps_material_and_skips_indexing(self):
         c, b = self.c, self.board
         note = Components(b).add(4, b.rows[4], "Keep this")
         c.use([4, note])
@@ -151,13 +223,46 @@ class TestCompose(unittest.TestCase):
         c.use([4])
         bridge.turn = "in-progress"
         c.start(bridge.turn)
+        c.project(bridge.turn, 128000)
         bridge.correct(self.board.rows[6], "Revised")
         req = next(iter(bridge.submissions))
-        bridge.server(encode(dict(id=req, result={"turnId": bridge.turn})))
+        self.assertFalse(
+            bridge.server(encode(dict(id=req, result={"turnId": bridge.turn})))
+        )
+        self.assertEqual(c.focus, (4,))
+        self.assertFalse(c.repair)
+        self.assertFalse(c.receipts)
+        previous = self.add("Running tool result", 4)
+        self.assertEqual(self.board.rows[previous]["derived_from"], [4])
+        self.assertIn(previous, c.owned)
+        sent = json.loads(bridge.writer.write.call_args.args[0])
+        bridge.server(
+            encode(
+                dict(
+                    method="item/completed",
+                    params=dict(
+                        threadId=self.board.thread,
+                        turnId=bridge.turn,
+                        item=dict(type="userMessage", content=sent["params"]["input"]),
+                    ),
+                )
+            )
+        )
+        self.assertTrue(c.repair)
+        event = sent["params"]["additionalContext"]["decision_event"]["value"]
+        tag = snapshot_tag(bridge.turn, "decision_event", event)
+        self.assertIn(tag, c.receipts)
+        self.assertFalse(c.replaced_inputs([tag]))
+        self.assertEqual(tuple(c.user_texts), ("Revised",))
         self.assertEqual(c.focus, (6,))
+        self.assertFalse(c.owned)
+        self.assertFalse(c.sources)
         self.add("One-shot result", 6)
+        c.project(bridge.turn, 128000)
+        self.assertNotIn(previous, c.sources)
         c.finish(bridge.turn, True)
         self.assertEqual(Composer(self.board).work, (4,))
+        self.assertEqual(Composer(self.board).replaced_inputs([tag]), [0])
 
     def test_closure_cycle_diamond_merge_and_browse(self):
         c = self.c
@@ -305,6 +410,10 @@ class TestCompose(unittest.TestCase):
         self.assertGreater(small["omitted_count"], large["omitted_count"])
         self.assertLessEqual(len(packed(small).encode()), 16000 // 12)
         self.assertLessEqual(len(packed(large).encode()), 16384)
+        wide, _ = packet(selected, tuple(selected), {}, 12000)
+        self.assertLessEqual(len(packed(wide).encode()), 1024)
+        self.assertEqual(len(wide["work"]) + wide["omitted_work_count"], len(selected))
+        self.assertTrue(wide["choices"])
 
 
 class TestCompatibility(unittest.TestCase):
@@ -329,6 +438,9 @@ class TestCompatibility(unittest.TestCase):
                 p.chmod(0o700)
             manifest = {"version": "new"}
             (root / "codex-package.json").write_text(json.dumps(manifest))
+            for name in (*HELPERS, MANIFEST):
+                (root / name).touch()
+                (host / name).symlink_to(root / name)
             config = host / "binding.json"
             config.write_text(
                 json.dumps(

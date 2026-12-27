@@ -2,7 +2,8 @@
 
 import asyncio
 import os
-import json
+import shlex
+import shutil
 from contextlib import ExitStack
 import sqlite3
 from pathlib import Path
@@ -11,6 +12,9 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 if __name__ == "__main__":
+    # Consume the local address before starting any official process, even
+    # on dependency fallback. Only an exact, prompt-free resume can use it.
+    address = os.environ.pop("CODEX_DECISIONS_PREVIEW", "")
     sys.path[:0] = [str(HERE), str(HERE.parent / "dist" / "deps")]
 
 try:
@@ -24,7 +28,14 @@ except ImportError:
     )
     os.execv(sys.argv[1], sys.argv[1:])
 from bridge import Bridge
+from hosts import backend
+import resume_flags
 from terminal import Terminal
+
+# A checkout may be updated while a session is running. Load the optional
+# views after Panel, before the first keypress, to keep one version in memory.
+import project as project
+import trial_view as trial_view
 
 
 def arguments(args):
@@ -113,42 +124,23 @@ def native_args(args, thread, picker=False):
     return options + (["resume", thread] if thread else [])
 
 
-def identity(exe):
-    stat = exe.stat()
-    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
-
-
-def backend(exe, package=HERE.parent / "dist/composer"):
-    """Reject stale private hosts without spawning a second CLI to probe versions."""
-    try:
-        stock = Path(exe).resolve(strict=True)
-        server = package / "bin/codex"
-        if not server.is_file() or not os.access(server, os.X_OK):
-            return exe
-        binding = json.loads((package / "binding.json").read_text())
-        manifest = json.loads((stock.parent.parent / "codex-package.json").read_text())
-        if binding == {
-            "protocol": 1,
-            "stock": identity(stock),
-            "server": identity(server),
-            "package": manifest,
-        }:
-            return str(server)
-    except (OSError, ValueError, TypeError):
-        pass
-    return exe
-
-
-async def run(exe, args, trial=None):
+async def run(exe, args, trial=None, resume=None, address=""):
     client, server = arguments(args)
-    term = Terminal()
+    term = Terminal(
+        graph_native=os.environ.pop("CODEX_DECISIONS_VIEW", "") != "sidebar"
+    )
     home = (
         Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         .expanduser()
         .absolute()
     )
     bridge = Bridge(home, term.panel)
+    thread, _, cards = address.partition("/")
+    if cards and not trial and args == ["resume", thread]:
+        bridge.launch_preview = (thread.lower(), cards)
+    bridge.resume = resume
     bridge.reopen = os.environ.pop("CODEX_DECISIONS_REOPEN", None) == "1"
+    bridge.start_graph = bridge.reopen and term.panel.graph_native and not trial
     if trial:
         bridge.trial = None if trial.data["thread"] else trial
         bridge.reopen = False
@@ -156,16 +148,25 @@ async def run(exe, args, trial=None):
     term.panel.bridge = bridge
     with TemporaryDirectory(prefix="decisions-", dir="/tmp") as private:
         path = private + "/cli.sock"
+        # The private socket disappears on exit. Only advertise a command
+        # which can start a new adapter for this same thread.
+        launcher = HERE.parent / "bin/codex"
+        entry = shutil.which("codex")
+        command = (
+            "codex"
+            if entry and launcher.samefile(entry)
+            else shlex.quote(str(launcher))
+        )
+        term.resume_prefix = f"codex --remote unix://{path} resume ".encode()
+        term.resume_command = (command + " resume ").encode()
         tool_path = private + "/tool.sock"
         adapter = str(Path(__file__).with_name("mcp.py").resolve())
-        config = (
-            "mcp_servers.codex_decisions={command="
-            + json.dumps(sys.executable)
-            + ",args="
-            + json.dumps(["-IS", adapter, tool_path])
-            + "}"
-        )
-        server += ["-c", config]
+        # A server-wide -c override would also register the tool for side
+        # chats and break the tool-free config used to generate a title.
+        bridge.tool_config = {
+            "command": sys.executable,
+            "args": ["-IS", adapter, tool_path],
+        }
         process = backend(exe)
         bridge.native = process != exe
         env = os.environ.copy()
@@ -206,7 +207,10 @@ async def run(exe, args, trial=None):
         async with await asyncio.start_unix_server(
             bridge.tool, tool_path, limit=512 * 1024
         ), await asyncio.start_unix_server(
-            bridge.projection, projection_path, limit=4096
+            # Up to 4096 portable receipts and 4096 assistant turn IDs.
+            bridge.projection,
+            projection_path,
+            limit=384 * 1024,
         ), unix_serve(
             serve_client,
             path,
@@ -219,7 +223,7 @@ async def run(exe, args, trial=None):
             return result, term.handoff
 
 
-def launch(exe, args):
+def launch(exe, args, address=""):
     trial = None
     with ExitStack() as stack:
         if args[:1] == ["--trial"]:
@@ -250,11 +254,16 @@ def launch(exe, args):
                 args = ["resume", thread] if thread else []
             except (OSError, ValueError, sqlite3.Error) as exc:
                 raise SystemExit(f"Cannot open trial: {exc}") from exc
-        status, handoff = asyncio.run(run(exe, args, trial))
+        resume = resume_flags.plan(exe, args)
+        status, handoff = asyncio.run(
+            run(exe, resume.args if resume else args, trial, resume, address)
+        )
     if handoff is not None and status in (0, "picker"):
+        if resume:
+            args = resume.handoff(args, handoff, status == "picker")
         os.execv(exe, [exe, *native_args(args, handoff, picker=status == "picker")])
     sys.exit(status)
 
 
 if __name__ == "__main__":
-    launch(sys.argv[1], sys.argv[2:])
+    launch(sys.argv[1], sys.argv[2:], address)

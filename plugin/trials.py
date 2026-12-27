@@ -9,9 +9,14 @@ import sqlite3
 import subprocess
 from uuid import UUID
 
+import intent
 from board import Board, clean, replacement
-from components import plain
+from components import plain, read_items, reference
+from compose import graph_index
+from context_pages import material_version
+from context_selector import dependency_order, select_context
 from graph import Graph, tag, validate
+from reconcile import mark_inherited
 
 
 def git(directory, *args, data=None):
@@ -80,8 +85,6 @@ def save(board, row, text, picks, parts):
                 raise ValueError("Selection changed. Reopen the map.")
             while node < 0 and node not in material:
                 item = parts.items[node]
-                if item["state"] == "pending":
-                    raise ValueError("Wait for the selected reply first.")
                 material[node] = item
                 node = item["parent"]
         # The immutable journal already holds the decision snapshot. Only
@@ -119,6 +122,67 @@ class Trial:
         self.home = board.path.parent.parent
         self.folder = board.path / "trials" / str(number)
         self.tree = self.folder / "worktree"
+
+    def roots(self):
+        """Resolve explicitly selected notes to their owning decisions."""
+        material = {-item["id"]: item["root"] for item in self.data["material"]}
+        return tuple(dict.fromkeys(material.get(n, n) for n in self.data["nodes"]))
+
+    def material_ids(self):
+        return {-item["id"] for item in self.data["material"]}
+
+    def source_versions(self, rows, inherited):
+        """Check the live project and saved paths before clipping outside rules."""
+        original = self.board
+        if original.cutoff != self.data["cutoff"]:
+            return {}
+        tags = original.intent_text_versions
+        releases = original.intent_releases
+        live = graph_index(
+            original.selection_rows,
+            original.intents,
+            tags,
+            releases=releases,
+            results=original.results,
+        )
+        saved = graph_index(
+            rows, original.intents, tags, releases=releases, results=original.results
+        )
+        # A clean trial inherits active rules only. Translate the verified
+        # original evidence to the trial's own starting versions.
+        local = graph_index(rows, inherited, tags)
+        return {
+            n: (version, local.path_versions[n])
+            for n, version in saved.path_versions.items()
+            if n not in saved.review
+            and n not in live.review
+            and live.path_versions.get(n) == version
+        }
+
+    def material_at_launch(self, rows, selected, inherited):
+        """Translate only verified answer sources to the trial's smaller scope."""
+        visible = selected | self.material_ids()
+        versions = None
+        for item in self.data["material"]:
+            # The trial has no pending model call from the original thread.
+            if item["state"] in ("pending", "sent"):
+                item = dict(item, state="interrupted", answer="", reply_meta={})
+            meta = item.get("reply_meta", {})
+            if sources := meta.get("sources"):
+                if versions is None:
+                    versions = self.source_versions(rows, inherited)
+                # An empty version never matches. Preserve the question and
+                # original answer locally, even if the source is no longer live.
+                translated = {}
+                for raw, version in sources.items():
+                    pair = versions.get(int(raw))
+                    translated[raw] = pair[1] if pair and pair[0] == version else ""
+                meta = dict(meta, sources=translated)
+            yield dict(
+                item,
+                also=json.dumps([n for n in item.get("also", ()) if n in visible]),
+                reply_meta=json.dumps(meta),
+            )
 
     @classmethod
     def find(cls, home, token):
@@ -210,49 +274,94 @@ class Trial:
         draft = self.data.get("draft")
         if draft:
             Board.fork(self.home, draft, thread)
-        if not child.enabled:
-            self.seed(child)
-        (child.path / "trial").write_text(str(self.number))
         with self.board.write() as db:
+            if not child.enabled:
+                self.seed(child, db)
+            (child.path / "trial").write_text(str(self.number))
             self.update(db, draft=str(UUID(thread)))
 
-    def seed(self, child):
+    def seed(self, child, source):
         rows = self.snapshot()
-        affected = set(Graph(rows).affected(self.root))
+        graph = Graph(rows)
+        affected = [self.root, *graph.affected(self.root)]
+        selected = set(dependency_order(graph.parents, self.roots()))
+        inherited = {}
+        if self.board.cutoff == self.data["cutoff"]:
+            inherited = intent.scoped(self.board.intents, selected)
+        material = list(self.material_at_launch(rows, selected, inherited))
+        copied = self.material_ids()
         child.toggle(True)
         with child.write() as db:
+            if inherited:
+                intent.inherit(
+                    source,
+                    self.board.cutoff,
+                    db,
+                    inherited,
+                    self.board.intent_text_versions,
+                )
+            missing = {}
             for n, row in rows.items():
+                if refs := row.pop("result_refs", None):
+                    if n != self.root and not row.get("retired"):
+                        missing[n] = list(map(int, refs["sources"]))
                 for k in (
                     "review_span",
+                    "review_base",
                     "review_owner",
+                    "review_loss",
+                    "review_input_change",
                     "merge_repo",
+                    "merge_roots",
+                    "merge_inputs",
+                    "retired_at",
+                    "retired_in",
                     "link_hint",
                     "dismissed_links",
                 ):
                     row.pop(k, None)
+                # A later trial note can reuse the ID of a note left behind
+                # in the original. Do not let it acquire an unrelated edge.
+                if origins := row.pop("derived_from", ()):
+                    kept = [ref for ref in origins if ref > 0 or ref in copied]
+                    if kept:
+                        row["derived_from"] = kept
+                if row["correction"]:
+                    row["needs_review"] = True
+                    row["revision"] += 1
+                row["correction"] = None
+                child.append(db, row)
+            # Give the trial its own receipt. A retirement can now recover
+            # an inherited quote even if the user reopens the trial later.
+            owner = len(rows) + 1
+            for n in affected:
+                row = rows[n]
+                row.update(review_owner=owner, revision=row["revision"] + 1)
                 if n == self.root:
                     row.update(
                         value=replacement(row, self.data["text"]),
                         processed=True,
                         aligned=False,
                         needs_review=False,
-                        revision=row["revision"] + 1,
+                        review_span=[owner, len(affected)],
                     )
-                elif n in affected or row["correction"]:
+                else:
                     row["needs_review"] = True
-                    row["revision"] += 1
-                row["correction"] = None
                 child.append(db, row)
-            if self.data["material"]:
+            # The checkout has no right to another workspace's results.
+            # Resolve this before the first request, even on a selected
+            # parallel path outside the edited decision's normal review.
+            child.append_result_reviews(db, rows, missing)
+            if material:
                 from components import create_table
 
                 create_table(db)
-                for item in self.data["material"]:
-                    db.execute(
-                        """INSERT INTO components(id,root,parent,text,state,answer,also)
-                        VALUES(:id,:root,:parent,:text,:state,:answer,:also)""",
-                        dict(item, also="[]"),
-                    )
+                db.executemany(
+                    """INSERT INTO components(id,root,parent,text,state,answer,also,reply_meta)
+                        VALUES(:id,:root,:parent,:text,:state,:answer,:also,:reply_meta)""",
+                    material,
+                )
+            mark_inherited(db)
             db.execute("CREATE TABLE working(nodes TEXT NOT NULL)")
             db.execute(
                 "INSERT INTO working VALUES(?)", (json.dumps(self.data["nodes"]),)
@@ -268,7 +377,7 @@ class Trial:
 
 
 class Merge:
-    """A preview binds both decision revisions and both Git tips."""
+    """Bind the preview to both Git tips, decisions and relevant constraints."""
 
     def __init__(self, trial):
         self.trial = trial
@@ -340,9 +449,9 @@ class Merge:
         scope = dict.fromkeys(changed)
         for n in changed:
             scope.update(dict.fromkeys(graph.affected(n)))
-        required = set(changed)
-        required.update(n for n in self.trial.data["nodes"] if n > 0)
-        required.update(item["root"] for item in self.trial.data["material"])
+        roots = self.trial.roots()
+        copied = self.trial.material_ids()
+        required = set(changed).union(roots)
         for n in changed + new:
             required.update(child[n]["value"].get("depends_on", ()))
         queue = list(required)
@@ -380,15 +489,92 @@ class Merge:
                 correction=None,
             )
             if not old and row.get("derived_from"):
-                updated["derived_from"] = [
-                    mapping.get(p, p) for p in row["derived_from"] if p > 0
+                origins = [
+                    mapping.get(p, p)
+                    for p in row["derived_from"]
+                    if p > 0 or p in copied
                 ]
+                if origins:
+                    updated["derived_from"] = origins
             updated["review_owner"] = self.board.seq + 1
+            updated.pop("review_loss", None)
+            updated.pop("review_input_change", None)
+            if old and value["decision"] != old["value"]["decision"]:
+                updated.pop("result_refs", None)
+            if updated.get("retired") and not (old or {}).get("retired"):
+                updated["retired_at"] = self.board.seq + 1 + len(self.updates)
+                updated["retired_in"] = self.board.seq + 1
+            elif not updated.get("retired"):
+                updated.pop("retired_at", None)
+                updated.pop("retired_in", None)
             self.updates[number] = updated
         validate({**rows, **self.updates})
         self.updates[root]["review_span"] = [self.board.seq + 1, len(self.updates)]
+        self.updates[root].pop("review_base", None)
         self.updates[root]["merge_repo"] = str(self.repo)
+        self.updates[root]["merge_roots"] = roots
+        self.updates[root]["merge_inputs"] = self.trial.data["nodes"]
         self.versions = (self.board.seq, self.child.seq)
+        # Compute each side's reachable IDs separately. A new trial card
+        # and an unrelated new original card can have the same number.
+        original = set(scope).union(required.intersection(base))
+        self.original_scope = set(dependency_order(graph.parents, original))
+        trial_nodes = (original & base.keys()).union(new)
+        self.trial_scope = set(dependency_order(Graph(child).parents, trial_nodes))
+        self.constraints = self.read_constraints()
+        self.material, self.outdated = self.review_material()
+        with closing(sqlite3.connect(self.child.db, timeout=0.35)) as db:
+            self.inherited = intent.inherited(db)
+
+    def review_material(self):
+        """Check the original cards against the proposed post-merge map."""
+        ids = self.trial.material_ids()
+        if not ids:
+            return (), ()
+        board = self.board
+        items = read_items(board, ids)
+        index = graph_index(
+            {**board.rows, **self.updates},
+            board.intents,
+            board.intent_text_versions,
+            releases=board.intent_releases,
+            results=board.results,
+        )
+        selection = select_context(
+            index,
+            self.trial.data["nodes"],
+            material={n: reference(item) for n, item in items.items()},
+        )
+        versions = tuple((n, material_version(items[n])) for n in selection.material)
+        outdated = tuple(n for n in selection.material if n in selection.outdated)
+        return versions, outdated
+
+    def read_constraints(self):
+        return (
+            intent.scoped(
+                self.board.intents,
+                self.original_scope,
+                text_versions=self.board.intent_text_versions,
+            ),
+            intent.scoped(
+                self.child.intents,
+                self.trial_scope,
+                text_versions=self.child.intent_text_versions,
+            ),
+        )
+
+    def constraint_changes(self):
+        """Compare each checkout with the trial's starting references."""
+        for side, entries in zip(("Original", "Trial"), self.constraints):
+            for number, item in entries.items():
+                previous = self.inherited.get(number)
+                if previous is None:
+                    yield side, number, "only", item
+                elif previous != (item["revision"], item.get("nodes", [])):
+                    yield side, number, "changed", item
+            for number in self.inherited:
+                if number not in entries:
+                    yield side, number, "no longer applies", None
 
     def apply(self):
         trial = self.trial
@@ -396,8 +582,18 @@ class Merge:
             trial.check_tree()
             self.check()
             with self.child.write(), self.board.write() as db:
+                # A new rule can also advance the pending decisions it affects.
+                # Explain the constraint change when both checks fail.
+                if self.read_constraints() != self.constraints:
+                    raise ValueError(
+                        "User constraints changed. Preview the merge again."
+                    )
                 if self.versions != (self.board.seq, self.child.seq):
                     raise ValueError("Decision map changed. Preview the merge again.")
+                if self.review_material() != (self.material, self.outdated):
+                    raise ValueError(
+                        "Selected material changed. Preview the merge again."
+                    )
                 for row in self.updates.values():
                     self.board.append(db, row)
                 previous = trial.data

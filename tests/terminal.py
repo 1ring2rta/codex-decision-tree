@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 import shlex
-import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -25,6 +25,10 @@ hold = threading.Event()
 waiting = threading.Event()
 review_ready = threading.Event()
 review_hold = threading.Event()
+TRIAL_RULE = "Preserve the original header order."
+TRIAL_GLOBAL = "Use UTF-8 for all exports."
+TRIAL_PRIVATE = "Write a second file for this trial only."
+TRIAL_OTHER = "Limit the gallery to five images."
 
 
 def graph_choices():
@@ -47,9 +51,58 @@ def graph_choices():
     ]
 
 
+def record_call(request, number, args):
+    """Submit the same decision batch through the tool offered by this CLI."""
+    names = {t.get("name") for t in request["tools"]}
+    arguments = json.dumps(args)
+    if "mcp__codex_decisions" not in names and "exec" in names:
+        return dict(
+            type="custom_tool_call",
+            call_id="call_" + number,
+            name="exec",
+            input="text(await tools.mcp__codex_decisions__record_decision("
+            + arguments
+            + "))",
+        )
+    return dict(
+        type="function_call",
+        call_id="call_" + number,
+        namespace="mcp__codex_decisions",
+        name="record_decision",
+        arguments=arguments,
+    )
+
+
+def record_result(request=None):
+    reply = (request or requests[-1])["input"][-1]["output"]
+    if isinstance(reply, list):
+        reply = reply[-1]["text"]
+    result = json.loads(reply)
+    if "content" in result:
+        return json.loads(result["content"][0]["text"])
+    return result
+
+
 class Provider(http.server.BaseHTTPRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # A CLI left retrying by an interrupted test can reach a later
+        # provider when the OS reuses a port. Reject it before any scenario
+        # records the request or dispatches a tool.
+        if not self.path.startswith(f"/{root.name}/v1/"):
+            self.send_error(404)
+            return False
+        return True
+
     def log_message(self, *args):
         pass
+
+    def title(self, request):
+        return "Local response title"
+
+    def answer(self, request, number):
+        return "Local response " + number
 
     def do_POST(self):
         if not self.path.endswith("/responses"):
@@ -73,7 +126,24 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if i != "title" and "wait-for-steer" in txt:
             waiting.set()
             hold.wait(20)
-        if i != "title" and any(
+        if i != "title" and "workspace-question" in txt:
+            question = dict(
+                id="format",
+                header="Format",
+                question="Which export format should we preview?",
+                options=[
+                    dict(label="CSV", description="Use a spreadsheet."),
+                    dict(label="JSON", description="Preserve nested fields."),
+                ],
+            )
+            item = dict(
+                type="function_call",
+                call_id="call_" + i,
+                namespace="message_user",
+                name="request_user_input",
+                arguments=json.dumps(dict(questions=[question])),
+            )
+        elif i != "title" and any(
             t in txt
             for t in (
                 "create-item",
@@ -86,6 +156,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "join-work-fixture",
                 "Edit D03",
                 "Review D01",
+                "trial-message-0",
             )
         ):
             row = dict(fixture, options=["Also export JSON", "Use JSON only"])
@@ -132,30 +203,30 @@ class Provider(http.server.BaseHTTPRequestHandler):
                         depends_on=[4],
                     ),
                 ]
-            item = dict(
-                type="function_call",
-                call_id="call_" + i,
-                namespace="mcp__codex_decisions",
-                name="record_decision",
-                arguments=json.dumps({"decisions": batch}),
-            )
-            names = {t.get("name") for t in payload["tools"]}
-            if "mcp__codex_decisions" not in names and "exec" in names:
-                item = dict(
-                    type="custom_tool_call",
-                    call_id="call_" + i,
-                    name="exec",
-                    input="text(await tools.mcp__codex_decisions__record_decision("
-                    + item["arguments"]
-                    + "))",
+            args = {"decisions": batch}
+            if "create-item Parent chat sentinel" in txt:
+                batch.append(dict(fixture, decision="Parent-only detail"))
+                args["intents"] = [
+                    dict(quote=TRIAL_RULE, nodes=[1]),
+                    dict(quote=TRIAL_GLOBAL, project=True),
+                    dict(quote=TRIAL_OTHER, nodes=[2]),
+                ]
+            elif "trial-message-0" in txt:
+                args = dict(
+                    decisions=[], intents=[dict(quote=TRIAL_PRIVATE, nodes=[1])]
                 )
+            item = record_call(payload, i, args)
         else:
+            text = self.title(payload) if i == "title" else self.answer(payload, i)
             item = dict(
                 type="message",
                 role="assistant",
                 id="msg_" + i,
-                content=[dict(type="output_text", text="Local response " + i)],
+                content=[dict(type="output_text", text=text)],
             )
+        self.respond(i, item, pressure="auto-pressure" in txt)
+
+    def respond(self, i, item, *, pressure=False):
         events = [
             dict(type="response.created", response=dict(id="resp_" + i)),
             dict(type="response.output_item.done", item=item),
@@ -165,9 +236,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
                     id="resp_" + i,
                     status="completed",
                     usage=dict(
-                        input_tokens=120000 if "auto-pressure" in txt else 10,
+                        input_tokens=120000 if pressure else 10,
                         output_tokens=5,
-                        total_tokens=120005 if "auto-pressure" in txt else 15,
+                        total_tokens=120005 if pressure else 15,
                     ),
                 ),
             ),
@@ -180,12 +251,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 def tmux(*args, check=True):
-    return subprocess.run(
+    result = subprocess.run(
         ["tmux", "-S", str(root / "socket"), "-f", "/dev/null", *args],
         capture_output=True,
         text=True,
-        check=check,
-    ).stdout
+    )
+    if check and result.returncode:
+        raise AssertionError(f"tmux {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
 
 
 def start(*args, reopen=False, pick=None):
@@ -198,6 +271,10 @@ def start(*args, reopen=False, pick=None):
         "TERM=xterm-256color",
         "LANG=C.UTF-8",
         "GIT_ALLOW_PROTOCOL=file",
+        # A loopback provider needs very few workers, including on large
+        # machines where each test starts an independent App Server.
+        "TOKIO_WORKER_THREADS=2",
+        *(["CODEX_DECISIONS_VIEW=sidebar"] if sidebar else []),
         *(
             [f"CODEX_DECISIONS_CLI={os.environ['CODEX_DECISIONS_CLI']}"]
             if "CODEX_DECISIONS_CLI" in os.environ
@@ -222,12 +299,15 @@ def start(*args, reopen=False, pick=None):
         + shlex.join(command)
         + "; echo shell-returned; sleep 10",
     )
+    # Reuse the private server across kill-session and resume. Otherwise
+    # new-session can race the last session's server shutting down.
+    tmux("set-option", "-s", "exit-empty", "off")
     if pick:
         # The picker closes its connection before opening the selected chat.
         wait_for("Resume a previous session")
         wait_for(pick)
         key("Enter")
-    wait_for("gpt-5.4")
+    wait_for("5.4")  # The 0.180 CLI capitalizes GPT with the goal test catalog.
     time.sleep(0.6)
 
 
@@ -258,8 +338,10 @@ def check_exit(*, inline=False):
     contents = screen()
     assert "Token usage:" in contents
     assert "resume " in contents
+    assert "--remote unix:///tmp/decisions-" not in contents
     assert "Decisions" not in contents and "Focus sidebar" not in contents
     assert "Pending ·" not in contents and "Project graph" not in contents
+    assert not re.search(r"\^\[\[\?[0-9;]*c", contents), contents
     if inline:
         assert "Local response" in contents
     else:
@@ -551,34 +633,36 @@ def projection(req):
 def check_derived():
     working = "Chat only · " if portable else "Working · "
     wait_for(working + "D08")
-    wait_for("Suggested link")
+    assert "Suggested link" not in screen()
     count = len(requests)
     send("/decisions")
-    wait_for("Suggested link  D08 ↔ D07")
+    wait_for("Project graph")
     key("End")
     wait_for("Derived from D01")
     wait_for("● D08")
     assert "↳ D01" not in screen()
-    choose("Review link D08 ↔ D07")
-    wait_for("Both define the export contract.")
-    wait_for("Add link")
-    key("Enter")
-    wait_for("Linked D08 ↔ D07")
-    assert "Suggested link" not in screen()
+    choose("Explore project", "Follow link to D07")
+    wait_for("● D07")
+    choose("More actions", "Remove link to D08")
+    wait_for("Removed link D07 ↔ D08")
+    choose("Explore project", "Return from link")
+    wait_for("● D08")
+    assert "Suggested link" not in screen() and "Review link" not in screen()
     assert len(requests) == count
     key("Escape")
     wait_for(working + "D08")
     send("fork-work-fixture")
     wait_for(working + "D09 + D10")
     if not portable:
-        # The currently running turn stays on D08, including tool follow-ups.
-        assert projection(requests[-1])["work"] == ["D08"]
+        assert projection(requests[-2])["work"] == ["D08"]
+        assert projection(requests[-1])["work"] == ["D09", "D10"]
     send("join-work-fixture")
     wait_for(working + "D11")
     if portable:
         assert "Include local names" in json.dumps(requests[-2]["input"][-6:])
     else:
-        assert projection(requests[-1])["work"] == ["D09", "D10"]
+        assert projection(requests[-2])["work"] == ["D09", "D10"]
+        assert projection(requests[-1])["work"] == ["D11"]
     send("read-next-position")
     wait_for(f"Local response {count+5}")
     if portable:
@@ -620,6 +704,12 @@ def test_compose():
     wait_for("Pending")
     send("create-item")
     wait_for("Local response 2")
+    # Keep the scroll fixture's unrelated D02/D07 independent. Following
+    # D01 here would create provenance edges and a different map geometry.
+    wait_for(("Chat only · " if portable else "Working · ") + "D01")
+    send("/decisions")
+    choose("Use full conversation")
+    wait_for("Focus sidebar")
     send("graph-fixture")
     wait_for("Local response 4")
     check_horizontal_scroll()
@@ -724,10 +814,12 @@ def test_compose():
     wait_for("Working · D01")
     send("auto-pressure")
     wait_for("Local response 12", 16)
-    assert projection(requests[-1])["work"] == ["D01"]
-    assert "Local response 9" in json.dumps(projection(requests[-1])), projection(
-        requests[-1]
-    )
+    assert projection(requests[-2])["work"] == ["D01"]
+    assert "Local response 9" in json.dumps(requests[-2]["input"])
+    # The new path has no dependency on D01. Auto-compaction cannot
+    # reintroduce its private answer in the refreshed request.
+    assert projection(requests[-1])["work"] == ["D08"]
+    assert "Local response 9" not in json.dumps(projection(requests[-1]))
     check_derived()
     send("/goal native-goal-probe")
     assert waiting.wait(12), "Expected an automatic /goal continuation"
@@ -972,12 +1064,7 @@ def test():
     time.sleep(0.35)
     send("read-records")
     wait_for("Local response 10")
-    reply = requests[-1]["input"][-1]["output"]
-    if isinstance(reply, list):
-        reply = reply[-1]["text"]
-    result = json.loads(reply)
-    if "content" in result:
-        result = json.loads(result["content"][0]["text"])
+    result = record_result()
     assert result["records"][0]["revision"] == 8
     assert result["records"][0]["processed"]
     assert result["records"][0]["decision"] == "Use XML only"
@@ -1057,14 +1144,14 @@ def test_trial():
     )
     start()
     send("/decisions on")
-    wait_for("Pending")
-    send("create-item Parent chat sentinel")
+    wait_for("Pending" if sidebar else "Project graph")
+    send(f"create-item Parent chat sentinel. {TRIAL_RULE} {TRIAL_GLOBAL} {TRIAL_OTHER}")
     wait_for("Local response 2")
     check_exit()
     tmux("kill-session", "-t", "test")
     requests.clear()
     board = Board(home, next((home / "decisions").iterdir()).name)
-    board.record(dict(decisions=[dict(fixture, decision="Parent-only detail")]))
+    assert len(board.intents) == 3
     trial = save(board, board.rows[1], "Use TSV in this trial", [], Components(board))
     with (home / "config.toml").open("a") as config:
         config.write(f'\n[projects."{trial.tree}"]\ntrust_level = "trusted"\n')
@@ -1073,17 +1160,34 @@ def test_trial():
     key("C-d")
     wait_for("shell-returned", timeout=12)
     tmux("kill-session", "-t", "test")
+    initial = None
     for i in range(2):
         start("--trial", trial.token, reopen=True)
         wait_for("Working · D01")
-        assert len(requests) == i
-        send(f"trial-message-{i}")
-        wait_for(f"Local response {i+1}")
+        assert len(requests) == 2 * i
+        send(f"trial-message-0 {TRIAL_PRIVATE}" if not i else "trial-message-1")
+        wait_for(f"Local response {i+2}")
         payload = json.dumps(requests[-1]["input"])
         assert (
             "Use TSV in this trial" in payload and "Parent-only detail" not in payload
         )
         assert "Parent chat sentinel" not in payload
+        assert TRIAL_OTHER not in payload
+        request = requests[2 * i]
+        if portable:
+            data = json.loads(
+                next(
+                    item["output"]
+                    for item in reversed(request["input"])
+                    if item.get("name") == "decision_context"
+                )
+            )
+        else:
+            data = projection(request)
+        expected = {TRIAL_RULE, TRIAL_GLOBAL}
+        if i:
+            expected.add(TRIAL_PRIVATE)
+        assert {entry["quote"] for entry in data["user_intent"]} == expected, data
         assert "trial-message-0" in payload
         thread = Trial.find(home, trial.token).data["thread"]
         assert thread and thread != board.thread
@@ -1105,43 +1209,107 @@ def test_trial():
         "Trial",
     )
     start("resume", board.thread)
-    send("/decisions")
+    send("/decisions" if sidebar else "/decision")
     wait_for("Enter Actions")
     key("Home")
-    wait_for("T01   Use TSV in this trial")
+    wait_for("T01   Use TSV in this trial" if sidebar else "Alternatives   T01")
     choose("More actions", "Explore alternatives")
     wait_for("New alternative")
     key("Down", "Enter")
     wait_for("Preview merge")
     key("Down", "Down", "Enter")
     wait_for("Stage files")
+    wait_for("User constraints")
+    wait_for(TRIAL_PRIVATE)
     wait_for("result.tsv")
     assert not (repo / "result.tsv").exists()
     key("Enter")
     wait_for("Decision review complete")
+    # The graph can finish its local review before the provider receives
+    # the request to check the staged implementation.
+    key("Escape")
+    if sidebar:
+        key("Escape")
+    else:
+        wait_for("/decision Graph")
+        assert "Next input · D01" not in screen()
+        wait_for("Working · D01 + D02")
+    wait_for("Local response 5")
+    assert len(requests) == 5
     assert git(repo, "show", ":result.tsv") == b"name\tvalue\n"
     assert "Review D01" in json.dumps(requests[-2]["input"][-1])
     assert "trial-message-0" not in json.dumps(requests[-2]["input"])
+    assert TRIAL_PRIVATE not in json.dumps(requests[-2]["input"])
+    continuity = json.loads(
+        next(
+            item["output"]
+            for item in reversed(requests[-2]["input"])
+            if item.get("name") == "decision_continuity"
+        )
+    )
+    assert {i["quote"] for i in continuity["user_intent"]} == {
+        TRIAL_GLOBAL,
+        TRIAL_RULE,
+    }
     board.refresh()
+    assert len(board.intents) == 3
     assert board.rows[1]["value"]["decision"] == "Use TSV in this trial"
     assert not board.rows[1].get("needs_review")
-    key("Escape", "Escape")
-    wait_for("Local response 4")
     check_exit()
     print(
-        "PASS  isolated trial, exit before first message, resume, stage files and review in the original thread"
+        "PASS  scoped trial intent, exit before first message, resume, isolated trial edits, stage and review"
     )
 
 
-if __name__ == "__main__":
+def official_cli():
+    if path := os.environ.get("CODEX_DECISIONS_CLI"):
+        return Path(path).resolve(strict=True)
+    dist = binary.resolve().parents[1] / "dist"
+    path = dist / "upstream"
+    if not os.access(path, os.X_OK):
+        path = dist / "stock/bin/codex"
+    return path.resolve(strict=True)
+
+
+def switch_installation(path, *, allow_portable=False):
+    global portable
+    assert official_cli() != path, "Pass a second official installation"
+    os.environ["CODEX_DECISIONS_CLI"] = str(path)
+    portable = False
+    if allow_portable:
+        # A release change need not change the adapter. Inspect the actual
+        # installation independently of the requests checked by the test.
+        script = binary.resolve().parents[1] / "scripts/build-composer.sh"
+        result = subprocess.check_output([script, "--check"], text=True)
+        assert ("Chat only" in result) != ("Native composition" in result)
+        portable = "Chat only" in result
+
+
+def resume_executable():
+    """Optional second installation for tests that cross a CLI upgrade."""
+    if "--resume-with" not in sys.argv:
+        return None
+    index = sys.argv.index("--resume-with")
+    if index + 1 == len(sys.argv):
+        raise SystemExit("Pass --resume-with and another CLI with native composition.")
+    path = Path(sys.argv[index + 1]).resolve(strict=True)
+    del sys.argv[index : index + 2]
+    return path
+
+
+def run(scenario=None, *, patches=False):
+    """Run one scenario with an isolated home, provider and tmux socket."""
+    global binary, opts, portable, root, home, repo, sidebar
+    sidebar = scenario is None
     binary = Path(sys.argv[1]).absolute()
     opts = sys.argv[2:]
     resume_mode = "--test-resume" in opts
     if resume_mode:
         opts.remove("--test-resume")
-    trial_mode = "--test-trial" in opts
+    trial_mode = "--test-trial" in opts or "--test-trial-sidebar" in opts
     if trial_mode:
-        opts.remove("--test-trial")
+        sidebar = "--test-trial-sidebar" in opts
+        opts.remove("--test-trial-sidebar" if sidebar else "--test-trial")
     portable = "--portable" in opts
     if portable:
         opts.remove("--portable")
@@ -1149,16 +1317,16 @@ if __name__ == "__main__":
     if compose:
         opts.remove("--compose")
         opts += ["--enable", "goals"]
-    root = Path(tempfile.mkdtemp(prefix="decision-test-", dir="/tmp"))
+    sandbox = tempfile.TemporaryDirectory(prefix="decision-test-", dir="/tmp")
+    root = Path(sandbox.name)
     home, repo = root / "codex", root / "repo"
     home.mkdir()
     repo.mkdir()
     (repo / ".git").mkdir()
     provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
-    threading.Thread(target=provider.serve_forever, daemon=True).start()
     # Catalogs offering persistent effort can interpret /goal <text> literally.
     # Exercise native thread goals with a model offering ordinary effort only.
-    if compose:
+    if compose or patches:
         catalog = home / "models.json"
         catalog.write_text(
             json.dumps(
@@ -1168,6 +1336,9 @@ if __name__ == "__main__":
                             slug="gpt-5.4",
                             display_name="gpt-5.4",
                             shell_type="shell_command",
+                            **(
+                                {"apply_patch_tool_type": "freeform"} if patches else {}
+                            ),
                             visibility="list",
                             priority=1,
                             supported_in_api=True,
@@ -1187,13 +1358,18 @@ if __name__ == "__main__":
         )
         opts += ["-c", f'model_catalog_json="{catalog}"']
     (home / "config.toml").write_text(
-        f"""
+        (
+            'approval_policy = "never"\nsandbox_mode = "workspace-write"\n'
+            if patches
+            else ""
+        )
+        + f"""
 model = "gpt-5.4"
 model_provider = "mock"
 check_for_update_on_startup = false
 [model_providers.mock]
 name = "mock"
-base_url = "http://127.0.0.1:{provider.server_port}/v1"
+base_url = "http://127.0.0.1:{provider.server_port}/{root.name}/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
@@ -1201,8 +1377,17 @@ supports_websockets = false
 trust_level = "trusted"
 """
     )
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+
+    def terminate(signum, frame):
+        # Run the same cleanup as Ctrl+C when the test runner times out.
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        if resume_mode:
+        if scenario is not None:
+            scenario()
+        elif resume_mode:
             test_resume_picker()
         elif trial_mode:
             test_trial()
@@ -1210,6 +1395,8 @@ trust_level = "trusted"
             test_compose()
         else:
             test()
+    except SystemExit:
+        raise
     except BaseException:
         print(screen())
         for req in requests[-6:]:
@@ -1223,8 +1410,16 @@ trust_level = "trusted"
             print(log.read_text(errors="replace")[-1050:])
         raise
     finally:
+        signal.signal(signal.SIGTERM, previous)
         hold.set()
         review_hold.set()
-        tmux("kill-server", check=False)
-        provider.shutdown()
-        shutil.rmtree(root)
+        try:
+            tmux("kill-server", check=False)
+        finally:
+            provider.shutdown()
+            provider.server_close()
+            sandbox.cleanup()
+
+
+if __name__ == "__main__":
+    run()

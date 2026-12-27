@@ -5,16 +5,20 @@ import re
 from panel import DOWN, UP, ENTER, ESC, RESET, fit
 
 NAME = "/decisions"
+FOCUS = "/decision"
 # Only inspect cursor positioning and the composer edge. Chat and menu text
 # stay under Codex's control. CUP coordinates are one-based.
 CURSOR = re.compile(rb"\x1b\[([0-9]+);([0-9]+)H\x1b\[\?25h")
 RULE = re.compile(rb"\x1b\[([0-9]+);1H((?:\x1b\[[0-9;]*m)*)(\xe2\x94\x80| )\3{7}")
 SELECTED = re.compile(rb"\x1b\[([0-9]+);1H(?:\x1b\[[0-9;]*m)*\xe2\x80\xba /[a-z]")
 LINE = "─".encode()
+PROMPT_CONTROL = re.compile(rb"\x1b\[(?:([0-9]+);([13])H|([0-9;]*)m|\?25h)")
+PROMPTS = ("›".encode(), "»".encode())
 
 
 class Completion:
-    def __init__(self):
+    def __init__(self, *, workspace=False):
+        self.primary = FOCUS if workspace else NAME
         self.edge = None
         self.column = None
         self.edges = {}
@@ -27,19 +31,79 @@ class Completion:
         self.bottom = None
         self.passed = False
         self.return_to = None
+        self.reset_prompt()
 
-    def observe(self, data, height, active):
+    def reset_prompt(self):
+        self.location = self.dim_row = None
+        self.dim = False
+
+    def prompt_cells(self, data, start, end):
+        """Keep only the coordinates and style of a possible placeholder."""
+        if not self.location or start == end:
+            return
+        row, column = self.location
+        self.location = None
+        # An inline redraw starts at the prompt glyph. Incremental updates
+        # usually move straight to column 3. SGR changes can split the two.
+        if column == 1:
+            for glyph in PROMPTS:
+                if data.startswith(glyph, start, end):
+                    start += len(glyph)
+                    column = 2
+                    break
+            else:
+                return
+        if column == 2 and start < end:
+            if data[start] != 32:
+                return
+            start += 1
+            column = 3
+        if start == end:
+            self.location = row, column
+        elif column == 3 and data[start] >= 32:
+            if self.dim:
+                self.dim_row = row
+            elif self.dim_row == row:
+                self.dim_row = None
+
+    def empty_prompt(self, data):
+        """Require both dim text and the editor cursor at its start."""
+        # Tab can leave the previous row dim. A placeholder can also arrive
+        # several PTY reads before the visible cursor. Home alone is ambiguous.
+        start = 0
+        empty = False
+        for match in PROMPT_CONTROL.finditer(data):
+            self.prompt_cells(data, start, match.start())
+            start = match.end()
+            if match[1]:
+                self.location = int(match[1]), int(match[2])
+            elif match[3] is not None:
+                if match[3] == b"2":
+                    self.dim = True
+                elif match[3] in (b"22", b"0", b""):
+                    self.dim = False
+            else:
+                empty = self.location == (self.dim_row, 3)
+                self.reset_prompt()
+        self.prompt_cells(data, start, len(data))
+        return empty
+
+    def observe(self, data, height, active, *, inline=False):
+        # In inline mode the prompt follows the transcript, which may occupy
+        # just a few lines even when the child PTY is tall.
+        first = 2 if inline else max(2, height - 9)
+        column = None
         if LINE in data or b"        " in data:
             for match in RULE.finditer(data):
                 row = int(match[1])
-                if height - 10 <= row < height:
+                if first - 1 <= row < height:
                     self.edges[row] = (match[2], match[3])
         if b"\033[?25h" in data:
             for match in CURSOR.finditer(data):
                 row = int(match[1])
-                if max(2, height - 9) <= row <= height:
+                if first <= row <= height:
                     self.edge = row - 1
-                    self.column = int(match[2])
+                    self.column = column = int(match[2])
         if active and self.edge and b"/" in data:
             for match in SELECTED.finditer(data):
                 row = int(match[1])
@@ -49,6 +113,7 @@ class Completion:
                     self.bottom = self.edge - row - 1
                 elif row == self.edge - 1:
                     self.bottom = self.index
+        return column
 
     def draw(self, query, cols, refresh=False):
         # The extra row occupies the composer's top rule, directly below
@@ -66,10 +131,16 @@ class Completion:
         if target:
             row, width, selected = target
             lead = "› " if selected else "  "
-            hint = (
-                "project graph · Enter" if selected else "review decisions · /dec + Tab"
-            )
-            text = fit(lead + NAME.ljust(15) + hint, width)
+            name = NAME if query == NAME else self.primary
+            if name == FOCUS:
+                hint = "focus graph · Enter" if selected else "focus graph · /dec + Tab"
+            else:
+                hint = (
+                    "project graph · Enter"
+                    if selected
+                    else "review decisions · /dec + Tab"
+                )
+            text = fit(lead + name.ljust(15) + hint, width)
             style = "\033[7;1m" if selected else "\033[36m"
             out += f"\033[{row};1H{RESET}{style}{text}".encode()
         self.painted = target
@@ -92,7 +163,7 @@ class Completion:
             # Return to the native selection after visiting the extra row.
             prefix, index, direction = self.return_to
             self.reset()
-            count = len(NAME) - len(prefix)
+            count = len(query) - len(prefix)
             del term.mask[-count:]
             term.left -= count
             if direction == UP:
@@ -108,11 +179,11 @@ class Completion:
             if key in (UP, DOWN):
                 # Only one match. Avoid pulling chat history into the draft.
                 return True
-            if key == ENTER and query != NAME:
+            if key == ENTER and query not in (NAME, FOCUS):
                 term.submit_command("")
                 return True
             if key == "\t":
-                suffix = NAME[len(query) :] or " "
+                suffix = self.primary[len(query) :] or " "
                 term.chat(suffix, suffix)
                 return True
         elif key in (DOWN, UP):
@@ -120,7 +191,7 @@ class Completion:
                 key == DOWN and not self.passed and self.index == self.bottom
             ):
                 self.return_to = (query, self.index, key)
-                suffix = NAME[len(query) :]
+                suffix = self.primary[len(query) :]
                 term.chat(suffix, suffix)
                 return True
             self.index += 1 if key == DOWN else -1

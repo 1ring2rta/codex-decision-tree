@@ -2,15 +2,19 @@
 # Build the optional private App Server in a clean, disposable tree.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-version=0.179.0
-sha256=98ef2037f59f44e1f2063ec21db3db1ea317a92c73aba212ee05a7d3227f6f57
-if (( $# )); then
-  version=$1
-  sha256=${2:?Pass the SHA-256 of the specified Codex release archive}
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $sha256 =~ ^[a-fA-F0-9]{64}$ ]]
+if [[ ${1:-} == --check ]]; then
+  shift
+  exec python3 -IS "$root/scripts/composer.py" check "$@"
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+tmp=$(realpath "$tmp")
+python3 -IS "$root/scripts/composer.py" plan "$tmp/install.json" "$@" > "$tmp/release"
+read -r version sha256 < "$tmp/release"
+echo "Building native composition for Codex $version"
+if [[ -n ${CODEX_DECISIONS_CLI:-} && $CODEX_DECISIONS_CLI != /* ]]; then
+  export CODEX_DECISIONS_CLI="$PWD/$CODEX_DECISIONS_CLI"
+fi
 cd "$tmp"
 curl -fsSL --retry 3 "https://codeload.github.com/openai/codex/tar.gz/refs/tags/rust-v$version" -o upstream.tar.gz
 echo "$sha256  upstream.tar.gz" | sha256sum -c -
@@ -22,4 +26,5 @@ cd codex-rs
 toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_INCREMENTAL=0
 cargo "+$toolchain" build --locked -p codex-cli --bin codex
-bash "$root/scripts/package-composer.sh" "$(cargo "+$toolchain" metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/debug/codex"
+target=$(cargo "+$toolchain" metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+bash "$root/scripts/package-composer.sh" "$target/debug/codex" "$tmp/install.json"

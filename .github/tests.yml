@@ -1,0 +1,196 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Selector and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run the selector without site packages
+        run: python3 -IS tests/selector.py
+      - name: Install the adapter dependency
+        run: python3 -m pip install --disable-pip-version-check --target dist/deps --no-deps 'websockets==15.0.1'
+      - name: Test persistence, composition, rendering and launchers
+        run: |
+          python3 -IS tests/core.py
+          python3 -IS tests/alternatives.py
+          python3 -IS tests/compose.py
+          python3 -IS tests/continuity.py
+          python3 -IS tests/intent.py
+          python3 -IS tests/history.py
+          python3 -IS tests/intent_review.py
+          python3 -IS tests/shared_intent.py
+          python3 -IS tests/intent_resolution.py
+          python3 -IS tests/record_pages_test.py
+          python3 -IS tests/branch_test.py
+          python3 -IS tests/graph_request.py
+          python3 -IS tests/handoff_test.py
+          python3 -IS tests/result_test.py
+          python3 -IS tests/verify_inputs_test.py
+          python3 -IS tests/recall.py
+          python3 -IS tests/reply_detail_test.py
+          python3 -IS tests/patch_path_test.py
+          python3 -IS tests/patch_page_test.py
+          python3 -IS tests/review_rule_test.py
+          python3 -IS tests/review_input_test.py
+          python3 -IS tests/review_reconnect_test.py
+          python3 -IS tests/review_stale_test.py
+          python3 -IS tests/review_constraint_test.py
+          python3 -IS tests/resume_flags_test.py
+          python3 -IS tests/review_work.py
+          python3 -IS tests/material.py
+          python3 -IS tests/preview.py
+          python3 -IS tests/workspace_input.py
+          python3 -IS tests/workspace_layout.py
+          python3 -IS tests/launcher.py
+          python3 -IS tests/host_install.py
+
+  terminal:
+    name: Portable workspace on Codex ${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Official codex-package_SHA256SUMS for the Linux x86-64 archive.
+          - release: '0.179.0'
+            sha256: 415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
+          - release: '0.180.0'
+            sha256: 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Prepare tmux
+        run: |
+          if ! command -v tmux; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y tmux
+          fi
+          tmux -V
+      - name: Verify and install the official standalone package
+        env:
+          RELEASE: https://github.com/openai/codex/releases/download/rust-v${{ matrix.release }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/codex.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            "$RELEASE/codex-package-x86_64-unknown-linux-musl.tar.gz" -o "$archive"
+          echo "$SHA256  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/codex"
+          scripts/install.sh "$RUNNER_TEMP/codex/bin/codex"
+          bin/codex --version
+          scripts/build-composer.sh --check | grep -F "Chat only"
+      # Every invocation creates its own CODEX_HOME, tmux socket and local
+      # Responses provider. No account or API key is required.
+      - name: Exercise the graph and built-in Codex input
+        run: |
+          python3 tests/demo.py
+          python3 tests/workspace.py bin/codex --portable
+          python3 tests/steer.py bin/codex --portable
+          python3 tests/workspace.py bin/codex --portable --enable code_mode_only
+          python3 tests/workspace.py bin/codex --portable --no-alt-screen
+          python3 tests/steer.py bin/codex --portable --no-alt-screen
+      - name: Check portable context and the resume picker
+        run: |
+          python3 tests/harness.py bin/codex --portable
+          python3 tests/chat_review.py bin/codex --portable
+          python3 tests/review_path.py bin/codex --portable
+          python3 tests/constraint_route.py bin/codex --portable
+          python3 tests/recover_rule.py bin/codex --portable
+          python3 tests/shared_recovery.py bin/codex --portable
+          python3 tests/resolve_paths.py bin/codex --portable
+          python3 tests/resolve_paths.py bin/codex --combined --portable
+          python3 tests/compare_candidates.py bin/codex --portable
+          python3 tests/review_budget.py bin/codex --portable
+          python3 tests/review_handoff.py bin/codex --portable
+          python3 tests/review_handoff.py bin/codex --approved --portable
+          python3 tests/late_start.py bin/codex --portable
+          python3 tests/late_start.py bin/codex --portable --enable code_mode_only
+          python3 tests/branch_intent.py bin/codex --portable
+          python3 tests/release_history.py bin/codex --portable
+          python3 tests/context_budget.py bin/codex --portable
+          python3 tests/decision_budget.py bin/codex --portable
+          python3 tests/material_budget.py bin/codex --portable
+          python3 tests/long_project.py bin/codex --portable
+          python3 tests/branch_recall.py bin/codex --portable
+          python3 tests/reply_sources.py bin/codex --portable
+          python3 tests/reply_sources.py bin/codex --portable --reverse --diversion
+          python3 tests/joined_scores.py bin/codex --portable
+          python3 tests/long_reply.py bin/codex --portable
+          python3 tests/compare_replies.py bin/codex --portable
+          python3 tests/compare_originals.py bin/codex --portable
+          python3 tests/implementation.py bin/codex --portable
+          python3 tests/implementation.py bin/codex --portable --enable code_mode_only
+          python3 tests/shared_file.py bin/codex --portable
+          python3 tests/shared_file.py bin/codex --portable --separate --enable code_mode_only
+          python3 tests/derived_file.py bin/codex --portable
+          python3 tests/branch_input.py bin/codex --portable
+          python3 tests/branch_input.py bin/codex --portable --by-person --enable code_mode_only
+          python3 tests/patch_pages.py bin/codex --portable
+          python3 tests/patch_pages.py bin/codex --portable --files-only --enable code_mode_only
+          python3 tests/patch_review.py bin/codex --portable
+          python3 tests/patch_review.py bin/codex --portable --chat --enable code_mode_only
+          python3 tests/review_rules.py bin/codex --portable
+          python3 tests/review_rules.py bin/codex --portable --benchmark
+          python3 tests/review_inputs.py bin/codex --portable
+          python3 tests/review_inputs.py bin/codex --portable --strict
+          python3 tests/review_inputs.py bin/codex --portable --long --graph --enable code_mode_only
+          python3 tests/review_inputs.py bin/codex --portable --long --reopen --strict --enable code_mode_only
+          python3 tests/review_reconnect.py bin/codex --portable
+          python3 tests/review_reconnect.py bin/codex --portable --strict --local --enable code_mode_only
+          python3 tests/review_stale.py bin/codex --portable --strict
+          python3 tests/review_stale.py bin/codex --portable --graph --enable code_mode_only
+          python3 tests/review_stale.py bin/codex --portable --edit --strict
+          python3 tests/review_constraint.py bin/codex --portable
+          python3 tests/review_constraint.py bin/codex --portable --other
+          python3 tests/review_constraint.py bin/codex --portable --graph --enable code_mode_only
+          python3 tests/review_constraint.py bin/codex --portable --graph --other
+          python3 tests/review_constraint.py bin/codex --portable --away
+          python3 tests/review_constraint.py bin/codex --portable --away --other --enable code_mode_only
+          python3 tests/reused_file.py bin/codex --portable
+          python3 tests/reconnect.py bin/codex --portable
+          python3 tests/join_reviews.py bin/codex --portable
+          python3 tests/join_reviews.py bin/codex --late --portable
+          python3 tests/rewind.py bin/codex --portable
+          python3 tests/offline_rewind.py bin/codex --portable
+          python3 tests/offline_rewind.py bin/codex --portable --read-only
+          python3 tests/partial_fork.py bin/codex --portable
+          python3 tests/terminal.py bin/codex --test-trial --portable
+          python3 tests/trial_context.py bin/codex --portable
+          python3 tests/trial_context.py bin/codex --portable --rewind
+          python3 tests/stock_handoff.py bin/codex --portable
+          python3 tests/side_chat.py bin/codex --portable
+          python3 tests/server_config.py bin/codex --portable
+          python3 tests/resume_settings.py bin/codex --portable
+          python3 tests/resume_navigation.py bin/codex --portable
+          python3 tests/resume_navigation.py bin/codex --portable --change
+          python3 tests/resume_navigation.py bin/codex --portable --empty
+          python3 tests/resume_patch.py bin/codex --portable
+          python3 tests/resume_patch.py bin/codex --portable --enable code_mode_only
+          python3 tests/goal_resume.py bin/codex --compose --portable
+          python3 tests/address.py bin/codex --compose --portable
+          python3 tests/return_result.py bin/codex --compose --portable
+          python3 tests/goal_result.py bin/codex --compose --portable
+          python3 tests/input_change.py bin/codex --compose --portable
+          python3 tests/cited_result.py bin/codex --compose --portable
+          python3 tests/recheck_result.py bin/codex --compose --portable
+          python3 tests/indirect_result.py bin/codex --compose --portable
+          python3 tests/branches.py bin/codex --compose --portable
+          python3 tests/goal_review.py bin/codex --compose --portable
+          python3 tests/terminal.py bin/codex --portable
+          python3 tests/terminal.py bin/codex --test-resume

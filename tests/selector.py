@@ -6,10 +6,198 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
-from context_selector import DecisionIndex, Reply, follow_work, select_context
+from context_selector import (
+    DecisionIndex,
+    Material,
+    Reply,
+    Retirement,
+    adjacent_relations,
+    dependents,
+    direct_branches,
+    direct_excerpts,
+    follow_work,
+    prioritize_results,
+    reconnect_work,
+    remaining_scopes,
+    replacement_choices,
+    review_paths,
+    review_prerequisites,
+    review_tips,
+    select_context,
+    split_work,
+)
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_direct_branches_match_the_original_selection_as_a_set(self):
+        origins = [
+            ("first", ["split"]),
+            ("joint", ["note", "split"]),
+            ("another", ["split"]),
+            ("retired_source", ["split", "retired"]),
+            ("later", ["first"]),
+            ("root", []),
+        ]
+        self.assertEqual(direct_branches([], origins), ())
+        self.assertEqual(direct_branches(["note"], origins), ())
+        self.assertEqual(direct_branches(["split"], origins), ("first", "another"))
+        self.assertEqual(direct_branches(["split", "note"], origins), ("joint",))
+
+    def test_cited_inputs_cross_a_wide_join_without_widening_the_selection(self):
+        parents = {
+            "chart": ("join",),
+            "join": ("alternative", "report", "waiting"),
+            "waiting": (),
+            "alternative": ("split",),
+            "report": ("metric",),
+            "metric": ("split",),
+            "split": (),
+            "unrelated": (),
+        }
+        index = DecisionIndex(
+            parents,
+            {},
+            result_inputs=dict.fromkeys(parents, "current"),
+            result_citations={
+                "chart": ("report", "unrelated", "waiting"),
+                "waiting": ("alternative",),
+                "unrelated": ("alternative",),
+            },
+            review={"waiting"},
+        )
+        material = {"note": Material("chart", "chart")}
+        original = select_context(index, ["note"], material=material)
+        focused = prioritize_results(index, original, ["note"], material=material)
+        self.assertEqual(original.order[:4], ("chart", "join", "alternative", "report"))
+        self.assertEqual(focused.order[:4], ("chart", "report", "metric", "split"))
+        self.assertEqual(focused.priority_results[:4], focused.order[:4])
+        self.assertEqual(focused.result_prerequisites, {"report", "metric", "split"})
+        self.assertEqual(focused.groups, original.groups)
+        self.assertEqual(focused.results, original.results)
+        self.assertEqual(focused.material, ("note",))
+        self.assertCountEqual(focused.order, original.order)
+        self.assertNotIn("unrelated", focused.order)
+        self.assertNotIn("waiting", focused.priority_results)
+
+    def test_work_and_direct_citations_precede_shared_results_through_a_cycle(self):
+        index = DecisionIndex(
+            {1: (), 2: (1, 3), 3: (2,), 4: (3,), 5: (4,), 6: (4, 3)},
+            {},
+            result_inputs=dict.fromkeys([1, 2, 3, 4, 6], "current"),
+            result_citations={5: [4], 6: [3, 4]},
+        )
+        roots = [5, 6, 5]
+        chosen = prioritize_results(index, select_context(index, roots), roots)
+        self.assertEqual(chosen.order, (5, 6, 4, 3, 2, 1))
+        self.assertEqual(chosen.priority_results, (6, 4, 3, 2, 1))
+        self.assertEqual(chosen.result_prerequisites, {4, 3, 2, 1})
+        self.assertEqual(chosen.groups[1], (3, 2))
+
+    def test_result_walk_is_iterative_and_keeps_other_branches_available(self):
+        parents = {n: (n - 1,) for n in range(1, 12000)}
+        parents.update({0: (), "side": (), "work": ("side", 11999)})
+        index = DecisionIndex(
+            parents,
+            {},
+            result_inputs={0: "first", 11999: "last", "side": "other"},
+            result_citations={"work": (11999,)},
+        )
+        selection = select_context(index, ["work"])
+        focused = prioritize_results(index, selection, ["work"])
+        self.assertEqual(focused.priority_results, (11999, 0))
+        self.assertIn("side", focused.results)
+        self.assertEqual(len(focused.result_prerequisites), 12000)
+        self.assertEqual(len(focused.order), len(parents))
+        self.assertIs(
+            prioritize_results(index, selection, ["work"]).groups, selection.groups
+        )
+
+    def test_default_order_when_no_selected_choice_relies_on_a_result(self):
+        index = DecisionIndex(
+            {1: (), 2: (1,), 3: ()},
+            {},
+            result_inputs={1: "score"},
+            result_citations={3: (1,)},
+        )
+        selection = select_context(index, [2])
+        self.assertIs(prioritize_results(index, selection, [2]), selection)
+
+    def test_pending_citation_can_rank_an_explanation_but_no_active_result(self):
+        index = DecisionIndex(
+            {1: (), 2: (1,), 3: (2,), 4: (), 5: (4, 3), 6: ()},
+            {},
+            review={5},
+            result_inputs={1: "input", 4: "replacement"},
+            result_citations={5: (3, 4, 6)},
+            result_status={2: "withdrawn", 3: "inputs_changed", 6: "withdrawn"},
+        )
+        original = select_context(index, [5])
+        focused = prioritize_results(index, original, [5])
+        self.assertEqual(focused.order, (5, 3, 2, 1, 4))
+        self.assertEqual(focused.priority_results, ())
+        self.assertEqual(focused.result_status, {2: "withdrawn", 3: "inputs_changed"})
+        self.assertEqual(focused.results, original.results)
+
+    def test_blocking_is_local_to_the_selected_dependency_paths(self):
+        graph = {
+            "ship": ("release", "checks"),
+            "release": ("owner", "checks"),
+            "checks": ("release",),
+            "owner": ("base",),
+            "analysis": ("base",),
+            "base": (),
+        }
+        self.assertEqual(
+            split_work(graph, ("ship", "analysis", "owner"), {"release", "owner"}),
+            (("analysis",), {"ship": ("release", "owner"), "owner": ("owner",)}),
+        )
+        self.assertEqual(
+            split_work(graph, ["analysis", "ship"], {"base"}),
+            ((), {"analysis": ("base",), "ship": ("base",)}),
+        )
+        self.assertEqual(split_work(graph, ["ship"], ()), (("ship",), {}))
+        with self.assertRaises(ValueError):
+            split_work(graph, ["missing"], ())
+        with self.assertRaises(ValueError):
+            split_work({1: (2,)}, [1], ())
+        long = {n: (n - 1,) if n else () for n in range(10001)}
+        self.assertEqual(split_work(long, [10000, 0], {1}), ((0,), {10000: (1,)}))
+
+    def test_review_inputs_follow_causal_edges_once_across_merges_and_loops(self):
+        parents = {
+            "split": ("people",),
+            "score": ("split", "metric"),
+            "report": ("score", "length", "withdrawn"),
+            "length": ("threshold", "metric"),
+            "metric": ("people", "score"),
+            "threshold": ("length",),
+            "people": (),
+            "chart": ("score",),
+        }
+        roots = ("split", "score", "report", "score")
+        self.assertEqual(
+            list(review_prerequisites(parents, iter(roots))),
+            ["people", "metric", "length", "threshold"],
+        )
+        self.assertFalse(list(review_prerequisites(parents, ())))
+        chain = {n: (n + 1,) for n in range(12000)}
+        self.assertEqual(sum(1 for _ in review_prerequisites(chain, [0])), 11999)
+
+    def test_direct_comparison_uses_newest_eligible_result_per_source(self):
+        targets = {
+            "summary": ("tree", "forest"),
+            "latest": ("tree",),
+            "older": ("tree",),
+            "plot": ("note",),
+            "single": ("forest",),
+        }
+        self.assertEqual(
+            direct_excerpts(targets, ["forest", "tree", "note", "other"]),
+            {"tree": "latest", "note": "plot", "forest": "single"},
+        )
+        self.assertEqual(direct_excerpts({"a": (1, 2)}, [1, 2]), {})
+        self.assertEqual(direct_excerpts(targets, ()), {})
+
     def setUp(self):
         self.index = DecisionIndex(
             parents={
@@ -21,6 +209,140 @@ class SelectionPolicy(unittest.TestCase):
             },
             versions={"api": "2", "store": "7", "format": "3", "ui": "1", "theme": "2"},
             review=frozenset({"store"}),
+        )
+
+    def test_review_origins_describe_a_selection_without_expanding_it(self):
+        index = DecisionIndex(
+            parents={"task": ("split",), "split": (), "other": ()},
+            versions={},
+            review={"task", "other"},
+            review_sources={"task": "split", "other": "split"},
+        )
+        task = select_context(index, ["task"])
+        self.assertEqual(task.order, ("task", "split"))
+        self.assertEqual(task.review_sources, {"task": "split"})
+        other = select_context(index, ["other"])
+        self.assertEqual(other.order, ("other",))
+        self.assertEqual(other.review, {"other"})
+        self.assertFalse(other.review_sources)
+        self.assertFalse(select_context(index, ["split"]).review)
+
+    def test_review_crosses_cycles_and_joins_once_from_the_nearest_change(self):
+        edges = dependents(
+            {1: (4,), 2: (1,), 3: (), 4: (2, 3), 5: (3, 1), 6: (5,), 7: ()}
+        )
+        self.assertEqual(
+            list(review_paths(edges, [1, 3])), [(1, 2), (1, 5), (3, 4), (1, 6)]
+        )
+        self.assertEqual(
+            list(review_paths(edges, [3, 1])), [(3, 4), (3, 5), (1, 2), (3, 6)]
+        )
+        chain = {n: [n + 1] for n in range(12000)}
+        self.assertEqual(sum(1 for _ in review_paths(chain, [0])), 12000)
+
+    def test_two_kinds_of_change_share_a_join_without_following_the_wrong_edges(self):
+        before = {
+            "text": ("common",),
+            "inputs": ("moved", "common"),
+            "common": ("was",),
+            "was": ("common",),
+        }
+        current = {
+            "text": ("new", "common"),
+            "inputs": ("common",),
+            "common": ("now",),
+            "now": ("common",),
+        }
+        for first, second in [("text", "inputs"), ("inputs", "text")]:
+            paths = list(
+                review_paths(
+                    before, [first, second], reconnected={"inputs"}, current=current
+                )
+            )
+            self.assertEqual(paths[0], (first, "common"))
+            self.assertCountEqual(paths[1:], [("text", "was"), ("inputs", "now")])
+        # The rewritten choice was independent. Its new inputs run
+        # through the other change. Only the final graph reaches the leaf.
+        current = {"inputs": ("text",), "text": ("leaf",)}
+        self.assertEqual(
+            list(
+                review_paths(
+                    {}, ["inputs", "text"], reconnected={"inputs"}, current=current
+                )
+            ),
+            [("inputs", "leaf")],
+        )
+
+    def test_candidate_roles_follow_each_direction_through_retired_cards(self):
+        graph = {
+            "split": (),
+            "old": ("split", "feedback"),
+            "metric": ("old",),
+            "report": ("metric",),
+            "feedback": ("report",),
+            "sibling": ("split",),
+            "beyond": ("feedback",),
+        }
+        self.assertEqual(
+            adjacent_relations(graph, ["metric"], {"old", "metric", "report"}),
+            {"split": "prerequisite", "feedback": "both"},
+        )
+        self.assertEqual(
+            adjacent_relations(graph, ["metric"], {"metric"}),
+            {"old": "prerequisite", "report": "dependent"},
+        )
+        self.assertFalse(adjacent_relations(graph, ["old", "metric"], {"old"}))
+        self.assertFalse(adjacent_relations(graph, [], {"metric"}))
+
+    def test_independent_paths_share_the_first_page_and_keep_their_own_coverage(self):
+        paths = {
+            "validation": {
+                "model": "prerequisite",
+                **dict.fromkeys(range(100), "dependent"),
+            },
+            "test": {"model": "dependent", "report": "dependent"},
+            "pending": {},
+        }
+        candidates = replacement_choices(paths)
+        self.assertEqual(list(candidates), ["model", "report", *range(100)])
+        self.assertEqual(candidates["model"], "both")
+        self.assertEqual(remaining_scopes(paths, ["report"]), ("validation", "pending"))
+        self.assertEqual(remaining_scopes(paths, ["model"]), ("pending",))
+        self.assertEqual(remaining_scopes(paths, ["report", 0]), ("pending",))
+        self.assertEqual(
+            remaining_scopes(paths, ["report"], release=["validation"]), ("pending",)
+        )
+        self.assertEqual(
+            remaining_scopes(paths, [], release=["pending"]), ("validation", "test")
+        )
+        for old in ("test", "unrelated"):
+            with self.assertRaises(ValueError):
+                remaining_scopes(paths, ["model"], release=[old])
+        self.assertEqual(paths["validation"]["model"], "prerequisite")
+
+    def test_recovery_clips_neighbors_without_changing_the_active_inputs(self):
+        index = DecisionIndex(
+            parents=self.index.parents,
+            versions=self.index.versions,
+            review=self.index.review,
+            recoverable={
+                "api": ["rule"],
+                "format": ["rule", "second", "rule"],
+                "store": ["pending"],
+                "ui": ["rule", "external"],
+            },
+        )
+        selected = select_context(index, ["api"])
+        self.assertEqual(
+            selected.recoverable, {"rule": ("api", "format"), "second": ("format",)}
+        )
+        self.assertEqual(selected.order, ("api", "store", "format"))
+        self.assertFalse(selected.intents)
+        joined = select_context(index, ["ui", "api"])
+        self.assertEqual(joined.recoverable["rule"], ("ui", "api", "format"))
+        self.assertEqual(
+            select_context(index, ["api"], allow_recovery=False),
+            select_context(self.index, ["api"]),
         )
 
     def test_explicit_roots_first_even_across_a_cycle(self):
@@ -73,6 +395,61 @@ class SelectionPolicy(unittest.TestCase):
             plan = select_context(self.index, ["api"], [reply])
             self.assertFalse(plan.omit or plan.recall)
 
+    def test_joint_paths_survive_navigation_but_not_a_known_input_change(self):
+        index = DecisionIndex(
+            parents={"labels": (), "report": (), "score": (), "pending": ()},
+            versions=dict(labels="1", report="1", score="2", pending="1", retired="1"),
+            path_versions=dict(labels="A", report="B", score="C", pending="D"),
+            review=frozenset({"pending"}),
+        )
+
+        def joint(name, source, version):
+            return Reply(
+                name,
+                dict(labels="A", report="B"),
+                True,
+                path_versioned=True,
+                targets={"labels": "labels", "note": "report"},
+                evidence={"note": {source: version}},
+            )
+
+        replies = [
+            joint("current", "score", "C"),
+            joint("changed", "score", "old"),
+            joint("unknown", "missing", "v1"),
+            joint("pending", "pending", "D"),
+            Reply("retired", dict(labels="A", retired="Z"), True, path_versioned=True),
+        ]
+        partial = select_context(index, ("labels",), replies)
+        self.assertEqual(
+            partial.omit, dict.fromkeys(("changed", "pending", "retired"), "superseded")
+        )
+        self.assertFalse(partial.recall)
+        self.assertFalse(partial.reply_inputs)
+        visible = select_context(index, ("labels",), replies, visible={"current"})
+        self.assertEqual(visible.reply_inputs, {"report": "B", "score": "C"})
+        self.assertEqual(visible.order, ("labels",))
+        full = select_context(
+            index,
+            ("labels", "note"),
+            replies,
+            material={"note": Material("report", "report")},
+        )
+        self.assertEqual(full.omit, partial.omit)
+        self.assertEqual(full.recall, ("current",))
+        self.assertNotIn("score", full.order)
+        # Missing current metadata for the report leaves its other
+        # verified inputs intact. The stale score remains identifiable.
+        incomplete = DecisionIndex(
+            parents=index.parents,
+            versions=index.versions,
+            review=index.review,
+            path_versions=dict(labels="A", score="C", pending="D"),
+        )
+        again = select_context(incomplete, ("labels",), replies)
+        self.assertEqual(again.omit, partial.omit)
+        self.assertFalse(again.recall)
+
     def test_missing_focus_never_scans_or_suppresses_history(self):
         def unreachable():
             raise AssertionError("unexpected history read")
@@ -82,12 +459,129 @@ class SelectionPolicy(unittest.TestCase):
             plan = select_context(self.index, roots, unreachable())
             self.assertFalse(plan.order or plan.omit or plan.recall)
 
+    def test_each_scope_gets_a_turn_before_repeating_a_scope(self):
+        index = DecisionIndex(
+            parents={
+                "report": ("scores", "features"),
+                "scores": ("split",),
+                "features": (),
+                "split": ("scores",),
+                "unrelated": (),
+            },
+            versions={},
+            project_intents=("global-1", "global-2", "global-3"),
+            intents={
+                "report": ("publish", "path"),
+                "scores": ("metric", "average", "round"),
+                "features": ("metric", "scaling"),
+                "split": ("group",),
+                "unrelated": ("other",),
+            },
+        )
+        plan = select_context(index, ("report",))
+        self.assertEqual(
+            plan.intents,
+            (
+                "global-1",
+                "publish",
+                "metric",
+                "scaling",
+                "group",
+                "global-2",
+                "path",
+                "average",
+                "global-3",
+                "round",
+            ),
+        )
+        self.assertEqual(
+            select_context(index, ("features",)).intents,
+            ("global-1", "metric", "global-2", "scaling", "global-3"),
+        )
+        self.assertFalse(select_context(index, ()).intents)
+
     def test_long_chain_is_iterative(self):
         parents = {i: (i - 1,) for i in range(1, 10001)}
         parents[0] = (10000,)
         plan = select_context(DecisionIndex(parents, {}), [10000])
         self.assertEqual(plan.order, tuple(range(10000, -1, -1)))
         self.assertEqual(follow_work(parents, [0], [9999, 10000]), (9999, 10000))
+
+    def test_combined_material_stays_on_the_selected_parent_paths(self):
+        index = DecisionIndex(
+            {"score": ("split",), "split": (), "private": (), "held": ()},
+            {"score": "a", "split": "b", "private": "c", "held": "d"},
+            review={"held"},
+            path_versions={"score": "1", "split": "2", "private": "3", "held": "4"},
+        )
+        material = {
+            "a": Material("score", "common"),
+            "b": Material("score", "common", {"score": "1", "private": "3"}, "ask"),
+            "common": Material("score", "score", {"score": "old"}, "previous"),
+            "sibling": Material("score", "common"),
+            "visible": Material("split", "split"),
+            "hidden": Material("held", "held"),
+            "unrelated": Material("private", "private"),
+        }
+        replies = [
+            Reply(t, {"score": "1"}, True, True) for t in ("ask", "previous", "other")
+        ]
+        plan = select_context(
+            index, ["a", "visible", "b", "a", "hidden"], replies, material=material
+        )
+        self.assertEqual(plan.order, ("score", "split", "held"))
+        self.assertEqual(plan.material, ("a", "visible", "b", "common"))
+        self.assertEqual(plan.outdated, {"common"})
+        self.assertEqual(plan.recall, ("other",))
+        self.assertEqual(
+            select_context(index, ["score"], material=material).material, ()
+        )
+        self.assertFalse(select_context(index, ["held"], material=material).material)
+        material["b"] = Material("score", "common", {"score": "1", "held": "4"})
+        self.assertEqual(
+            select_context(index, ["b"], material=material).outdated, {"b", "common"}
+        )
+
+    def test_replies_follow_exact_cards_even_when_they_share_a_decision(self):
+        links = {n: Material("api", "api") for n in ("one", "two", "other")}
+        links["child"] = Material("api", "one")
+        replies = [
+            Reply("ordinary", {"api": "2"}, True, targets={"one": "api"}),
+            Reply("pair", {"api": "2"}, True, targets={"one": "api", "two": "api"}),
+            Reply(
+                "cross",
+                {"api": "2", "ui": "1"},
+                True,
+                targets={"one": "api", "ui": "ui"},
+            ),
+            Reply("incomplete", {"api": "2", "ui": "1"}, True, targets={"one": "api"}),
+            Reply("legacy", {"api": "2"}, True),
+        ]
+
+        def select(*nodes):
+            return select_context(self.index, nodes, replies, material=links)
+
+        for n in ("other", "api"):
+            view = select(n)
+            self.assertEqual(set(view.omit), {"ordinary", "pair", "cross"})
+            self.assertEqual(view.recall, ("legacy",))
+        for n in ("one", "child"):
+            view = select(n)
+            self.assertFalse(view.omit)
+            self.assertEqual(view.recall, ("ordinary", "legacy"))
+        self.assertEqual(select("two", "ui").recall, ("legacy",))
+        self.assertEqual(
+            select("child", "two", "ui").recall, ("ordinary", "pair", "cross", "legacy")
+        )
+
+    def test_material_chains_are_iterative_and_cannot_escape_to_a_different_owner(self):
+        items = {n: Material("api", n - 1) for n in range(1, 10001)}
+        items[1] = Material("api", 10000)
+        items["other"] = Material("ui", 5000)
+        plan = select_context(self.index, [10000, 9999], material=items)
+        self.assertEqual(plan.material, tuple(range(10000, 0, -1)))
+        split = select_context(self.index, ["other", "api"], material=items)
+        self.assertEqual(split.material, ("other",))
 
     def test_follow_parallel_tips_and_join_without_inheriting_origins(self):
         parents = {
@@ -103,9 +597,61 @@ class SelectionPolicy(unittest.TestCase):
         self.assertEqual(follow_work(parents, [41, 42], [43]), (43,))
         self.assertEqual(follow_work(parents, [40], [42, 43, 41]), (43,))
         self.assertEqual(follow_work(parents, [40, 41], [43]), (43, 40))
+        self.assertEqual(
+            follow_work(parents, [40, 41], [44], keep_unrelated=True), (44, 40, 41)
+        )
+        self.assertEqual(
+            follow_work(parents, [40, 41], [43], keep_unrelated=True), (43, 40)
+        )
+        self.assertEqual(follow_work(parents, [40, 41], [44]), (44,))
         self.assertEqual(follow_work(parents, [40], [44]), (44,))
         self.assertFalse(follow_work(parents, [], [43]))
         self.assertEqual(follow_work(parents, [40], []), (40,))
+
+    def test_reconnect_stops_at_live_inputs_across_a_cycle_and_a_join(self):
+        parents = {
+            "model": ("data",),
+            "data": (),
+            "raw": ("model", "report"),
+            "report": ("raw", "data"),
+            "copy": ("raw", "model"),
+        }
+        work = ("report", "copy")
+        self.assertEqual(reconnect_work(parents, work, {"report"}), ("copy",))
+        self.assertEqual(
+            reconnect_work(parents, work, {"report", "copy", "raw"}),
+            ("data", "model"),
+        )
+        self.assertEqual(reconnect_work(parents, work, set(parents)), ())
+
+    def test_work_respects_withdrawal_batches_and_late_transfers(self):
+        work = ("intervals", "balance", "summary")
+        retired = {
+            "intervals": Retirement(1, "score"),
+            "balance": Retirement(2, "split"),
+            "summary": Retirement(3, "split"),
+        }
+        self.assertEqual(review_tips(work, work, retired).selected, work[1:])
+        self.assertEqual(review_tips(work[2:], work, retired).selected, work[1:])
+        joint = dict(retired, intervals=Retirement(3, "score"))
+        self.assertEqual(review_tips(work, work, joint).selected, work)
+        inputs = ("class map", "split")
+        merged = dict(retired, intervals=Retirement(1, "split"))
+        self.assertEqual(review_tips(inputs, work, merged, "split").selected, work)
+        self.assertEqual(review_tips(inputs, work, merged).selected, inputs)
+        for change in (None, Retirement(1, None)):
+            unknown = dict(merged)
+            if change is None:
+                del unknown["intervals"]
+            else:
+                unknown["intervals"] = change
+            self.assertEqual(
+                review_tips(inputs, work, unknown, "split").selected, inputs
+            )
+        merged["class map"] = Retirement(4, "other")
+        self.assertEqual(
+            review_tips(inputs, work, merged, "split").selected, ("split",)
+        )
 
     def test_follow_loops_and_transitive_paths(self):
         parents = {

@@ -1,0 +1,557 @@
+"""Access to historical files follows the selection, even when the text is paged."""
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from patch_path_test import FileProject, changed, choice
+from bridge import encode
+from components import Components
+from context_pages import projected_bytes
+from mcp import TOOL
+from patch_paths import TurnPatches
+
+
+def groups(packet):
+    result = []
+    for ref in packet.get("past_patches", ()):
+        for nodes in (ref["nodes"], *ref.get("also_patched_by", ())):
+            result.append((ref["path"], tuple(nodes)))
+    return result
+
+
+class Locations(FileProject):
+    def many(self, names, nodes=(1,), turn="files"):
+        self.begin(turn, nodes)
+        self.item(start=True)
+        self.item(edits=[changed(self.cwd / name) for name in names])
+        self.finish()
+
+    def read(self, pages, **args):
+        return self.board.record(dict(decisions=[], **args), context_pages=pages)
+
+    def call(self, *changes, **args):
+        return asyncio.run(
+            self.b.record(self.thread, dict(decisions=list(changes), **args))
+        )
+
+    def walk(self, initial, pages, field="patch_cursor"):
+        cursor = initial[field]
+        seen = set()
+        while cursor:
+            self.assertNotIn(cursor, seen)
+            seen.add(cursor)
+            page = self.read(pages, **{field: cursor})
+            self.assertEqual(page, self.read(pages, **{field: cursor}))
+            raw = json.dumps(page, ensure_ascii=False)
+            self.assertLessEqual(
+                len(json.dumps(raw, ensure_ascii=False).encode()), 8192
+            )
+            if field == "patch_cursor":
+                self.assertNotIn("choices", page)
+                self.assertNotIn("material", page)
+                self.assertTrue(groups(page))
+                self.assertLessEqual(projected_bytes(page), 8192)
+            paths = [r["path"] for r in page.get("past_patches", ())]
+            self.assertEqual(len(paths), len(set(paths)))
+            yield page
+            cursor = page.get(field)
+
+    def all_groups(self, first, pages):
+        return groups(first) + [
+            group for page in self.walk(first, pages) for group in groups(page)
+        ]
+
+    def chain(self, size=48):
+        tip = 1
+        for n in range(size):
+            tip = self.add_choice(
+                f"Check #{n}. "
+                + "Keep observations for each participant together. " * 4,
+                tip,
+            )
+        return tip
+
+    def selections(self, turn="read"):
+        yield self.c.project(turn, 128000)["context"], self.c.native_pages
+        yield self.c.read_work()["decision_context"], self.c.work_read.pages
+
+    def test_choice_page_and_independent_lookup_both_recover_a_prerequisite(self):
+        self.save("folds.py")
+        self.save("unrelated.py", "other", (3,))
+        tip = self.chain(80)
+        self.save("joint.py", "together", (tip, 1))
+        self.save("private.py", "unselected", (tip, 3))
+        self.begin("read", (tip,))
+        expected = [("folds.py", ("D01",)), ("joint.py", (f"D{tip}", "D01"))]
+        for first, pages in self.selections():
+            self.assertEqual(groups(first), [])
+            self.assertNotIn("folds.py", str(first))
+            self.assertCountEqual(self.all_groups(first, pages), expected)
+            choices = list(self.walk(first, pages, "decision_cursor"))
+            self.assertGreater(len(choices), 1)
+            self.assertEqual(choices[0]["choices"][0]["id"], "D01")
+            self.assertCountEqual(groups(choices[0]), expected)
+            self.assertFalse(any(groups(p) for p in choices[1:]))
+            self.assertNotIn("D03", str(choices))
+        self.assertEqual(self.c.work, (tip,))
+
+    def test_names_alone_can_overflow_with_no_missing_decisions(self):
+        self.assertIn("patch_cursor", TOOL["inputSchema"]["properties"])
+        names = [f"dir/{n}-" + '<>β"\\' * 36 + ".py" for n in range(48)]
+        self.many(names)
+        self.begin("read")
+        for first, pages in self.selections():
+            self.assertNotIn("decision_cursor", first)
+            self.assertCountEqual(
+                self.all_groups(first, pages), [(path, ("D01",)) for path in names]
+            )
+        tiny = self.c.project("read", 8192)["context"]
+        self.assertLessEqual(projected_bytes(tiny), 1024)
+        self.assertCountEqual(
+            self.all_groups(tiny, self.c.native_pages),
+            [(path, ("D01",)) for path in names],
+        )
+
+    def test_split_groups_for_one_file_remain_whole_and_in_scope(self):
+        # One name with more sources than can fit on a file page.
+        name = "joint.py"
+        expected = []
+        with self.board.write() as db:
+            for n in range(5, 406):
+                self.board.append(
+                    db,
+                    dict(self.board.rows[1], id=n, value=choice(f"Split {n}", n - 1)),
+                )
+                patches = TurnPatches()
+                patches.begin(dict(id="edit", status="inProgress"), (n, 1, 3))
+                patches.complete(
+                    self.cwd,
+                    dict(id="edit", status="completed", changes=[changed(name)]),
+                )
+                patches.store(db, f"group{n}", self.board.files.workspace)
+                expected.append((name, (f"D{n:02}", "D01", "D03")))
+        self.save(name, "single", (1,))
+        expected.append((name, ("D01",)))
+        self.begin("read", (405,))
+        for first, pages in self.selections():
+            self.assertGreater(len(list(self.walk(first, pages))), 1)
+            self.assertCountEqual(self.all_groups(first, pages), expected)
+        self.steer(2)
+        other = self.c.project("read", 128000)["context"]
+        self.assertEqual(groups(other), [expected[-1]])
+        self.assertNotIn("patch_cursor", other)
+
+    def test_material_page_and_lookup_only_offer_explicit_notes(self):
+        parts = self.c.parts
+        note = parts.add(1, self.board.rows[1], "Δ" * 1200)
+        other = parts.add(1, self.board.rows[1], "Private")
+        self.save("notes.py", "notes", (note,))
+        self.save("group.py", "pair", (1, note))
+        self.save("sibling.py", "side", (other,))
+        self.save("secret.py", "shared", (other, note))
+        self.begin("read", (note,))
+        first = self.c.project("read", 8192)["context"]
+        pages = self.c.native_pages
+        expected = [("notes.py", ("C01",)), ("group.py", ("D01", "C01"))]
+        self.assertNotIn("material", first)
+        self.assertCountEqual(self.all_groups(first, pages), expected)
+        (text,) = self.walk(first, pages, "material_cursor")
+        self.assertCountEqual(groups(text), expected)
+        parts.add(3, self.board.rows[3], "Unrelated")
+        self.assertCountEqual(self.all_groups(first, pages), expected)
+        # A concurrent revision of a selected note invalidates file lookups too.
+        writer = Components(self.board)
+        writer.refresh()
+        writer.finish(note, "interrupted", "changed")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(pages, patch_cursor=first["patch_cursor"])
+        parents, _ = self.c.portable_selection((1,))
+        self.assertNotIn("patch_cursor", parents)
+        self.assertFalse(groups(parents))
+
+    def test_pending_groups_require_the_review_even_for_a_shared_file(self):
+        self.save("valid.py", "split", (1,))
+        self.save("valid.py", "combined", (1, 2))
+        self.save("old.py", "old", (2,))
+        self.save("hidden.py", "outside", (2, 3))
+        self.board.correct(self.board.rows[1], "By person")
+        self.begin("read", (2,))
+        for first, pages in self.selections():
+            self.assertEqual(groups(first), [("valid.py", ("D01",))])
+            self.assertNotIn("patch_cursor", first)
+            (pending,) = self.walk(first, pages, "review_cursor")
+            expected = [("valid.py", ("D01", "D02")), ("old.py", ("D02",))]
+            self.assertCountEqual(groups(pending), expected)
+            self.assertNotIn("D03", str(pending))
+            (review,) = self.walk(pending, pages)
+            self.assertTrue(review["review_only"])
+            self.assertCountEqual(groups(review), expected)
+
+    def test_live_name_replacement_expires_file_cursor_before_next_projection(self):
+        self.many([f"src/{n}.py" for n in range(24)])
+        self.begin("read")
+        first = self.c.project("read", 128000)["context"]
+        token = first["patch_cursor"]
+        stale = self.c.native_pages
+        name = groups(self.read(stale, patch_cursor=token))[0][0]
+        self.patch_file("remove", name, "delete")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(stale, patch_cursor=token)
+        for data, pages in self.selections():
+            self.assertNotEqual(data["patch_cursor"], token)
+            self.assertNotIn(name, [p for p, _ in self.all_groups(data, pages)])
+
+    def test_large_correction_keeps_the_whole_review_in_its_own_scope(self):
+        self.b.tracking = True
+        last = self.chain()
+        self.save("implementation.py", "source", (1,))
+        self.save("cross.py", "outside", (last, 3))
+        self.save("end.py", "last", (last,))
+        self.save("both.py", "span", (2, last))
+        names = [f"report/{i}.py" for i in range(17)]
+        self.many(names, (2,))
+        self.b.correct(self.board.rows[1], "Use one fold per person")
+        req = json.loads(self.b.writer.write.call_args.args[0])
+        extra = req["params"]["additionalContext"]
+        event = json.loads(extra["decision_event"]["value"])
+        self.assertGreater(event["review_count"], len(event["review"]))
+        self.assertNotIn(last, [r["id"] for r in event["review"]])
+        data = json.loads(extra["decision_continuity"]["value"])
+        self.assertLessEqual(projected_bytes(data), 4096)
+        self.assertNotIn("end.py", str(data))
+        self.b.server(encode(dict(id=req["id"], result=dict(turn=dict(id="edit")))))
+        self.notify("turn/started", turn=dict(id="edit"))
+        self.notify(
+            "item/completed",
+            turnId="edit",
+            item=dict(type="userMessage", content=req["params"]["input"]),
+        )
+        context = self.c.project("edit", 128000)["context"]
+        self.assertEqual(groups(context), [("implementation.py", ("D01",))])
+        self.assertNotIn("patch_cursor", context)
+        found = groups(data)
+        while token := data.get("patch_cursor"):
+            args = dict(decisions=[], patch_cursor=token)
+            data = asyncio.run(self.b.record(self.thread, args))
+            self.assertTrue(data["review_only"])
+            found.extend(groups(data))
+        self.assertCountEqual(
+            found,
+            [
+                ("end.py", (f"D{last}",)),
+                ("both.py", ("D02", f"D{last}")),
+                *((p, ("D02",)) for p in names),
+            ],
+        )
+        self.assertEqual(self.c.focus, (1,))
+
+    def test_each_chat_review_has_its_own_files_outside_the_working_selection(self):
+        self.b.tracking = True
+        tip = self.add_choice("Keep working on the device driver")
+        for i, (scope, path) in enumerate(
+            [
+                ((1,), "shared.py"),
+                ((3,), "shared.py"),
+                ((2,), "metric.py"),
+                ((4,), "compare.py"),
+                ((1, 2), "train.py"),
+                ((3, 4), "export.py"),
+                ((2, 4), "both.py"),
+                ((tip, 2), "driver_metric.py"),
+                ((tip,), "driver.py"),
+            ]
+        ):
+            self.save(path, f"patch{i}", scope)
+        self.begin("chat", (tip,))
+        first, second = self.call(
+            dict(choice("Split by person"), id=1, revision=1),
+            dict(choice("Export a summary"), id=3, revision=1),
+        )["reviews"]
+        self.assertEqual([first["id"], second["id"]], [1, 3])
+        self.assertNotIn("patch_cursor", self.call(after_id=0))
+        self.assertNotIn("patch_cursor", self.call(review_id=999999))
+        a, b = first["review_id"], second["review_id"]
+        x = self.call(review_id=a, after_id=0)["patch_cursor"]
+        y = self.call(review_id=b)["patch_cursor"]
+        self.assertNotEqual(x, y)
+        self.assertEqual(x, self.call(review_id=a)["patch_cursor"])
+        for context, _ in self.selections("chat"):
+            self.assertEqual(groups(context), [("driver.py", (f"D{tip:02}",))])
+            self.assertNotIn("patch_cursor", context)
+            self.assertNotIn("review_cursor", context)
+        for token, receipt, wanted in [
+            (
+                x,
+                a,
+                [
+                    ("shared.py", ("D01",)),
+                    ("metric.py", ("D02",)),
+                    ("train.py", ("D01", "D02")),
+                ],
+            ),
+            (
+                y,
+                b,
+                [
+                    ("shared.py", ("D03",)),
+                    ("compare.py", ("D04",)),
+                    ("export.py", ("D03", "D04")),
+                ],
+            ),
+        ]:
+            data = self.call(patch_cursor=token)
+            self.assertTrue(data["review_only"])
+            self.assertEqual(data["review_id"], receipt)
+            self.assertCountEqual(groups(data), wanted)
+            self.assertNotIn("work_cursor", data)
+        self.assertEqual(self.c.work, (tip,))
+        self.assertEqual(self.c.focus, (tip,))
+        with self.assertRaises(ValueError):
+            self.call(review_id=b, patch_cursor=x)
+        self.steer(1)
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=x)
+        self.assertNotIn("patch_cursor", self.call(review_id=a))
+        self.finish()
+        self.begin("later", (tip,))
+        self.assertEqual(self.call(review_id=b)["total"], 1)
+        self.assertNotIn("patch_cursor", self.call(review_id=b))
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=y)
+
+    def test_chat_pages_follow_only_still_pending_files_and_live_names(self):
+        self.b.tracking = True
+        self.save("split.py")
+        self.save("score.py", "score", (2,))
+        self.save("compare.py", "compare", (4,))
+        self.save("joint.py", "both", (1, 2, 4))
+        self.begin("chat", (3,))
+        edit = dict(choice("Split by person"), id=1, revision=1)
+        receipt = self.call(edit)["reviews"][0]["review_id"]
+        token = self.call(review_id=receipt)["patch_cursor"]
+        self.assertEqual(len(groups(self.call(patch_cursor=token))), 4)
+        self.call(dict(id=2, revision=2, review="keep"), review_id=receipt)
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=token)
+        current = self.call(review_id=receipt)["patch_cursor"]
+        self.assertCountEqual(
+            groups(self.call(patch_cursor=current)),
+            [("split.py", ("D01",)), ("compare.py", ("D04",))],
+        )
+        self.patch_file("remove", "compare.py", "delete")
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=current)
+        remaining = self.call(review_id=receipt)["patch_cursor"]
+        self.assertEqual(
+            groups(self.call(patch_cursor=remaining)), [("split.py", ("D01",))]
+        )
+        revised = self.call(dict(choice("Split by site"), id=1, revision=2))
+        latest = revised["reviews"][0]["review_id"]
+        self.assertNotEqual(receipt, latest)
+        self.assertNotIn("patch_cursor", self.call(review_id=receipt))
+        self.assertIn("patch_cursor", self.call(review_id=latest))
+        self.b.forget_inputs()
+        self.assertNotIn("patch_cursor", self.call(review_id=latest))
+
+    def test_retiring_an_input_reopens_only_the_files_of_affected_choices(self):
+        self.b.tracking = True
+        self.save("score.py", "score", (2,))
+        self.save("compare.py", "compare", (4,))
+        self.save("joint.py", "both", (2, 4))
+        self.save("other.py", "other", (1, 3))
+        self.begin("chat", (3,))
+        receipt = self.call(dict(choice("Split by person"), id=1, revision=1))[
+            "reviews"
+        ][0]["review_id"]
+
+        def locations():
+            token = self.call(review_id=receipt)["patch_cursor"]
+            return groups(self.call(patch_cursor=token))
+
+        self.call(dict(id=4, revision=2, review="keep"), review_id=receipt)
+        self.assertEqual(locations(), [("score.py", ("D02",))])
+        self.call(dict(id=2, revision=2, review="retire"), review_id=receipt)
+        self.assertEqual(locations(), [("compare.py", ("D04",))])
+        self.call(dict(id=4, revision=4, review="keep"), review_id=receipt)
+        self.assertNotIn("patch_cursor", self.call(review_id=receipt))
+
+    def test_chat_file_and_record_cursors_can_share_a_large_review_page(self):
+        self.b.tracking = True
+        self.save("score.py", "score", (2,))
+        text = "Count each window once."
+        self.board.record(
+            dict(decisions=[], intents=[dict(quote=text, nodes=[2])]),
+            turn="instructions",
+            texts=(text,),
+        )
+        # Force the first dependent across the record size limit. Leave a
+        # second record for next_after_id on the same tool response.
+        with self.board.write() as db:
+            row = self.board.rows[2]
+            links = list(range(10**18, 10**18 + 420))
+            for n in links:
+                self.board.append(db, dict(self.board.rows[1], id=n))
+            value = dict(row["value"], links=links)
+            self.board.append(db, dict(row, value=value))
+        self.begin("chat", (3,))
+        receipt = self.call(dict(choice("Split by person"), id=1, revision=1))[
+            "reviews"
+        ][0]["review_id"]
+        page = self.call(review_id=receipt)
+        self.assertEqual(page["next_after_id"], 2)
+        raw = json.dumps(page, ensure_ascii=False)
+        self.assertLessEqual(len(json.dumps(raw, ensure_ascii=False).encode()), 8192)
+        detail = page["records"][0]["record_cursor"]
+        inputs = self.call(decision_cursor=page["decision_cursor"])
+        self.assertTrue(inputs["review_only"])
+        self.assertEqual(inputs["review_id"], receipt)
+        self.assertEqual([r["id"] for r in inputs["choices"]], ["D03"])
+        self.assertNotIn("patch_cursor", inputs)
+        rules = self.call(intent_cursor=page["intent_cursor"])
+        self.assertEqual(rules["review_id"], receipt)
+        self.assertEqual(rules["intents"][0]["quote"], text)
+        token = page["patch_cursor"]
+        self.assertEqual(
+            groups(self.call(patch_cursor=token)), [("score.py", ("D02",))]
+        )
+        self.assertIn("links", self.call(record_cursor=detail)["fields"])
+        self.assertEqual(
+            self.call(review_id=receipt, after_id=2)["patch_cursor"], token
+        )
+
+    def test_chat_file_paging_does_not_depend_on_the_decision_page(self):
+        self.b.tracking = True
+        last = self.chain(30)
+        names = [f"run/{n}.py" for n in range(36)]
+        self.many(names, (last,))
+        self.begin("chat", (3,))
+        receipt = self.call(dict(choice("Hold out people"), id=1, revision=1))[
+            "reviews"
+        ][0]
+        self.assertNotIn("patch_cursor", receipt)
+        first = self.call(review_id=receipt["review_id"])
+        self.assertNotIn(last, [row["id"] for row in first["records"]])
+        self.assertNotIn("past_patches", first)
+        token = first["patch_cursor"]
+        page = self.call(patch_cursor=token)
+        more = self.call(
+            review_id=receipt["review_id"], after_id=first["next_after_id"]
+        )
+        self.assertEqual(more["patch_cursor"], token)
+        found = groups(page)
+        while next_page := page.get("patch_cursor"):
+            page = self.call(patch_cursor=next_page)
+            self.assertEqual(page["review_id"], receipt["review_id"])
+            found.extend(groups(page))
+        self.assertCountEqual(found, [(name, (f"D{last:02}",)) for name in names])
+        self.assertEqual(self.c.work, (3,))
+
+    def test_rewind_expires_only_path_evidence_and_does_not_revive_it_on_text_pages(
+        self,
+    ):
+        self.save("split.py", "old")
+        tip = self.chain()
+        self.begin("read", (tip,))
+        data = self.c.project("read", 128000)["context"]
+        pages = self.c.native_pages
+        self.board.revert_turns({"old"})
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(pages, patch_cursor=data["patch_cursor"])
+        choices = list(self.walk(data, pages, "decision_cursor"))
+        self.assertFalse(any(groups(p) for p in choices))
+        updated = self.c.project("read", 128000)["context"]
+        self.assertNotIn("patch_cursor", updated)
+        self.assertEqual(updated["decision_cursor"], data["decision_cursor"])
+        self.assertFalse(
+            any(
+                groups(p)
+                for p in self.walk(updated, self.c.native_pages, "decision_cursor")
+            )
+        )
+
+    def test_map_edit_invalidates_delivered_pages_and_drops_an_old_parent(self):
+        self.many([f"old-{i}.py" for i in range(22)])
+        self.begin("read", (2,))
+        first, pages = self.c.portable_selection((2,))
+        self.board.record(dict(decisions=[dict(id=2, revision=1, depends_on=[3])]))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(pages, patch_cursor=first["patch_cursor"])
+        for data, current in self.selections():
+            self.assertNotIn("patch_cursor", data)
+            self.assertEqual(groups(data), [])
+            with self.assertRaisesRegex(ValueError, "active request"):
+                self.read(current, patch_cursor=first["patch_cursor"])
+
+    def test_portable_goal_updates_files_on_branch_write_before_advancing_work(self):
+        self.many([f"origin/{i}.py" for i in range(16)], (3,), "early")
+        self.save("validation.py", "validation", (1,))
+        tip = self.chain()
+        self.b.native = False
+        self.b.tool_config = {"command": "/adapter"}
+        self.begin("goal", (3,), project=False)
+
+        def call(decisions=None, **kwargs):
+            args = dict(decisions=decisions or [], **kwargs)
+            return asyncio.run(self.b.record(self.thread, args))
+
+        first = call(work_cursor="current")
+        old = first["decision_context"]["patch_cursor"]
+        self.assertTrue(groups(call(patch_cursor=old)))
+        self.assertEqual(call(work_cursor="current"), first)
+        with self.assertRaises(ValueError):
+            call([choice("Unrelated")], patch_cursor=old)
+        update = call(
+            [choice("Check all folds", tip)], work_cursor=first["work_cursor"]
+        )
+        current = update["decision_context"]
+        self.assertEqual(current["work"], [f"D{tip + 1}"])
+        self.assertNotIn("origin/", str(current))
+        self.assertEqual(self.c.work, (3,))
+        with self.assertRaisesRegex(ValueError, "active request"):
+            call(patch_cursor=old)
+        locations = call(patch_cursor=current["patch_cursor"])
+        self.assertEqual(groups(locations), [("validation.py", ("D01",))])
+        self.assertNotIn("work_cursor", locations)
+        self.assertEqual(self.c.work, (3,))
+        self.finish()
+        self.assertEqual(self.c.work, (tip + 1,))
+
+    def test_cursor_lifetime_and_separation_from_other_tool_calls(self):
+        self.b.tracking = True
+        self.many([f"more/{n}.py" for n in range(48)])
+        self.begin("read", (self.chain(),))
+        original = self.c.project("read", 128000)["context"]
+        token = original["patch_cursor"]
+        again = self.c.project("read", 128000, 1)["context"]
+        self.assertEqual(again["patch_cursor"], token)
+        pages = self.c.native_pages
+        args = dict(decisions=[], patch_cursor=token)
+        for invalid in (
+            dict(args, after_id=0),
+            dict(args, decisions=[choice("No write")]),
+            dict(args, decision_cursor=original["decision_cursor"]),
+            dict(args, patch_cursor=original["decision_cursor"]),
+            dict(args, patch_cursor=token + "0"),
+            dict(args, patch_cursor=token[:-1] + "1"),
+            dict(args, patch_cursor=None),
+            dict(decisions=[], review_cursor=token),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.board.record(invalid, context_pages=pages)
+        with patch("builtins.open", side_effect=AssertionError("project file read")):
+            self.assertTrue(asyncio.run(self.b.record(self.thread, args)))
+        self.steer(3)
+        with self.assertRaisesRegex(ValueError, "active request"):
+            asyncio.run(self.b.record(self.thread, args))
+        self.finish()
+        with self.assertRaisesRegex(ValueError, "active request"):
+            asyncio.run(self.b.record(self.thread, args))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,164 @@
+"""Resolve the same causal inputs for a request, a handoff and a graph write."""
+
+from dataclasses import replace
+import hashlib
+
+import agent_results
+from context_pages import packed
+from context_selector import DecisionIndex, dependency_order, dependency_schedule
+from graph import LiveParents, decision_parents, fingerprint, unfinished_reviews
+
+
+def rule_index(parents, intents):
+    """Index quote ownership without computing reply versions for every path."""
+    scoped, project = {}, []
+    for ref, item in sorted(intents.items()):
+        if item.get("project"):
+            project.append(ref)
+        for n in item.get("nodes", ()):
+            if n in parents:
+                scoped.setdefault(n, []).append(ref)
+    return DecisionIndex(parents, {}, intents=scoped, project_intents=tuple(project))
+
+
+def graph_index(
+    rows,
+    intents,
+    text_versions=None,
+    *,
+    releases=None,
+    reviews=None,
+    recoverable=None,
+    results=None,
+):
+    """Fold effective input versions over the dependency DAG in one pass."""
+    parents = decision_parents(rows)
+    direct = {n: fingerprint(row) for n, row in rows.items()}
+    review = frozenset(n for n, row in rows.items() if row.get("needs_review"))
+    rules = rule_index(parents, intents)
+    text_versions = text_versions or {}
+    tags = {
+        ref: (ref, text_versions.get(ref, item["revision"]))
+        for ref, item in intents.items()
+    }
+
+    def digest(value):
+        return hashlib.sha256(packed(value).encode()).hexdigest()[:24]
+
+    def evidence(node, refs):
+        # Adding and then releasing a rule can leave the same active quotes
+        # as before. Only a rewind should recover those earlier answers.
+        result = [tags[i] for i in refs]
+        if releases and node in releases:
+            release = releases[node]
+            result.append(("released", release.ref, release.revision))
+        return result
+
+    # A loop has one external prerequisite set. Its members must invalidate
+    # together without recursive hashing. Numeric IDs make ties deterministic.
+    shared = digest(evidence(None, rules.project_intents))
+    paths = {}
+    result_inputs = {}
+    result_bases = {}
+    result_status = {}
+    citations = {}
+    blocked = set()
+    for group in dependency_schedule(parents, sorted(parents)):
+        members = set(group)
+        inputs = []
+        for n in sorted(group):
+            row = rows[n]
+            # Binding a different measurement can change the meaning of
+            # the same wording. Keep old maps and navigation hashes stable.
+            if refs := row.get("result_refs"):
+                direct[n] = digest((direct[n], refs))
+                if n not in review and not row.get("correction"):
+                    citations[n] = agent_results.cited(row)
+            if n in review and not row.get("result_hold"):
+                if changed := row.get("review_input_change", {}).get("changed_results"):
+                    citations[n] = changed
+            inputs.append(
+                (
+                    n,
+                    direct[n],
+                    n in review,
+                    evidence(n, rules.intents.get(n, ())),
+                    [(p, paths.get(p)) for p in sorted(parents[n]) if p not in members],
+                )
+            )
+        version = "path:" + digest((shared, inputs))
+        if results:
+            if any(
+                n in review
+                or rows[n].get("correction")
+                or any(p in blocked for p in parents[n])
+                for n in group
+            ):
+                blocked.update(group)
+            else:
+                base = version
+                version = agent_results.fold(group, base, results, result_inputs)
+                if version != base:
+                    result_bases.update(dict.fromkeys(group, base))
+                for n in group:
+                    if n in results and n not in result_inputs:
+                        result_status[n] = (
+                            "withdrawn"
+                            if "withdrawn" in results[n]
+                            else "inputs_changed"
+                        )
+        for n in group:
+            paths[n] = version
+    sources = {}
+    if review:
+        sources = reviews.sources if reviews is not None else unfinished_reviews(rows)
+    return replace(
+        rules,
+        versions=direct,
+        review=review,
+        path_versions=paths,
+        review_sources=sources,
+        recoverable=recoverable or {},
+        result_inputs=result_inputs,
+        result_bases=result_bases,
+        result_status=result_status,
+        result_citations=citations,
+        project_version=shared,
+    )
+
+
+def lost_results(rows, choices, results, intents, versions, releases):
+    """Match citations to live results on strict causal predecessors.
+
+    A choice cannot depend on a report computed from itself. Accumulate
+    the cited source IDs as bits per group, before adding the group's own
+    sources. Joins and feedback loops need no per-choice graph walks.
+    """
+    parents = LiveParents(rows)
+    sources = {n: rows[n]["result_refs"]["sources"] for n in choices}
+    ids = sorted({int(p) for refs in sources.values() for p in refs})
+    # The assignment depends only on its own inputs. Avoid hashing the
+    # whole project inside a write transaction for a single early result.
+    scope = {n: rows[n] for n in dependency_order(parents, ids)}
+    index = graph_index(scope, intents, versions, releases=releases, results=results)
+    active = {
+        p: agent_results.identity(results[p]) for p in ids if p in index.result_inputs
+    }
+    if not active:
+        return {n: list(map(int, refs)) for n, refs in sources.items()}
+    bits = {p: 1 << i for i, p in enumerate(ids)}
+    missing = {}
+    covered = {}
+    for group in dependency_schedule(parents, dependency_order(parents, choices)):
+        upstream = local = 0
+        for n in group:
+            local |= bits.get(n, 0)
+            for p in parents[n]:
+                upstream |= covered.get(p, 0)
+        for n in group:
+            covered[n] = upstream | local
+            for key, version in sources.get(n, {}).items():
+                p = int(key)
+                if not upstream & bits[p] or active.get(p) != version:
+                    missing.setdefault(n, []).append(p)
+    return missing

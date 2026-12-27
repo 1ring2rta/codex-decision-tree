@@ -10,11 +10,14 @@ import termios
 import tty
 
 from bridge import ERRORS
-from completion import Completion
+from completion import Completion, FOCUS, NAME
+from keys import UP, DOWN
 from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, DELETE, RESET, fit
+from viewport import CLEAR, Viewport
 
 COMMANDS = (
-    "/decisions",
+    FOCUS,
+    NAME,
     "/decisions on",
     "/decisions off",
     "/decisions clear",
@@ -27,9 +30,12 @@ PASTE, PASTE_END = "\033[200~", "\033[201~"
 # Terminals can answer color and capability queries while the user types.
 REPLY = re.compile(r"\033(?:\]|P).*?(?:\x07|\033\\)", re.DOTALL)
 CSI = re.compile(r"\033(?:\[[0-?]*[ -/]*[@-~]|O.)")
+DEVICE_ATTRIBUTES = re.compile(r"\033\[\?[0-9;]*c")
+DEVICE_QUERY = re.compile(rb"\033\[[0-?]*[ -/]*c\Z")
 MOUSE = re.compile(r"\033\[<(\d{1,3});(\d{1,6});(\d{1,6})([Mm])")
 MOUSE_MODE = re.compile(rb"\033\[\?(1000|1002|1003|1006)([hl])")
 DISPLAY_MODE = re.compile(rb"\033\[\?(1049|2004)([hl])")
+CURSOR_MODE = re.compile(rb"\033\[\?(25|2026)([hl])")
 KEYS = {
     "\033OH": HOME,
     "\033OF": END,
@@ -47,6 +53,8 @@ KEYS = {
     "\033[1;2Z": "\033[Z",
     "\033[9u": "\t",
     "\033[127u": "\x7f",
+    "\033[1;1A": UP,
+    "\033[1;1B": DOWN,
     "\033[1;1C": RIGHT,
     "\033[1;1D": LEFT,
 }
@@ -63,7 +71,7 @@ def emit(fd, data):
 
 
 class Terminal:
-    def __init__(self):
+    def __init__(self, *, graph_native=False):
         self.loop = asyncio.get_running_loop()
         self.done = self.loop.create_future()
         self.master = None
@@ -80,20 +88,27 @@ class Terminal:
         self.paint = b""
         self.caret = b""
         self.completion = Completion()
+        self.viewport = Viewport()
+        self.native_cursor = True
+        self.frame_cursor = None
+        self.graph_cursor_hidden = False
         self.child_alt = False
         self.released = False
         self.mode_prefix = b""
+        self.resume_prefix = None
+        self.resume_tail = b""
         self.project_size = None
         self.project_mouse = False
         self.child_mouse = set()
         self.project_lines = []
         self.background = bytearray()
         self.unknown_draft = False
+        self.history_from_empty = False
         self.native_prefix = False
         self.lines = []
         self.hint = ""
         self.pending_draw = False
-        self.panel = Panel(self.repaint)
+        self.panel = Panel(self.repaint, graph_native=graph_native)
         self.handoff = None
         self.handoff_timer = None
 
@@ -116,11 +131,15 @@ class Terminal:
         bridge = ui.bridge
         if (
             bridge.turn
+            or bridge.inputs
             or bridge.submissions
             or bridge.pending
             or bridge.questions
             or bridge.answers
+            or bridge.native_prompt
+            or bridge.side_open
             or self.mask
+            or self.unknown_draft
             or self.paste is not None
             or self.keys
             or self.queue
@@ -154,11 +173,24 @@ class Terminal:
             if self.project_mouse:
                 emit(1, self.mouse_mode(False))
             return
-        if self.panel.project:
+        if self.panel.fullscreen:
             self.draw_project(height, width)
             return
         if self.project_size:
             self.close_project()
+        if self.panel.workspace:
+            self.draw_workspace(height, width)
+            return
+        if self.viewport.top:
+            emit(
+                1,
+                self.graph_cursor(False)
+                + self.mouse_mode(False)
+                + self.viewport.resize(0, height),
+            )
+            self.size = None
+            self.paint = b""
+            self.lines = []
         side = (
             min(48, max(34, width // 3)) if self.panel.visible and width >= 100 else 0
         )
@@ -218,6 +250,52 @@ class Terminal:
         if changed or caret != self.caret or menu:
             self.present((self.frame(changed) if changed else b"") + menu, caret)
 
+    def draw_workspace(self, height, width):
+        # Leave enough of the original UI for its menus, tool output and
+        # composer. Only the child changes size. Its terminal width is intact.
+        view = self.panel.project
+        top = view.context_preview.workspace_height(view, height, width - 1)
+        child = height - top
+        size = (child, width, 0)
+        self.rail = None
+        self.overlay = False
+        self.hint = ""
+        if self.size != size or self.viewport.top != top:
+            self.present(self.viewport.resize(top, child), b"")
+            self.lines = []
+            self.size = size
+            self.completion = Completion(workspace=True)
+            termios.tcsetwinsize(self.master, (child, width))
+
+        lines = view.workspace_lines(top, width - 1, inline=not self.child_alt)
+        out = [f"\033[{i+1};1H{RESET}{line}\033[K" for i, line in enumerate(lines)]
+        changed = [
+            s for i, s in enumerate(out) if i >= len(self.lines) or self.lines[i] != s
+        ]
+        if changed:
+            self.lines = out
+            self.paint = self.frame(out)
+        if self.notice_timer:
+            self.notice_timer.cancel()
+            self.notice_timer = None
+        if self.panel.message:
+            self.notice_timer = self.loop.call_later(2.8, self.panel.notice, "")
+        focused = self.panel.captured
+        mode = self.mouse_mode(focused and view.bar is not None) + self.graph_cursor(
+            focused
+        )
+        menu = self.menu_frame()
+        if changed or mode or menu:
+            self.present(mode + (self.frame(changed) if changed else b"") + menu, b"")
+
+    def graph_cursor(self, focused):
+        if focused == self.graph_cursor_hidden:
+            return b""
+        self.graph_cursor_hidden = focused
+        if focused:
+            return b"\033[?25l"
+        return b"\033[?25h" if self.native_cursor else b""
+
     def mouse_mode(self, enabled):
         if enabled == self.project_mouse:
             return b""
@@ -235,22 +313,29 @@ class Terminal:
             self.notice_timer = None
         prefix = b""
         if self.project_size is None:
+            self.graph_cursor_hidden = False
             # Save the normal terminal including scrollback. A child using
             # its own alternate screen must instead redraw on return.
             self.own_alt = not self.child_alt
             self.redraw_chat = self.child_alt
             if self.own_alt:
                 prefix = b"\033[?1049h"
+            if self.viewport.top:
+                prefix += b"\033[r"
         if self.project_size != (height, width):
             self.panel.project.drag = None
             if self.redraw_chat:
                 # Ensure returning always triggers a real resize, including
                 # when the user resizes the window while reading the map.
-                termios.tcsetwinsize(self.master, (height - 1, self.size[1]))
+                rows = height if self.viewport.top else height - 1
+                termios.tcsetwinsize(self.master, (rows, self.size[1]))
             self.project_size = height, width
             self.project_lines = []
             prefix += b"\033[2J"
         lines = self.panel.project.render(height, width - 1)
+        if not self.panel.fullscreen:
+            # Sync can dismiss actions on a revised or retired card.
+            self.repaint()
         prefix += self.mouse_mode(self.panel.project.bar is not None)
         diff = "".join(
             f"\033[{i+1};1H{RESET}{line}"
@@ -273,6 +358,9 @@ class Terminal:
         )
         self.project_size = None
         self.project_lines = []
+        if self.viewport.top:
+            self.lines = []
+            emit(1, b"\0337" + self.viewport.margins() + b"\0338")
         if self.redraw_chat:
             self.size = None
         elif self.background:
@@ -280,8 +368,11 @@ class Terminal:
         self.background.clear()
 
     def menu_frame(self, refresh=False):
-        query = self.command if self.panel.board and not self.panel.focus else ""
-        return self.completion.draw(query, self.size[1], refresh)
+        query = self.command if self.panel.board and not self.panel.captured else ""
+        menu = self.completion.draw(query, self.size[1], refresh)
+        if menu and self.viewport.top:
+            return self.viewport.output(menu)
+        return menu
 
     def present(self, data, caret):
         # The host IME follows the terminal cursor, not a painted glyph.
@@ -313,6 +404,9 @@ class Terminal:
             data = b""
         if not data:
             self.loop.remove_reader(self.master)
+            if self.resume_tail:
+                emit(1, self.resume_tail)
+                self.resume_tail = b""
             if self.mode_prefix:
                 emit(1, self.mode_prefix)
                 self.mode_prefix = b""
@@ -326,13 +420,7 @@ class Terminal:
         if self.mode_prefix:
             data = self.mode_prefix + data
             self.mode_prefix = b""
-        start = data.rfind(b"\033", -7)
-        if start >= 0 and (
-            b"\033[?1049".startswith(data[start:])
-            or b"\033[?2004".startswith(data[start:])
-        ):
-            self.mode_prefix = data[start:]
-            data = data[:start]
+        data, self.mode_prefix = self.viewport.split(data)
         if b"\033[?1049" in data or b"\033[?2004" in data:
             offset = 0
             for match in DISPLAY_MODE.finditer(data):
@@ -358,6 +446,10 @@ class Terminal:
         if self.released:
             return
         self.released = True
+        self.frame_cursor = None
+        if self.graph_cursor_hidden:
+            self.graph_cursor_hidden = False
+            emit(1, b"\033[?25h")
         if self.project_size:
             if self.own_alt:
                 self.close_project()
@@ -371,6 +463,8 @@ class Terminal:
         if inline and self.size:
             height, cols, _ = self.size
             cleanup = self.completion.draw("", cols)
+            if self.viewport.top:
+                cleanup = self.viewport.output(cleanup)
             if self.paint and self.rail:
                 column, count = self.rail
                 cleanup += self.frame(
@@ -379,6 +473,9 @@ class Terminal:
                 )
             elif self.hint:
                 cleanup += self.frame([f"\033[{height};1H\033[0m\033[{cols-1}X"])
+        if self.viewport.top:
+            cleanup += self.mouse_mode(False) + self.viewport.release(inline)
+            self.size = None
         if cleanup or self.caret:
             self.present(cleanup, b"")
         self.lines = []
@@ -387,6 +484,19 @@ class Terminal:
 
     def forward(self, data):
         if self.released:
+            if prefix := self.resume_prefix:
+                data = self.resume_tail + data
+                self.resume_tail = b""
+                data = data.replace(prefix, self.resume_command)
+                # The reconnect command may span two PTY reads.
+                for size in range(min(len(data), len(prefix) - 1), 0, -1):
+                    if data.endswith(prefix[:size]):
+                        # The final c of CSI c is not the start of "codex".
+                        # Codex waits for the terminal's reply before exiting.
+                        if size == 1 and DEVICE_QUERY.search(data):
+                            break
+                        self.resume_tail, data = data[-size:], data[:-size]
+                        break
             emit(1, data)
             return
         if self.project_size:
@@ -411,7 +521,25 @@ class Terminal:
             return
         self.relay_output(data)
 
+    def observe_cursor(self, data):
+        # A synchronized redraw (?2026) may hide the cursor across several
+        # PTY reads. Only the completed frame tells us if a picker is open.
+        for mode, state in CURSOR_MODE.findall(data):
+            enabled = state == b"h"
+            if mode == b"2026":
+                if enabled:
+                    if self.frame_cursor is None:
+                        self.frame_cursor = self.native_cursor
+                elif self.frame_cursor is not None:
+                    self.native_cursor, self.frame_cursor = self.frame_cursor, None
+            elif self.frame_cursor is None:
+                self.native_cursor = enabled
+            else:
+                self.frame_cursor = enabled
+
     def relay_output(self, data):
+        if self.panel.graph_native and b"\033[?2" in data:
+            self.observe_cursor(data)
         if b"\033[?100" in data:
             for mode, state in MOUSE_MODE.findall(data):
                 if state == b"h":
@@ -421,14 +549,36 @@ class Terminal:
         if self.size and (
             self.completion.edge is None or self.command or b"\x1b[?25h" in data
         ):
-            self.completion.observe(data, self.size[0], bool(self.command))
-        if self.paint:
+            column = self.completion.observe(
+                data, self.size[0], bool(self.command), inline=not self.child_alt
+            )
+            if self.history_from_empty and column is not None:
+                # With no history Codex echoes the original cursor. A recall
+                # can paint that same cursor first, then the end of the text.
+                self.unknown_draft = column != 3
+                if self.unknown_draft:
+                    self.history_from_empty = False
+        if self.unknown_draft and self.completion.empty_prompt(data):
+            # A history walk can end on the empty prompt without any input
+            # text travelling through this process. Home alone is ambiguous.
+            self.unknown_draft = False
+            self.mask.clear()
+            self.left = 0
+        if self.viewport.top:
+            data = self.viewport.output(data)
+            if b"J" in data and CLEAR.search(data):
+                data += self.paint
+        elif self.paint:
             if self.size[2] and not self.hint and not self.overlay and b"K" in data:
                 data = EOL.sub(self.bound_erase, data)
             if self.hint or self.overlay or ERASE.search(data):
                 data += self.paint
         if self.size and (self.command or self.completion.painted):
             data += self.menu_frame(refresh=True)
+        if self.graph_cursor_hidden:
+            # Keep the native cursor position for DSR and for Esc. Only its
+            # visibility changes while the upper pane owns the keyboard.
+            data = data.replace(b"\033[?25h", b"")
         self.present(data, self.caret)
 
     def send(self, s):
@@ -458,7 +608,11 @@ class Terminal:
 
     @property
     def command(self):
-        if len(self.mask) <= COMMAND_LIMIT and self.mask.startswith(b"/"):
+        if (
+            not self.unknown_draft
+            and len(self.mask) <= COMMAND_LIMIT
+            and self.mask.startswith(b"/")
+        ):
             return self.mask.decode("ascii")
         return ""
 
@@ -470,6 +624,7 @@ class Terminal:
             and not self.unknown_draft
             and self.completion.column in (None, 3)
             and self.panel.visible
+            and not self.panel.workspace
         ):
             try:
                 self.panel.board.refresh()
@@ -494,7 +649,10 @@ class Terminal:
         elif key == "\x15":
             del self.mask[: self.left]
             self.left = 0
-            self.unknown_draft = False
+            # Ctrl+U can leave a suffix in a recalled draft. Wait for the
+            # prompt repaint when native cursor tracking is available.
+            if self.completion.column is None:
+                self.unknown_draft = False
         elif key == "\x17" and self.left:
             # Ctrl-W deletes the word left of the cursor.
             end = self.left
@@ -506,30 +664,68 @@ class Terminal:
         elif key in (ENTER, "\x03", "\t"):
             self.mask.clear()
             self.left = 0
+            self.completion.reset_prompt()
             self.unknown_draft = key == "\t"
-        elif key in ("\033[A", "\033[B", "\x10", "\x0e"):
+        elif key in (UP, DOWN, "\x10", "\x0e") and not self.command:
+            self.completion.reset_prompt()
+            self.history_from_empty = not self.mask and not self.unknown_draft
             self.unknown_draft = True
         elif key.isprintable():
             self.track_text(key)
         self.send(raw)
 
     def handle(self, raw):
-        if self.project_mouse and raw.startswith("\033[<"):
+        if (self.project_mouse or self.viewport.top) and raw.startswith("\033[<"):
             match = MOUSE.fullmatch(raw)
             if match and self.panel.project:
-                self.panel.project.mouse(
-                    int(match[1]), int(match[2]) - 1, int(match[3]) - 1, match[4] == "m"
-                )
+                if (
+                    self.viewport.top
+                    and not self.project_size
+                    and int(match[3]) > self.viewport.top
+                ):
+                    if self.child_mouse or not self.project_mouse:
+                        self.send(
+                            f"\033[<{match[1]};{match[2]};{int(match[3])-self.viewport.top}{match[4]}"
+                        )
+                    return
+                if self.panel.captured:
+                    self.panel.project.mouse(
+                        int(match[1]),
+                        int(match[2]) - 1,
+                        int(match[3]) - 1,
+                        match[4] == "m",
+                    )
             return
         # Terminal replies belong to the child even when the sidebar has focus.
         if raw.startswith(ESC + "[") and raw[-1] in "RcnyIO":
-            self.send(raw)
+            # Codex can restore line editing before the last device query
+            # returns. Writing that reply to the PTY prints it over the exit
+            # report. Keep forwarding replies to any active raw-mode app.
+            if self.released and DEVICE_ATTRIBUTES.fullmatch(raw):
+                if self.master is None:
+                    return
+                try:
+                    mode = termios.tcgetattr(self.master)[3]
+                except (termios.error, OSError):
+                    return
+                if mode & termios.ICANON and mode & termios.ECHO:
+                    return
+            self.send(self.viewport.reply(raw))
             return
         key = KEYS.get(raw, raw)
+        self.history_from_empty = False
+        if self.panel.side_open:
+            # Side and main can both have a parked draft. Wait for an
+            # observed empty composer before accepting another local command.
+            self.unknown_draft = True
+            self.native_prefix = False
+            self.completion.reset_prompt()
+            self.send(raw)
+            return
         if self.panel.stock_requested:
             self.chat(raw, key)
             return
-        if self.panel.focus:
+        if self.panel.captured:
             self.panel.key(key)
             return
         # The native workspace leader owns the next stroke, including Right.
@@ -539,6 +735,9 @@ class Terminal:
             return
         if self.hint:
             self.panel.notice("")
+        if self.panel.workspace and self.panel.bridge.native_prompt:
+            self.send(raw)
+            return
         if self.panel.board and self.command and self.completion.handle(self, key):
             self.repaint()
             return
@@ -548,6 +747,10 @@ class Terminal:
             if name in COMMANDS:
                 self.submit_command(name.partition(" ")[2])
                 return
+        if self.panel.workspace and not self.native_cursor and not self.mask:
+            # Native pickers (e.g. /model) hide the composer cursor.
+            self.send(raw)
+            return
         self.chat(raw, key)
         if self.panel.board and (self.command or self.completion.painted):
             self.repaint()
@@ -594,7 +797,10 @@ class Terminal:
                     break
                 pasted, _, self.keys = self.paste.partition(PASTE_END)
                 self.paste = None
-                if self.panel.focus:
+                self.history_from_empty = False
+                if self.panel.native_input:
+                    self.send(PASTE + pasted + PASTE_END)
+                elif self.panel.captured:
                     if not self.panel.dialog:
                         self.panel.key(" ".join(pasted.splitlines()))
                 else:
@@ -622,7 +828,8 @@ class Terminal:
                     return
             elif (
                 (self.panel.editing and not self.panel.options)
-                or (not self.panel.focus and self.left and not self.native_prefix)
+                or self.panel.native_input
+                or (not self.panel.captured and self.left and not self.native_prefix)
             ) and raw.isprintable():
                 # Batch ordinary typing and large unbracketed pastes.
                 raw = re.match(r"[^\x00-\x1f\x7f]+", self.keys)[0]
@@ -702,6 +909,8 @@ class Terminal:
             self.master = None
             try:
                 if self.child_alt:
+                    if self.viewport.top:
+                        emit(1, self.viewport.release(inline=False))
                     emit(1, b"\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1049l")
                 elif not self.released:
                     if self.project_size and self.own_alt:

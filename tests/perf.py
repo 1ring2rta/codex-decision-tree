@@ -99,7 +99,7 @@ trust_level="trusted"
             if kind == "on":
                 os.write(fd, b"/decisions on\r")
                 m = drain(0.6)
-                assert b"Decisions" in m, m[-500:]
+                assert b"Project graph" in m, m[-500:]
             before, pss = usage()
             idle = drain(1)
             ticks = usage()[0] - before

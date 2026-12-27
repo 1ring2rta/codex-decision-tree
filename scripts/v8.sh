@@ -11,7 +11,7 @@ test "$(wc -l <"$RUNNER_TEMP/pins")" = 2
 (
 cd "$RUNNER_TEMP"
 while read -r hash file; do
-  if ! echo "$hash  $file" | sha256sum --check --status; then
+  if [[ ! -f "$file" ]] || ! echo "$hash  $file" | sha256sum --check --status; then
     curl --fail --silent --show-error --location --retry 3 "https://github.com/openai/codex/releases/download/rusty-v8-v${version}/$file" -o "$file"
   fi
 done < pins

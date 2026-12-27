@@ -36,7 +36,8 @@ def main():
             bypass=False,
             tty=True,
             home="/tmp/test home",
-            command=entry
+            command=entry,
+            forwarded=None,
         ):
             env = dict(PATH="/usr/bin:/bin", CODEX_HOME=str(home))
             if bypass:
@@ -60,7 +61,8 @@ def main():
                 out = subprocess.check_output(
                     [command, *args], env=env, text=True
                 ).splitlines()
-            assert out == [expected, env["CODEX_HOME"], *args], (args, out)
+            argv = args if forwarded is None else forwarded
+            assert out == [expected, env["CODEX_HOME"], *argv], (args, out)
 
         check("plugin")
         one = "99999999-1234-4432-9988-bef000000001"
@@ -70,8 +72,31 @@ def main():
         mark.parent.mkdir(parents=True)
         mark.touch()
         check("stock", "resume", one, home=store)
+        check("stock", "--no-daemon", "resume", one, home=store)
         check("stock", "-m", "test", "resume", one, "Continue draft", home=store)
         check("plugin", "resume", two, home=store)
+        for thread, host in [(one, "stock"), (two, "plugin")]:
+            check(
+                host,
+                "--at",
+                thread + "/D17+C02",
+                home=store,
+                command=binary / "codex-decision-tree",
+                forwarded=["resume", thread],
+            )
+        for address in (
+            "D01",
+            one + "/D01;ls",
+            one + "/D02+D0",
+            one + "/D01+C01+D01",
+            one + "/" + "+".join(f"D{n:02}" for n in range(1, 10)),
+        ):
+            bad = subprocess.run(
+                [binary / "codex-decision-tree", "--at", address],
+                capture_output=True,
+                env=dict(PATH="/usr/bin:/bin", CODEX_HOME=str(store)),
+            )
+            assert bad.returncode == 2 and b"Usage:" in bad.stderr, address
         check(
             "plugin", "resume", one, home=store, command=binary / "codex-decision-tree"
         )

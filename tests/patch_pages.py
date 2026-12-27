@@ -1,0 +1,184 @@
+"""Open the correct working file after compaction and resume, with no path in chat."""
+
+import json
+import re
+import shlex
+import sys
+from threading import Event
+from unittest.mock import patch
+from uuid import uuid4
+
+import implementation as project
+from long_project import compact, decision
+from reconnect import saved
+import terminal as tui
+from workspace import context, graph
+
+
+CHECK = "Check the validation settings."
+EXTRA = "Add the per-fold summaries."
+SUMMARIES = 24
+DONE = Event()
+
+
+def chain():
+    parent = 1
+    for batch in range(4):
+        entries = []
+        for n in range(5 + batch * 12, 17 + batch * 12):
+            entries.append(
+                decision(
+                    f"Record validation check #{n}. Use separate folds for different "
+                    "participants. Keep the exact fold assignments for all seven partitions "
+                    "and list every missing label before computing the pooled result. "
+                    "Include all sensor windows.",
+                    parent,
+                )
+            )
+            parent = n
+        yield f"Add validation checks for batch {batch + 1}.", dict(decisions=entries)
+
+
+STAGES = dict(chain())
+
+
+def read(first, stale):
+    """Use only information delivered to the provider to discover the path."""
+    data = context(first)
+    assert "settings.py" not in json.dumps(first["input"])
+    assert data["patch_cursor"] != stale
+    assert ("decision_cursor" not in data) == files_only
+    assert data["work"] == (["D01"] if files_only else ["D52"])
+    rejected = yield tui.record_call(
+        first, str(len(tui.requests)), dict(decisions=[], patch_cursor=stale)
+    )
+    assert "patch_cursor" in tui.record_result(rejected)["error"]
+    current = rejected
+    field = "patch_cursor" if files_only else "decision_cursor"
+    locations = list(data.get("past_patches", ()))
+    choices = {r["id"] for r in data["choices"] if "decision" in r}
+    visited = set()
+    while token := data.get(field):
+        assert token not in visited and len(visited) < 10
+        visited.add(token)
+        current = yield tui.record_call(
+            current, str(len(tui.requests)), dict(decisions=[], **{field: token})
+        )
+        data = tui.record_result(current)
+        assert "error" not in data, data
+        assert "cohort.md" not in str(data)
+        page = {row["id"] for row in data.get("choices", ())}
+        assert page.isdisjoint(choices)
+        choices.update(page)
+        if "D01" in page:
+            assert project.paths(data)["D01"].endswith("/settings.py")
+        locations.extend(data.get("past_patches", ()))
+    assert len(visited) >= 2
+    expected = {"D01"} if files_only else {"D01", *(f"D{n:02}" for n in range(5, 53))}
+    assert choices == expected
+    assert all(row["nodes"] == ["D01"] for row in locations)
+    paths = {row["path"] for row in locations}
+    assert len(paths) == len(locations) == (SUMMARIES + 1 if files_only else 1)
+    (settings,) = [p for p in paths if p.endswith("/settings.py")]
+    assert re.fullmatch(r"case_[a-f0-9]{8}/settings[.]py", settings)
+    request = yield project.tool(
+        current, "exec_command", shlex.join(["cat", "--", settings])
+    )
+    assert project.BEFORE in project.output(request)
+    assert stamp in project.output(request)
+    assert stamp not in json.dumps(first["input"])
+    print(
+        f"Choices {len(choices)}, locations {len(paths)}, {field} pages {len(visited)}. "
+        "Verified the current settings on disk.",
+        flush=True,
+    )
+    DONE.set()
+
+
+class Provider(project.Provider):
+    def reader(self, text, request):
+        if text == CHECK:
+            return read(request, self.stale)
+
+    def reply(self, request):
+        if not tui.active(request) or not request.get("tools"):
+            return super().reply(request)
+        item = request["input"][-1]
+        text = item["content"][0]["text"] if item.get("role") == "user" else None
+        if text in STAGES:
+            tui.requests.append(request)
+            return tui.record_call(request, str(len(tui.requests)), STAGES[text])
+        if text == EXTRA:
+            tui.requests.append(request)
+            files = "".join(
+                f"*** Add File: {self.folder}/fold_{n}.txt\n+Fold {n}\n"
+                for n in range(SUMMARIES)
+            )
+            return project.tool(
+                request, "apply_patch", f"*** Begin Patch\n{files}*** End Patch\n"
+            )
+        if reader := self.reader(text, request):
+            tui.requests.append(request)
+            self.server.reader = reader
+            return next(self.server.reader)
+        if getattr(self.server, "reader", None):
+            tui.requests.append(request)
+            try:
+                return self.server.reader.send(request)
+            except StopIteration:
+                self.server.reader = None
+                return "Local response " + str(len(tui.requests))
+        return super().reply(request)
+
+
+def prepare(*, summaries=False):
+    folder = project.start_project()
+    for card in ("D03", "D01"):
+        project.select(card)
+        project.send(project.BUILD, 2)
+    direct = context(project.send("Check the split."))
+    assert project.paths(direct) == {"D01": folder.name + "/settings.py"}
+    if summaries:
+        project.send(EXTRA, 2)
+        tip = 1
+    else:
+        for prompt, tip in zip(STAGES, (16, 28, 40, 52), strict=True):
+            project.send(prompt, 2)
+            assert "error" not in tui.record_result()
+            tui.wait_for(f"Working · D{tip:02}")
+    return folder, tip
+
+
+def run():
+    folder, tip = prepare(summaries=files_only)
+    before = context(project.send("Prepare the fold report."))
+    Provider.stale = before["patch_cursor"]
+    assert "/settings.py" not in json.dumps(before)
+    compact()
+    (thread,) = (tui.home / "decisions").iterdir()
+    tui.check_exit()
+    tui.tmux("kill-session", "-t", "test")
+    # A local change made while Codex is closed cannot come from the old transcript.
+    with (folder / "settings.py").open("a") as stream:
+        stream.write(f"# {stamp}\n")
+    tui.start("resume", thread.name)
+    graph()
+    tui.wait_for(f"Working · D{tip:02}")
+    tui.send(CHECK)
+    assert DONE.wait(25), "The provider did not verify the current file"
+    tui.wait_for("Local response " + str(len(tui.requests)))
+    assert saved(thread) == [tip]
+    assert Provider.stale not in tui.screen()
+    tui.check_exit()
+    print(
+        "PASS  retrieved the split implementation without changing the working position"
+    )
+
+
+if __name__ == "__main__":
+    stamp = uuid4().hex
+    files_only = "--files-only" in sys.argv
+    if files_only:
+        sys.argv.remove("--files-only")
+    with patch.object(tui, "Provider", Provider):
+        tui.run(run, patches=True)

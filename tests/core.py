@@ -1,9 +1,15 @@
 """Fast regressions for persistence, thread boundaries, relay and terminal painting."""
 
+from concurrent.futures import ThreadPoolExecutor
+import asyncio
+import gc
+import os
 from pathlib import Path
 import json
 import sqlite3
 import sys
+import termios
+import tty
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -167,6 +173,19 @@ class TestBoard(unittest.TestCase):
         self.assertFalse(self.board.organize)
         self.assertEqual(len(self.board.rows), 2)
 
+    def test_trial_reader_can_return_from_worker_to_ui(self):
+        self.board.toggle(True)
+        self.board.record({"decisions": [CHOICE]})
+        with patch.object(sys, "unraisablehook") as unraisable:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                preview = worker.submit(Board, self.home, self.thread).result()
+            self.board.correct(self.board.rows[1], "Use JSON")
+            preview.refresh()
+            self.assertEqual(preview.rows[1]["value"]["decision"], "Use JSON")
+            del preview
+            gc.collect()
+            unraisable.assert_not_called()
+
     def test_legacy_and_concurrent_edits(self):
         self.assertFalse(self.board.path.exists())
         self.board.path.mkdir(parents=True)
@@ -263,11 +282,16 @@ class TestBoard(unittest.TestCase):
     def test_choice_and_correction_contract(self):
         self.board.toggle(True)
         schema = TOOL["inputSchema"]["properties"]["decisions"]["items"]
-        choice, correction, review, metadata = schema["anyOf"]
+        choice, correction, review, reconnect, metadata = schema["anyOf"]
         self.assertEqual(set(metadata["required"]), {"id", "revision"})
         self.assertIn("links", metadata["properties"])
         self.assertIn("key", metadata["properties"])
         self.assertEqual(set(review["required"]), {"id", "revision", "review"})
+        self.assertEqual(
+            set(reconnect["required"]), {"id", "revision", "review", "depends_on"}
+        )
+        self.assertEqual(reconnect["properties"]["review"]["enum"], ["keep"])
+        self.assertNotIn("depends_on", review["properties"])
         self.assertIn("depends_on", choice["properties"])
         self.assertNotIn("depends_on", choice["required"])
         self.assertEqual(set(choice["required"]), {"decision", "reason", "impact"})
@@ -353,6 +377,94 @@ class TestBoard(unittest.TestCase):
             len(self.board.record({"decisions": [], "after_id": 12})["records"]), 4
         )
 
+    def test_thread_tool_keeps_client_overrides(self):
+        bridge = Bridge(self.home, Mock())
+        tool = bridge.tool_config = {"command": "/adapter", "args": ["tool.sock"]}
+        bridge.writer = Mock()
+        bridge.writer.write.side_effect = lambda raw: bridge.server(
+            encode(dict(id=json.loads(raw)["id"], result=dict(config={})))
+        )
+        other = {"command": "/existing", "enabled": False}
+        for method, config, expected in (
+            ("thread/start", None, {"mcp_servers.codex_decisions": tool}),
+            (
+                "thread/resume",
+                {"mcp_servers.codex_tui": other, "model": "demo"},
+                {
+                    "mcp_servers.codex_tui": other,
+                    "mcp_servers.codex_decisions": tool,
+                    "model": "demo",
+                },
+            ),
+            (
+                "thread/fork",
+                {"mcp_servers": {"existing": other}},
+                {"mcp_servers": {"existing": other, "codex_decisions": tool}},
+            ),
+        ):
+            with self.subTest(method=method):
+                params = dict(threadSource="user", config=config, cwd="/project")
+                if method != "thread/start":
+                    params["threadId"] = self.thread
+                raw = encode(dict(method=method, id=0, params=params))
+                self.assertEqual(
+                    json.loads(asyncio.run(bridge.from_client(raw)))["params"],
+                    dict(params, config=expected),
+                )
+        self.assertEqual(bridge.writer.write.call_count, 3)
+        bridge.writer.write.reset_mock()
+        for config in (
+            {"mcp_servers.codex_decisions": other},
+            {"mcp_servers.codex_decisions.enabled": False},
+            {"mcp_servers": {"codex_decisions": other}},
+            {"mcp_servers": None},
+        ):
+            raw = encode(dict(method="thread/start", id=1, params=dict(config=config)))
+            self.assertEqual(asyncio.run(bridge.from_client(raw)), raw)
+            self.assertTrue(bridge.pending[1].read_only)
+        bridge.writer.write.assert_not_called()
+
+    def test_background_open_never_claims_the_foreground_or_tool(self):
+        bridge = Bridge(self.home, Mock())
+        bridge.tool_config = {"command": "/adapter"}
+        bridge.client(encode(dict(id=0, method="thread/start", params={})))
+        for method, req, params in (
+            ("thread/start", 1, {"ephemeral": True}),
+            ("thread/start", 2, {"threadSource": "thread_title"}),
+            ("thread/start", 3, {"threadSource": "guardian_review"}),
+            ("thread/start", 4, {"isolatedDynamicTools": True}),
+            ("thread/fork", 5, {"threadSource": "tui_side_chat"}),
+            ("thread/fork", 6, {"attachToSource": True}),
+            ("thread/start", "tui-dynamic-a", {"threadSource": "user"}),
+            ("thread/fork", "tui-dynamic-b", {"beforeTurnId": "latest"}),
+            ("thread/resume", "tui-dynamic-c", {"threadId": str(uuid4())}),
+        ):
+            with self.subTest(method=method, req=req):
+                raw = encode(dict(id=req, method=method, params=params))
+                self.assertEqual(bridge.client(raw), raw)
+                self.assertEqual(list(bridge.pending), [0])
+                result = dict(thread=dict(id=str(uuid4())))
+                self.assertTrue(bridge.server(encode(dict(id=req, result=result))))
+                self.assertIsNone(bridge.board)
+        bridge.server(encode(dict(id=0, result=dict(thread=dict(id=self.thread)))))
+        self.assertEqual(bridge.board.thread, self.thread)
+        bridge.board.toggle(True)
+        for hints in (
+            dict(attachedToThreadId=self.thread),
+            dict(threadSource="tui_side_chat"),
+            dict(ephemeral=True),
+        ):
+            child = str(uuid4())
+            request = dict(
+                id=1, method="thread/fork", params=dict(threadId=self.thread)
+            )
+            bridge.client(encode(request))
+            result = dict(thread=dict(id=child, **hints))
+            self.assertTrue(bridge.server(encode(dict(id=1, result=result))))
+            self.assertFalse(bridge.pending)
+            self.assertEqual(bridge.board.thread, self.thread)
+            self.assertFalse((self.home / "decisions" / child).exists())
+
     def test_relay(self):
         bridge = Bridge(self.home, Mock())
         bridge.client(
@@ -377,9 +489,12 @@ class TestBoard(unittest.TestCase):
         attached = json.loads(bridge.client(raw))["params"]["additionalContext"]
         self.assertEqual(attached["other"], context["other"])
         self.assertIn("codex_decisions", attached)
-        self.assertEqual(attached["codex_decisions"]["value"], RULES + "\n" + ORGANIZE)
+        self.assertEqual(attached["codex_decisions"]["value"], RULES)
+        self.assertTrue(bridge.board.organize)
+        params["input"] = [dict(type="text", text="Organize the project")]
+        raw = encode(dict(id=3, method="turn/start", params=params))
         second = json.loads(bridge.client(raw))["params"]["additionalContext"]
-        self.assertEqual(second["codex_decisions"]["value"], RULES)
+        self.assertEqual(second["codex_decisions"]["value"], RULES + "\n" + ORGANIZE)
         self.assertNotIn(
             "codex_decisions",
             json.loads(
@@ -918,10 +1033,15 @@ class TestGraph(unittest.TestCase):
         ui.key("Continue")
         ui.key(ENTER)
         msg = json.loads(bridge.writer.write.call_args.args[0])
-        event = msg["params"]["additionalContext"]["decision_event"]
+        fields = msg["params"]["additionalContext"]
+        event = fields["decision_event"]
         self.assertEqual(event["kind"], "untrusted")
-        self.assertIn("This is a response", event["value"])
-        self.assertNotIn("Private alternative", event["value"])
+        self.assertEqual(
+            json.loads(event["value"]), dict(action="ask", targets=["C01"])
+        )
+        self.assertEqual(fields["decision_context"]["kind"], "untrusted")
+        self.assertEqual(json.dumps(fields).count("This is a response"), 1)
+        self.assertNotIn("Private alternative", json.dumps(fields))
         self.assertFalse(bridge.server(encode(dict(id=msg["id"], error={"code": -1}))))
         self.assertEqual(ui.parts.items[-3]["state"], "failed")
         self.assertFalse(any(r.get("needs_review") for r in self.board.rows.values()))
@@ -945,9 +1065,16 @@ class TestGraph(unittest.TestCase):
         ui.key(ENTER)
         msg = json.loads(self.bridge.writer.write.call_args.args[0])
         self.assertEqual(msg["params"]["input"][0]["text"], "Ask C02 + C01\nCompare")
-        data = json.loads(msg["params"]["additionalContext"]["decision_event"]["value"])
-        self.assertIn("Branch A", data["also"][0]["branch"])
-        self.assertIn("Branch B", data["branch"])
+        fields = msg["params"]["additionalContext"]
+        data = json.loads(fields["decision_context"]["value"])
+        self.assertEqual(
+            json.loads(fields["decision_event"]["value"])["targets"], ["C02", "C01"]
+        )
+        self.assertEqual(
+            [card["note"] for card in data["material"]], ["Branch B", "Branch A"]
+        )
+        for note in ("Branch A", "Branch B"):
+            self.assertEqual(json.dumps(fields).count(note), 1)
         self.assertEqual(v.node, -3)
         self.assertFalse(v.picks)
         ui.parts.refresh()
@@ -1050,13 +1177,15 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(self.board.rows[6]["correction"], "Already being edited")
         self.assertFalse(self.board.rows[6]["needs_review"])
 
-    def test_later_edit_owns_overlapping_review(self):
+    def test_later_edit_takes_only_the_card_edited_directly(self):
         from impact import Impact
 
         self.board.correct(self.board.rows[3], "First edit")
         self.board.correct(self.board.rows[4], "Independent edit")
         receipt = Impact(self.ui, self.board.review_before(3))
-        self.assertEqual([r["id"] for r in receipt.pending(self.ui)], [3, 5])
+        self.assertEqual([r["id"] for r in receipt.pending(self.ui)], [3, 5, 6])
+        self.assertEqual(self.board.reviews.sources[6], 3)
+        self.assertEqual(self.board.rows[6]["revision"], 3)
         self.assertIn("D04   superseded", "".join(receipt.render(self.ui, 28, 80)))
 
     def test_graph_validity_and_atomicity(self):
@@ -1211,6 +1340,46 @@ class TestGraph(unittest.TestCase):
 
 
 class TestPaint(unittest.IsolatedAsyncioTestCase):
+    async def test_late_device_reply_after_the_child_restores_echo(self):
+        terminal = Terminal()
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        terminal.master = master
+        terminal.send = Mock()
+        normal = termios.tcgetattr(slave)
+        normal[3] |= termios.ECHO | termios.ICANON
+        termios.tcsetattr(slave, termios.TCSANOW, normal)
+        reply = "\033[?1;2;4c"
+        terminal.handle(reply)
+        terminal.send.assert_called_once_with(reply)
+
+        terminal.released = True
+        for cut in range(1, len(reply)):
+            terminal.send.reset_mock()
+            terminal.keys = reply[:cut]
+            terminal.consume()
+            terminal.keys += reply[cut:] + "\033[2;8R\033[>0;1c"
+            terminal.consume()
+            self.assertEqual(
+                [call.args[0] for call in terminal.send.call_args_list],
+                ["\033[2;8R", "\033[>0;1c"],
+            )
+        # A temporary handoff to another raw-mode app still needs replies.
+        tty.setraw(slave)
+        terminal.send.reset_mock()
+        terminal.handle(reply)
+        terminal.send.assert_called_once_with(reply)
+
+    async def test_no_terminal_mode_lookups_while_typing(self):
+        terminal = Terminal()
+        terminal.master = 99
+        terminal.send = Mock()
+        with patch("terminal.termios.tcgetattr", side_effect=AssertionError):
+            for key in ("a", "\033[?1;2c", "\033[3;4R", "\033[I"):
+                terminal.handle(key)
+                terminal.send.assert_called_with(key)
+
     async def test_exit_report_never_repaints_over_the_restored_shell(self):
         end = b"\033[?1049l\033[<u\033[?2004l\033[?1004l"
         report = b"resume thread-id\r\nToken usage: total=30\r\n"
@@ -1328,10 +1497,13 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
         term.panel.board = Mock(thread="id")
         term.panel.bridge = Mock(
             turn="busy",
+            inputs={},
             submissions={},
             pending={},
             questions={},
             answers={},
+            native_prompt=False,
+            side_open=False,
             has_history=True,
         )
         term.panel.stock_requested = True
@@ -1342,10 +1514,26 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
             term.try_stock()
             term.send.assert_not_called()
             term.panel.bridge.turn = None
+            term.panel.bridge.inputs[3] = "Submitted"
+            term.try_stock()
+            term.send.assert_not_called()
+            term.panel.bridge.inputs.clear()
             term.mask = bytearray(b"draft")
             term.try_stock()
             term.send.assert_not_called()
             term.mask.clear()
+            term.unknown_draft = True
+            term.try_stock()
+            term.send.assert_not_called()
+            term.unknown_draft = False
+            term.panel.bridge.native_prompt = True
+            term.try_stock()
+            term.send.assert_not_called()
+            term.panel.bridge.native_prompt = False
+            term.panel.bridge.side_open = True
+            term.try_stock()
+            term.send.assert_not_called()
+            term.panel.bridge.side_open = False
             term.try_stock()
             term.send.assert_called_once_with("\x04")
             self.assertEqual(term.handoff, "id")
@@ -1412,6 +1600,8 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_edits_and_terminal_replies(self):
         for keys, arg in [
+            ("/decision\r", ""),
+            ("/decision   \r", ""),
             ("/decisioms\x7f\x7fns\r", ""),
             ("/decisons\033[D\033[D\033[Di\r", ""),
             ("draft\x17/decisions  on  \r", "on"),
@@ -1434,7 +1624,9 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
             "/decisions something",
             "draft text\x17/decisions",
             "x" * 128 + " text\x17/decisions",
-            "/decision",
+            "/decision off",
+            "/decision-making",
+            "mention /decision",
         ):
             term = Terminal()
             term.send = Mock()

@@ -25,4 +25,5 @@ if [[ ! -f "$base/dist/deps/websockets/__init__.py" ]]; then
   python3 -m pip install --disable-pip-version-check --no-deps --target "$base/dist/deps" 'websockets==15.0.1'
 fi
 python3 -IS -c 'import sys; sys.path.insert(0,sys.argv[1]); from websockets.asyncio.server import unix_serve' "$base/dist/deps"
-printf 'Ready. Launch %q/bin/codex or add %q/bin to PATH.\n' "$base" "$base"
+printf 'Try the local demo with %q/bin/codex-decision-tree --demo\n' "$base"
+printf 'Start a project with %q/bin/codex-decision-tree or add %q/bin to PATH.\n' "$base" "$base"

@@ -4,9 +4,9 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from itertools import islice
 
-from actions import Actions
+from actions import Actions, BranchTarget, RemoveLink, ReviewTarget
 from board import processed
-from graph import is_key, tag
+from graph import card_ids, is_key, tag
 from panel import (
     ACCENT,
     BOLD,
@@ -28,7 +28,8 @@ from panel import (
 )
 
 from canvas import Canvas, Scrollbar, TEAL, GOLD, PURPLE, TEXT, BG, SELECTED, SKY
-from components import label
+from components import label, plain
+from compose import MAX_WORK
 from preview import ContextPreview
 
 from keys import LIST, TRANSCRIPT, PGUP, PGDN, Picker, scroll
@@ -108,6 +109,9 @@ class Project:
         # Opening a card from the sidebar is an explicit jump. A plain
         # /decisions starts at the right edge of the map.
         self.open_right = not panel.focus
+        self.browsed = panel.focus and isinstance(current, int)
+        self.preview_revision = 0
+        self.following = None
         self.bar = self.drag = None
         self.context_preview = ContextPreview()
         self.menu = None
@@ -144,6 +148,13 @@ class Project:
     def sync(self):
         self.panel.tree()
         self.graph = self.panel.graph
+        if self.panel.graph_native and self.panel.composer:
+            work = self.panel.composer.valid(self.panel.composer.work)
+            if work != self.following and not self.modal and not self.panel.focus:
+                self.following = work
+                if work and not self.browsed and not self.picks:
+                    self.select(work[0])
+                    self.browsed = False
         if self.seen == self.board.seq:
             return
         self.seen = self.board.seq
@@ -159,6 +170,7 @@ class Project:
         }
         if self.number not in self.graph.position:
             self.inspect = False
+            self.browsed = False
             self.number = next(
                 (n for n in self.graph.timeline if self.panel.candidates.get(n)), None
             )
@@ -174,7 +186,7 @@ class Project:
             self.page = 0
 
     def ask_clear(self):
-        if not self.board.rows:
+        if self.board.empty:
             raise ValueError("Nothing to clear in this thread")
         if self.panel.bridge and (
             self.panel.bridge.submissions
@@ -182,15 +194,114 @@ class Project:
             or self.panel.bridge.answers
         ):
             raise ValueError("Wait for the current request to finish")
-        self.clear_seq = self.board.seq
+        self.clear_seq = self.board.seq, self.board.input_version
         self.clear_picker = Picker(["Cancel", "Clear this chat’s map"])
 
     def select(self, n):
+        self.preview_revision += 1
+        self.browsed = True
         self.open_right = False
         self.canvas.manual_scroll = False
         self.node = n
         self.number = self.parts.root(n)
         self.page = 0
+
+    @property
+    def modal(self):
+        return bool(
+            self.panel.editing
+            or self.panel.dialog
+            or self.menu
+            or self.reading
+            or self.inspect
+            or self.help
+            or self.timeline
+            or self.clear_seq is not None
+        )
+
+    def prompt_selection(self):
+        """Snapshot the preview, leaving it in place until Codex consumes the input."""
+        if (self.browsed or self.picks) and self.node:
+            return tuple(dict.fromkeys((self.node, *self.picks)))
+
+    def open_address(self, cards):
+        """Restore an explicit, one-use preview. Never commit a partial selection."""
+        try:
+            nodes = card_ids(cards, MAX_WORK)
+        except ValueError as exc:
+            return self.panel.notice(str(exc))
+        for node in nodes:
+            if (
+                node < 0
+                and node not in self.parts.items
+                or self.parts.root(node) not in self.graph.position
+            ):
+                return self.panel.notice(f"{label(node)} unavailable · Check the graph")
+        self.select(nodes[0])
+        self.picks = dict.fromkeys(nodes[1:])
+        self.panel.repaint()
+
+    def consume_preview(self, nodes, revision):
+        # The cursor can move again while Codex waits for a tool to finish.
+        if self.preview_revision == revision and self.prompt_selection() == nodes:
+            self.picks.clear()
+            self.browsed = False
+        self.panel.repaint()
+
+    def resume_work(self):
+        """A one-off question or correction consumes the cursor preview."""
+        self.panel.focus = False
+        self.browsed = False
+        self.following = None
+        self.picks.clear()
+
+    def workspace_lines(self, height, width, *, inline=False):
+        ui = self.panel
+        ui.caret = None
+        self.sync()
+        opening = self.open_right
+        lines = self.context_preview.workspace(self, max(1, height - 1), width)
+        if opening:
+            self.browsed = False
+        if ui.captured and height <= 2:
+            # A short split can leave room for a title but no map. Keep
+            # both the focused card and the way back to chat visible.
+            card = "No active decisions"
+            if self.node:
+                text = self.canvas.body(self, self.node).replace("\n", " ")
+                card = f"{label(self.node)}  {text}"
+            if height == 1:
+                card = ("Esc  " if width < 14 else "Esc Chat  ") + card
+            lines[0] = cell(TEAL + BOLD, card, width)
+        if height == 1:
+            return lines
+        if ui.bridge.native_prompt:
+            hint = "Codex is waiting for your response below"
+        elif ui.side_open:
+            hint = "Close the side chat to use /decision"
+        elif ui.focus:
+            hint = "Esc Chat"
+            if ui.message:
+                hint += "   " + ui.message
+            elif self.node:
+                hint += "   ↑↓←→ Move   Enter Actions"
+            elif self.board.enabled and self.board.undo_cutoff is not None:
+                hint += "   Enter Restore"
+        elif ui.message:
+            hint = ui.message
+        else:
+            hint = "/decision Graph"
+            if self.board.read_only and self.node:
+                hint += "   " + self.board.read_only
+            elif self.node and (self.browsed or self.picks):
+                names = " + ".join(map(label, dict.fromkeys((self.node, *self.picks))))
+                hint += f"   Next input · {names}"
+            else:
+                hint += "   ↑↓ Inputs"
+                hint += "   Ctrl+T Chat" if inline else "   PgUp/PgDn Chat"
+        style = REVIEW if ui.message else TEAL + BOLD if ui.captured else DIM
+        lines.append(cell(style, "  " + hint, width))
+        return lines
 
     def mouse(self, button, x, y, released):
         bar = self.bar
@@ -252,12 +363,6 @@ class Project:
         if targets:
             return targets[self.link_index.get(self.node, 0) % len(targets)]
 
-    def suggested_link(self):
-        suggestions = self.graph.suggestions
-        if self.board.enabled and suggestions:
-            n = self.number if self.number in suggestions else next(iter(suggestions))
-            return n, suggestions[n]
-
     def undo(self):
         self.board.undo_clear()
         self.parts.refresh()
@@ -272,11 +377,16 @@ class Project:
                 return
             if key == "2":
                 return
-            seq, self.clear_seq = self.clear_seq, None
+            (seq, version), self.clear_seq = self.clear_seq, None
             if key in ("y", "Y") or (key == ENTER and self.clear_picker.index == 1):
-                self.board.clear(seq)
+                self.board.clear(
+                    seq, intent_version=version[0], result_version=version[1]
+                )
                 if ui.composer:
+                    ui.bridge.forget_inputs()
+                    ui.composer.drop_focus()
                     ui.composer.work = ()
+                    ui.composer.full = False
                 self.trail.clear()
                 self.link_index.clear()
                 self.start = 0
@@ -325,6 +435,12 @@ class Project:
                 return
             key = ESC
         if key in (ESC, "q"):
+            if self.timeline and ui.workspace:
+                self.timeline = False
+                return
+            if ui.workspace:
+                ui.focus = False
+                return
             ui.last_node = self.node
             ui.project = None
             ui.focus = False
@@ -337,7 +453,9 @@ class Project:
             self.act("read")
         elif key in (UP, DOWN, LEFT, RIGHT) and not self.timeline:
             if self.canvas.token != self.canvas.layout_key(self):
-                self.canvas.arrange(self, 24, 80)
+                # A burst of arrows can arrive before the next frame.
+                # Reproject the coordinates without painting a throwaway map.
+                self.canvas.prepare(self, 80, workspace=ui.workspace)
             self.canvas.move(
                 self, int(key in (UP, DOWN)), 1 if key in (RIGHT, DOWN) else -1
             )
@@ -372,14 +490,20 @@ class Project:
         """Dispatch named menu actions separately from input bytes."""
         ui, graph, n = self.panel, self.graph, self.number
         row = self.board.rows[n]
-        if isinstance(action, tuple):
-            verb, source, hint = action
-            self.board.resolve_link(source, hint, accept=verb == "add_link")
-            ui.message = (
-                f"Linked {tag(source)} ↔ {tag(hint['id'])}"
-                if verb == "add_link"
-                else "Suggestion dismissed"
+        if isinstance(action, ReviewTarget):
+            action.open(ui, at=n)
+        elif isinstance(action, BranchTarget):
+            action.open(self)
+        elif isinstance(action, RemoveLink):
+            self.board.remove_link(
+                action.source,
+                action.source_revision,
+                action.target,
+                action.target_revision,
             )
+            self.link_index.pop(action.source, None)
+            self.link_index.pop(action.target, None)
+            ui.message = f"Removed link {tag(action.source)} ↔ {tag(action.target)}"
         elif action == "trials":
             from trial_view import Alternatives
 
@@ -393,11 +517,16 @@ class Project:
         elif action in ("work", "unfocus"):
             ui.composer.use((self.node, *self.picks) if action == "work" else ())
             self.picks.clear()
+            self.browsed = False
             self.inspect = False
-            self.key(ESC)
-            ui.visible = True
+            if ui.workspace:
+                self.timeline = False
+                ui.focus = False
+            else:
+                self.key(ESC)
+                ui.visible = True
             ui.message = (
-                ("Applies next turn" if ui.bridge.turn else "")
+                ("Applies to your next input" if ui.bridge.turn else "")
                 if ui.composer.caption
                 else "Full conversation"
             )
@@ -416,8 +545,10 @@ class Project:
             self.timeline = self.inspect = False
             self.canvas.compact = not self.canvas.compact
         elif action == "unpick_all":
+            self.preview_revision += 1
             self.picks.clear()
         elif action == "pick":
+            self.preview_revision += 1
             if self.node in self.picks:
                 del self.picks[self.node]
             elif len(self.picks) >= 7:
@@ -441,20 +572,31 @@ class Project:
         elif action == "link":
             target = self.link()
             if target:
-                self.trail.append(self.node)
+                self.trail.append((self.node, None))
                 self.link_index[self.node] = self.link_index.get(self.node, 0) + 1
                 self.select(target)
             else:
                 ui.message = "No links for this decision"
         elif action == "return":
             while self.trail:
-                previous = self.trail.pop()
+                previous, preview = self.trail.pop()
                 if previous in graph.position or (
                     not self.timeline
                     and previous in self.parts.items
                     and self.parts.root(previous) in graph.position
                 ):
+                    if preview:
+                        picks, browsed = preview
+                        if any(
+                            (p < 0 and p not in self.parts.items)
+                            or self.parts.root(p) not in graph.position
+                            for p in picks
+                        ):
+                            continue
+                        self.picks = dict.fromkeys(picks)
                     self.select(previous)
+                    if preview:
+                        self.browsed = browsed
                     return
             ui.message = "No earlier jump"
         elif action == "next":
@@ -480,8 +622,12 @@ class Project:
                 else "Key status set by you"
             )
         elif action == "accept" and self.node > 0 and n in ui.candidates:
-            self.board.change(row, aligned=True, processed=True, needs_review=False)
+            accepted = self.board.change(
+                row, aligned=True, processed=True, needs_review=False
+            )
             ui.message = f"{tag(n)} accepted locally"
+            if accepted.get("review_span") != row.get("review_span"):
+                ui.message += f" · {len(self.board.reviews.pending(n))} to review"
 
     def path(self, height, width):
         graph = self.graph
@@ -565,28 +711,26 @@ class Project:
         if group:
             lines.append((DIM, group))
         lines += [(BOLD, line) for line in prose(val["decision"], width)]
+        if self.inspect and ui.composer and self.board.intents:
+            for ref in ui.composer.intent_refs((n,)):
+                item = self.board.intents[ref]
+                scope = "Project" if item.get("project") else ids(item["nodes"])
+                lines.extend([("", ""), (TEAL, f"USER INTENT   I{ref:02} · {scope}")])
+                for text in plain(item["quote"]).splitlines():
+                    lines.extend((TEXT, line) for line in prose(text, width))
         affected = ui.affected(n)
-        for label, value in (
+        for heading, value in (
             ("WHY", val["reason"]),
             ("IMPACT", val["impact"]),
             ("DEPENDS ON", ids(self.graph.parents[n])),
             ("AFFECTS", ids(affected)),
             ("DERIVED FROM", ids(self.graph.origins[n])),
             ("LED TO", ids(self.graph.derived.get(n, ()))),
-            (
-                "RELATED",
-                ids(
-                    list(
-                        dict.fromkeys(
-                            self.graph.references[n] + self.graph.backlinks.get(n, [])
-                        )
-                    )
-                ),
-            ),
+            ("RELATED", ids(self.graph.related(n))),
         ):
             if value:
                 lines.extend(
-                    [("", ""), (PURPLE if label == "RELATED" else TEAL, label)]
+                    [("", ""), (PURPLE if heading == "RELATED" else TEAL, heading)]
                 )
                 lines.extend((TEXT, line) for line in prose(value, width))
         if self.timeline and self.graph.key_path and height - len(lines) >= 5:
@@ -751,15 +895,6 @@ class Project:
         )
         status = (summary + "    " if width >= 85 else "") + state + "  "
         line(ACCENT, pair(heading, status, width))
-        if height >= 12 and not (
-            self.menu or ui.editing or self.clear_seq is not None or self.help
-        ):
-            if proposal := self.suggested_link():
-                source, hint = proposal
-                line(
-                    SKY,
-                    f"  Suggested link  {tag(source)} ↔ {tag(hint['id'])}   Enter → Review link   {hint['reason']}",
-                )
         if height >= 17 and size and not (self.menu and width < 76):
             if self.timeline:
                 line(
@@ -786,11 +921,13 @@ class Project:
         line(RULE, "─" * width)
         footer = []
         if self.clear_seq is not None:
+            subject = (
+                f"{len(self.board.rows)} decisions, their components and saved user intent"
+                if self.board.rows
+                else "project requirements and withdrawal notices"
+            )
             footer = [
-                (
-                    REVIEW,
-                    f"  Clear {len(self.board.rows)} decisions and their components in this thread?",
-                ),
+                (REVIEW, f"  Clear {subject} in this thread?"),
                 *(
                     (SELECTED if selected else TEXT, "  " + prefix + title)
                     for selected, prefix, title in self.clear_picker.visible(2)
@@ -860,7 +997,9 @@ class Project:
                                 f"    └─ +{len(routes)-2}   More actions → Explore alternatives",
                             )
                         )
-            if not size:
+            if not size and self.board.read_only:
+                footer.append((ACCENT, "  Esc Back"))
+            elif not size:
                 action = (
                     "Turn on tracking"
                     if not self.board.enabled
@@ -981,8 +1120,12 @@ class Project:
                 ),
                 "Inputs sit left, results right. Columns count hops from the selected card.",
                 "Solid arrows add context. Dashed arrows show origins.",
-                "Review a suggested link to add it locally or dismiss it.",
-                "Preview follows the cursor. Only Work from here changes the working position.",
+                "Related links appear automatically. Remove one under More actions.",
+                (
+                    "Select a card, press Esc, then type in Codex. Sending the prompt commits the preview."
+                    if ui.workspace
+                    else "Preview follows the cursor. Only Work from here changes the working position."
+                ),
                 "History counts estimate indexed replies. User input and tools stay.",
                 "Edit decision sends a correction. Accept locally sends nothing.",
                 "More actions adds notes, selects cards and changes key marks.",
@@ -1052,7 +1195,9 @@ class Project:
                     out.extend(self.detail(extra - 1, width))
         elif room > 0:
             line(BOLD, "  No active decisions")
-            if not self.board.enabled:
+            if self.board.read_only:
+                prompt = self.board.read_only
+            elif not self.board.enabled:
                 prompt = "Track choices that shape your project. Turning this on sends no message."
             elif self.board.undo_cutoff is not None:
                 prompt = "Restore the cleared map or return to chat to start fresh."

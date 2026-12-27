@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 
 from bridge import ERRORS
+from components import plain
 from graph import label, tag
 from impact import Page, Impact
 from keys import Picker, ESC, ENTER
@@ -144,6 +145,8 @@ class Launch(Page):
             yield "", "Resume in " + str(t.tree)
         else:
             yield "", "Start from committed HEAD in a detached Git worktree. Uncommitted edits, chat history and goals stay here."
+        if not (t.data.get("thread") or t.data.get("draft")):
+            yield DIM, "The trial inherits current project constraints and those on the selected paths. Later edits stay in each checkout."
         yield DIM, "Use the normal Codex prompt there. Commit changes you want to merge, then exit the trial."
         yield ACCENT, "Run from the target Git repository with the same CODEX_HOME"
         yield BOLD, "codex-decision-tree --trial " + t.token
@@ -226,6 +229,23 @@ class MergePage(Page):
         p = self.plan
         yield BOLD, str(p.repo)
         yield DIM, f"Trial {p.base[:12]} → {p.tip[:12]}   ·   Original {p.original[:12]}"
+        yield ACCENT, "Review from   " + cards(p.trial.data["nodes"])
+        if p.outdated:
+            extra = len(p.outdated) - 8
+            more = f"  (+{extra} more)" if extra > 0 else ""
+            yield REVIEW, "Outdated replies   " + cards(p.outdated[:8]) + more
+        if p.inherited or any(p.constraints):
+            yield ACCENT, "User constraints"
+            yield DIM, "The original project's constraints apply. Trial edits stay in the trial."
+            for side, number, change, item in p.constraint_changes():
+                title = f"{side} · I{number:02} · {change}"
+                if item:
+                    scope = "Project" if item.get("project") else cards(item["nodes"])
+                    yield REVIEW, f"{title} · {scope}"
+                    for line in plain(item["quote"]).splitlines():
+                        yield "", line
+                else:
+                    yield DIM, title
         yield ACCENT, "Stage files" if p.patch else "No file changes"
         for line in p.stat.splitlines():
             yield "", line
@@ -268,6 +288,8 @@ class MergePage(Page):
         page = Impact(ui, ui.board.review_before(n))
         try:
             ui.bridge.review(n, page.pending(ui))
+            if ui.workspace:
+                ui.project.resume_work()
             ui.message = "Merged · Review sent"
         except ERRORS:
             ui.message = "Merged · Continue review when Main is available"

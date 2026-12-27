@@ -1,0 +1,178 @@
+"""Amend one metric and inspect both branches of real Codex requests."""
+
+from contextlib import closing
+import json
+import sqlite3
+from unittest.mock import patch
+
+import terminal as tui
+from harness import IntentProvider, RECORDS, messages, turn
+from long_project import compact, decision
+from workspace import back_to_chat, context, focus_graph, graph
+
+
+SCORE = "Report participant-macro F1."
+PRIVATE = "Keep raw recordings local."
+INTERVALS = "Include 95% intervals."
+SETUP = f"Prepare validation and test reports. {PRIVATE} {INTERVALS}"
+VALIDATION = "For validation only, report window-level F1."
+RELEASE = "Drop the intervals on the validation report."
+EDIT = "Show validation highlights only. " + RELEASE
+UPDATED = "Show validation highlights"
+RESPONSES = {
+    SETUP: dict(
+        decisions=[
+            decision("Export a validation table"),
+            decision("Export a test table"),
+            decision("Publish both tables in one report", 1, 2),
+        ],
+        intents=[
+            dict(quote=SCORE, source="history", nodes=[1, 2]),
+            dict(quote=PRIVATE, project=True),
+            dict(quote=INTERVALS, nodes=[1, 2]),
+        ],
+    ),
+    VALIDATION: dict(
+        decisions=[],
+        intents=[
+            dict(id=1, revision=1, quote=VALIDATION, nodes=[1]),
+        ],
+    ),
+    "Edit D01\n"
+    + EDIT: dict(
+        decisions=[
+            dict(id=1, revision=2, decision=UPDATED),
+            dict(id=3, revision=2, review="keep"),
+        ],
+        intents=[
+            dict(id=3, revision=1, retire=True, nodes=[1]),
+        ],
+    ),
+}
+
+
+def select(*keys):
+    focus_graph(*keys)
+    back_to_chat()
+
+
+def scopes(req, expected):
+    items = context(req)["user_intent"]
+    actual = {item["quote"]: item.get("nodes") for item in items}
+    assert actual == {PRIVATE: None, **expected} and len(items) == len(actual), items
+
+
+def branch_intent():
+    tui.start()
+    tui.send(SCORE)
+    tui.wait_for("Local response 1")
+    tui.send("/decisions on")
+    graph()
+    turn(SETUP)
+    tui.wait_for("Working · D03")
+    (thread,) = (tui.home / "decisions").iterdir()
+    with closing(sqlite3.connect(thread / "board.sqlite3")) as db:
+        original = dict(db.execute("SELECT id,turn FROM intents"))
+    assert original[1] != original[2] == original[3]
+    select("Home", "Down")
+    test = turn("Inspect test scores.", "D02")
+    both = ["D01", "D02"]
+    scopes(test, {SCORE: both, INTERVALS: both})
+    steady = f"Local response {len(tui.requests)}"
+    select("Home")
+    turn("Inspect validation scores.", "D01")
+    previous = f"Local response {len(tui.requests)}"
+    select("End")
+    turn("Compare the two tables.", "D03")
+    old_merge = f"Local response {len(tui.requests)}"
+
+    select("Home")
+    turn(VALIDATION, "D01")
+    assert tui.record_result()["saved_intents"] == [
+        dict(id=4, revision=1, retained=dict(id=1, revision=2, nodes=[2])),
+    ]
+    if not tui.portable:
+        scopes(tui.requests[-1], {VALIDATION: ["D01"], INTERVALS: both})
+    select("End")
+    merged = turn("Regenerate the combined report.", "D03")
+    scopes(merged, {SCORE: ["D02"], VALIDATION: ["D01"], INTERVALS: both})
+    tui.wait_for("D01  For validation only")
+    tui.wait_for("D02  " + SCORE)
+    tui.wait_for("D01+D02  " + INTERVALS)
+    replies = messages(merged, "assistant")
+    assert steady in replies
+    assert (previous in replies) == tui.portable
+    assert (old_merge in replies) == tui.portable
+    assert all(text in messages(merged, "user") for text in (SCORE, SETUP, VALIDATION))
+    compact()
+    tui.check_exit()
+    tui.tmux("kill-session", "-t", "test")
+    tui.start("resume", thread.name)
+    tui.wait_for("Working · D03")
+    select("Home", "Down")
+    test = turn("Resume the test report.", "D02")
+    scopes(test, {SCORE: ["D02"], INTERVALS: both})
+    if not tui.portable:
+        replies = context(test)["prior_replies"]
+        recalled = [r["text"] for r in replies]
+        assert all(r["nodes"] == ["D02"] for r in replies), replies
+        assert (
+            steady in recalled
+            and previous not in recalled
+            and old_merge not in recalled
+        ), recalled
+    focus_graph("Home")
+    tui.choose("Edit decision")
+    tui.wait_for("> D01 Export a validation table")
+    count = len(tui.requests)
+    tui.send(EDIT)
+    tui.wait_for("Downstream review · 1")
+    assert len(tui.requests) == count
+    tui.key("Enter")
+    tui.wait_for(f"Local response {count+2}")
+    tui.wait_for("Working · D02")
+    request = tui.requests[-2]
+    event = next(
+        json.loads(item["output"])
+        for item in reversed(request["input"])
+        if item.get("name") == "decision_event"
+    )
+    assert event["review"] == [dict(id=3, revision=2)], event
+    scopes(request, {VALIDATION: ["D01"], INTERVALS: both})
+    assert tui.record_result()["saved_intents"] == [dict(id=3, revision=2, nodes=[2])]
+    if not tui.portable:
+        scopes(tui.requests[-1], {VALIDATION: ["D01"]})
+    select("Home")
+    scopes(turn("Check the validation output.", "D01"), {VALIDATION: ["D01"]})
+    select("End")
+    scopes(
+        turn("Check both reports.", "D03"),
+        {
+            VALIDATION: ["D01"],
+            SCORE: ["D02"],
+            INTERVALS: ["D02"],
+        },
+    )
+    tui.wait_for("D02  " + INTERVALS)
+    assert "D01+D02  " + INTERVALS not in tui.screen()
+    with closing(sqlite3.connect(thread / "board.sqlite3")) as db:
+        current = dict(db.execute("SELECT id,turn FROM intents"))
+        assert current.pop(4) not in original.values()
+        assert current == original
+        assert db.execute("SELECT COUNT(*) FROM events WHERE id=2").fetchone() == (1,)
+        rows = {
+            n: json.loads(row)
+            for n, row in db.execute("SELECT id,payload FROM events ORDER BY seq")
+        }
+        assert rows[1]["value"]["decision"] == UPDATED
+        assert not rows[3].get("needs_review")
+        assert set(rows) == {1, 2, 3}
+    tui.check_exit()
+    print(
+        "PASS  branch-specific replacement and release, joined context, evidence, compaction and resume"
+    )
+
+
+if __name__ == "__main__":
+    with patch.object(tui, "Provider", IntentProvider), patch.dict(RECORDS, RESPONSES):
+        tui.run(branch_intent)

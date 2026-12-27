@@ -1,11 +1,154 @@
 """Contextual project actions. Menu choices and shortcuts share one dispatcher."""
 
+from dataclasses import dataclass
+
+from branch_pages import branches, describe
 from canvas import Canvas, SELECTED, TEAL, TEXT, preview, excerpt
-from components import label
+from components import label, plain
+from context_pages import revision
 from context_selector import dependency_order
 from graph import is_key
 from keys import ENTER, ESC, Picker
 from panel import BOLD, RESET, RULE, fit, prose
+
+
+@dataclass(frozen=True)
+class ReviewTarget:
+    """Opening the original review must never move the working selection."""
+
+    source: int
+    owner: int
+    via: int | None
+    candidate: int | None = None
+
+    def open(self, ui, *, at=None):
+        from impact import Impact
+
+        board = ui.board
+        board.refresh()
+        board.check_review(board.rows, (self.source, self.owner))
+        if self.via is not None:
+            row = board.rows.get(self.via, {})
+            pending = board.reviews.includes(row, self.owner)
+        elif self.candidate is not None:
+            pending = (
+                self.source in board.recovery.by_node.get(self.candidate, {}).values()
+            )
+        else:
+            pending = board.pending_intents(self.source)
+        if not pending:
+            raise ValueError("Review changed. Open the card again.")
+        # A route can come from a distant prerequisite. Only the card
+        # actually under the cursor can supply an opening position.
+        if (
+            at is not None
+            and self.source not in board.recovery.by_node.get(at, {}).values()
+        ):
+            at = None
+        ui.dialog = Impact(ui, board.review_before(self.source), candidate=at)
+
+
+def review_options(view, included):
+    """Offer each live review once, closest pending prerequisite first."""
+    sources = view.graph.review_sources
+    entries = {}
+    for via in included:
+        source = sources.get(via)
+        # A second edit can have no children of its own when every
+        # downstream choice is still waiting on an earlier review.
+        if source is None:
+            row = view.board.rows.get(via, {})
+            if row.get("review_span") and (
+                row.get("correction") or via in view.board.reviews.at_source
+            ):
+                source = via
+        if not source or source == view.node or source in entries:
+            continue
+        row = view.board.rows[source]
+        entries[source] = (
+            ReviewTarget(source, row["review_span"][0], via),
+            f"Review from {label(source)}",
+            "See all changes from this edit before continuing the review.",
+        )
+    if view.board.intent_reviews:
+        routes = {n: None for n in included if n in view.board.intent_reviews}
+        for n in included:
+            for source in view.board.recovery.by_node.get(n, {}).values():
+                routes.setdefault(source, n)
+        for source, candidate in routes.items():
+            if source in entries or source == view.node:
+                continue
+            row = view.board.rows[source]
+            if span := row.get("review_span"):
+                entries[source] = (
+                    ReviewTarget(source, span[0], None, candidate),
+                    f"Review from {label(source)}",
+                    "Check user constraints left without a scope after this edit.",
+                )
+    return list(entries.values())
+
+
+@dataclass(frozen=True)
+class BranchTarget:
+    node: int
+    version: tuple
+    origins: tuple
+
+    def open(self, view):
+        board = view.board
+        board.refresh()
+        if (
+            self.version != revision(board)
+            or self.origins != branch_sources(view)
+            or not branches(board.rows, self.origins, (self.node,))
+        ):
+            raise ValueError("Branches changed. Open the list again.")
+        previous = tuple(view.picks), view.browsed
+        view.trail.append((view.node, previous))
+        view.picks.clear()
+        view.select(self.node)
+
+
+def branch_sources(view):
+    if selected := view.prompt_selection():
+        return selected
+    work = view.panel.composer.work if view.panel.composer else ()
+    return work if work and work[0] == view.node else (view.node,)
+
+
+class BranchOptions:
+    """Format just the visible rows, even for a project with a wide fork."""
+
+    def __init__(self, view):
+        self.origins = branch_sources(view)
+        self.board = view.board
+        self.version = revision(self.board)
+        candidates = view.graph.derived.get(view.node, ())
+        self.nodes = branches(self.board.rows, self.origins, reversed(candidates))
+
+    def __len__(self):
+        return len(self.nodes)
+
+    def __getitem__(self, index):
+        node = self.nodes[index]
+        action = BranchTarget(node, self.version, self.origins)
+        item = describe(node, self.board.selection_rows[node])
+        status = {
+            "unavailable": "Unavailable here",
+            "needs_review": "Needs review",
+            "user_edit": "Edit pending",
+        }.get(item.get("status"))
+        text = plain(item.get("decision", "")).replace("\n", " ")
+        title = status or ("★ " if item.get("key") else "") + text
+        return action, f"{label(node)}  {title}", text or status
+
+
+@dataclass(frozen=True)
+class RemoveLink:
+    source: int
+    source_revision: int
+    target: int
+    target_revision: int
 
 
 class Actions:
@@ -44,6 +187,17 @@ class Actions:
                     ),
                 )
             )
+            reviews = review_options(view, included)
+            if len(reviews) == 1:
+                options.extend(reviews)
+            elif reviews:
+                options.append(
+                    (
+                        reviews,
+                        "Review changes on this path",
+                        "Choose an earlier edit to inspect.",
+                    )
+                )
             if node > 0:
                 options.append(
                     (
@@ -135,6 +289,15 @@ class Actions:
                             "Reset your override on this choice.",
                         )
                     )
+                for target in view.graph.related(node):
+                    other = view.board.rows[target]
+                    more.append(
+                        (
+                            RemoveLink(node, self.revision, target, other["revision"]),
+                            "Remove link to " + label(target),
+                            other["value"]["decision"],
+                        )
+                    )
             options.append(
                 (
                     more,
@@ -146,7 +309,7 @@ class Actions:
                     ),
                 )
             )
-        else:
+        elif not view.board.read_only:
             options.append(
                 ("enable", "Turn on tracking", "Enable decisions for this chat.")
             )
@@ -156,6 +319,22 @@ class Actions:
                     "review",
                     "Review changes",
                     "See downstream results or continue an unfinished review.",
+                )
+            )
+        if (
+            enabled
+            and view.graph.derived.get(node)
+            and (targets := BranchOptions(view))
+        ):
+            origin = " + ".join(map(label, targets.origins[:3]))
+            if len(targets.origins) > 3:
+                origin += f" + {len(targets.origins) - 3} more"
+            title = "here" if len(targets.origins) == 1 else origin
+            options.append(
+                (
+                    targets,
+                    f"Branches from {title} · {len(targets)}",
+                    f"Preview one decision started from {origin}. Working stays in place.",
                 )
             )
         browse = [("read", "Read all", "Scroll through choices, notes and replies.")]
@@ -186,9 +365,8 @@ class Actions:
                 ("link", "Follow link to " + label(target), "Visit a connected card.")
             )
         if view.trail:
-            browse.append(
-                ("return", "Return from link", "Go back to the previous card.")
-            )
+            back = "Return from branch" if view.trail[-1][1] else "Return from link"
+            browse.append(("return", back, "Go back to the previous card."))
         if view.graph.frontier_path:
             browse.append(
                 (
@@ -200,34 +378,6 @@ class Actions:
         options.append(
             (browse, "Explore project", "Read all, change views or follow links.")
         )
-        self.link_preview = []
-        if proposal := view.suggested_link():
-            source, hint = proposal
-            target = hint["id"]
-            for p in (source, target):
-                choice = view.board.rows[p]["value"]
-                self.link_preview.append(
-                    f"{label(p)}  " + (choice.get("title") or choice["decision"])
-                )
-            self.link_preview.append(hint["reason"])
-            options.append(
-                (
-                    [
-                        (
-                            ("add_link", source, hint),
-                            "Add link",
-                            "Navigation only. Context and review stay unchanged.",
-                        ),
-                        (
-                            ("dismiss_link", source, hint),
-                            "Dismiss suggestion",
-                            "Hide this suggestion while both choices stay the same.",
-                        ),
-                    ],
-                    f"Review link {label(source)} ↔ {label(target)}",
-                    hint["reason"],
-                )
-            )
         self.picker = Picker(options)
 
     def choose(self, key):
@@ -239,11 +389,11 @@ class Actions:
             self.parent = None
         elif selected:
             command, name, _ = selected
-            if isinstance(command, list):
+            if isinstance(command, (list, BranchOptions)):
                 self.parent = self.title, self.picker
                 self.title, self.picker = name, Picker(command)
             elif key == ENTER or (
-                not isinstance(command, tuple)
+                not isinstance(command, RemoveLink)
                 and command not in {"enable", "accept", "mark", "auto"}
             ):
                 return command
@@ -260,30 +410,29 @@ class Actions:
         if height >= 3:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
             line(TEAL + BOLD, title)
-        if isinstance(self.picker.rows[0][0], tuple):
-            space = height - len(lines) - size - 1
-            if space >= 3:
-                for i, part in enumerate(self.link_preview):
-                    limit = min(4, space) if i == 2 else min(2, space // (3 - i))
-                    for s in excerpt(preview(part, cols), cols, limit):
-                        line(TEAL if i == 2 else TEXT, s)
-                        space -= 1
-                line(RULE, "─" * cols)
-        elif height >= size + 5:
+        if height >= size + 5:
             for s in excerpt(preview(self.text, cols), cols, 2):
                 line(TEXT, s)
             line(RULE, "─" * cols)
         room = height - len(lines)
         # Keep the items fixed while the highlighted action changes.
         hint_rows = min(3, max(0, room - size - 1))
-        spaced = room - hint_rows >= 2 * size
+        if isinstance(self.picker.rows, BranchOptions) and room >= 5:
+            hint_rows = min(3, room - 4)
+        if hint_rows:
+            room -= hint_rows + 1
+        spaced = room >= 2 * size - 1
         count = min(size, room)
         for i, (active, prefix, (action, name, _)) in enumerate(
             self.picker.visible(count)
         ):
             if spaced and i:
                 line("", "")
-            caption = prefix + name + (" ›" if isinstance(action, list) else "")
+            caption = (
+                prefix
+                + name
+                + (" ›" if isinstance(action, (list, BranchOptions)) else "")
+            )
             line(SELECTED if active else TEXT, caption)
         if hint_rows:
             line(RULE, "─" * cols)
