@@ -16,6 +16,7 @@ from board import Board
 from bridge import Bridge, SelectionChanged, encode
 from completion import Completion
 from compose import Composer, snapshot_tag
+from context_pages import packed
 from handoff import change_result, select
 from keys import ESC, HOME, END, LEFT, RIGHT, ENTER, UP, DOWN, PGUP, PGDN, TRANSCRIPT
 from terminal import Terminal
@@ -246,6 +247,18 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.open()
         self.assertFalse(self.b.composer.replaced_inputs([tag]))
 
+    async def test_disabled_during_projection_does_not_deliver_the_old_basis(self):
+        self.fixture()
+        self.b.native = True
+        c = self.b.composer
+        first = await self.native_request("next")
+        self.assertTrue(first.get("context"))
+        c.basis = None
+        # Tracking can switch off between the bridge and the composer.
+        with patch.object(c, "project", return_value={}):
+            self.assertEqual(await self.native_request("next", portable=["stale"]), {})
+        self.assertIsNone(c.basis)
+
     async def test_repeat_requests_reuse_bytes_until_the_window_or_graph_changes(self):
         self.fixture()
         self.b.native = True
@@ -260,7 +273,9 @@ class Input(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(await self.native_request("next", **index), first)
         # A portable tag may move while the decision packet stays identical.
-        replacement = await self.native_request("next", **index, portable=["other"])
+        with patch("compose.packed", wraps=packed) as encode_extra:
+            replacement = await self.native_request("next", **index, portable=["other"])
+            encode_extra.assert_called_once_with([])
         self.assertEqual(replacement, dict(first, replace_portable=[]))
         self.assertIs(c.cache, sent)
         self.assertEqual(await self.native_request("next", **index), first)
@@ -308,6 +323,13 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reply_nodes", legacy)
         self.assertEqual(
             legacy["recalled"], [["old", "[D01 D02]\n[D09]\nCheck the split."]]
+        )
+        with patch("compose.packed", side_effect=AssertionError):
+            self.assertEqual(legacy, await self.native_request("next"))
+        self.assertEqual(c.cache.packet["reply_nodes"], {"old": ["D01", "D02"]})
+        self.assertEqual(
+            await self.native_request("next", portable=["wrong"]),
+            dict(legacy, replace_portable=[]),
         )
         current = await self.native_request("next", assistant_turns=[])
         self.assertEqual(current["reply_nodes"], {"old": ["D01", "D02"]})

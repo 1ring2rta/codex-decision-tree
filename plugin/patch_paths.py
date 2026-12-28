@@ -464,12 +464,13 @@ class PathIndex:
         """Round-robin the full selection, retaining only complete patch scopes."""
         if not self.by_node:
             return
-        allowed = dict.fromkeys(self.names[n] for n in nodes if n in self.names)
-        queues = deque(iter(self.by_node[n]) for n in allowed if n in self.by_node)
+        names = dict.fromkeys(self.names[n] for n in nodes if n in self.names)
+        queues = deque(iter(self.by_node[n]) for n in names if n in self.by_node)
+        allowed = set(names)
         while queues:
             entries = queues.popleft()
             for path, group, _ in entries:
-                if path not in hidden and all(n in allowed for n in group):
+                if path not in hidden and allowed.issuperset(group):
                     yield path, group
                     queues.append(entries)
                     break
@@ -505,30 +506,35 @@ class PathIndex:
             if n in self.names
         }
         last = (len(distances), len(distances))
-        by_path = defaultdict(list)
+        peers = defaultdict(list)
         for ref in refs:
-            owner = min(owners.get(name, last) for name in ref[1])
-            by_path[ref[0]].append((owner, self.recency[ref], ref))
-        # Rank each file once. Take one name from each peer before its
-        # second name, using recency within a peer.
-        for entries in by_path.values():
-            entries.sort()
-        rounds = defaultdict(int)
+            group = ref[1]
+            closest = owners.get(group[0], last)
+            for name in group[1:]:
+                closest = min(closest, owners.get(name, last))
+            peers[closest].append(ref)
+        # Visit each owner newest first. The closest owner schedules the
+        # file once. Later sources join that file without using another slot.
+        by_path = {}
         ordered = []
-        for entries in sorted(by_path.values(), key=lambda items: items[0]):
-            hops, owner = entries[0][0]
-            ordered.append((hops, rounds[owner], owner, entries))
-            rounds[owner] += 1
+        for (hops, owner), sources in sorted(peers.items()):
+            slot = 0
+            for ref in sorted(sources, key=self.recency.__getitem__):
+                path = ref[0]
+                if path not in by_path:
+                    by_path[path] = []
+                    ordered.append((hops, slot, owner, by_path[path]))
+                    slot += 1
+                by_path[path].append(ref)
         ordered.sort()
         # Send one group per path before its other sources. An unusually
         # large history can continue on the next byte-bounded page.
         for i in range(0, len(ordered), PAGE_PATHS):
             batch = ordered[i : i + PAGE_PATHS]
             for _, _, _, entries in batch:
-                yield entries[0][2]
+                yield entries[0]
             for _, _, _, entries in batch:
-                for _, _, ref in entries[1:]:
-                    yield ref
+                yield from entries[1:]
 
     def pages(
         self,

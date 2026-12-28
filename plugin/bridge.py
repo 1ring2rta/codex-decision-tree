@@ -987,7 +987,7 @@ class Bridge:
 
     async def projection(self, reader, writer):
         try:
-            plan = {}
+            payload = b"{}"
             request = None
             try:
                 data = json.loads(await asyncio.wait_for(reader.readline(), 1))
@@ -1016,33 +1016,20 @@ class Bridge:
                             complete_window=data.get("assistant_turns_complete"),
                         )
                         request = self.composer.cache
-                        # Adapt a copy only for window-specific receipts or
-                        # legacy labels. Keep the shared projection intact.
-                        receipts = data.get("portable") if plan.get("context") else None
-                        legacy = turns is None and "reply_nodes" in plan
-                        if receipts or legacy:
-                            plan = dict(plan, protocol=1)
-                        # Earlier protocol-1 hosts filter pairs by the real
-                        # turn ID. Keep that check and carry the labels in
-                        # the text field only on this legacy connection.
-                        if legacy and (nodes := plan.pop("reply_nodes")):
-                            plan["recalled"] = [
-                                [turn, "[" + " ".join(nodes[turn]) + "]\n" + text]
-                                for turn, text in plan["recalled"]
-                            ]
-                        if receipts:
-                            plan["replace_portable"] = self.composer.replaced_inputs(
-                                receipts
+                        if request is None or plan is not request.packet:
+                            request = None
+                        elif plan.get("context") and (tags := data.get("portable")):
+                            payload = request.with_positions(
+                                self.composer.replaced_inputs(tags)
                             )
+                        else:
+                            payload = request.encoded
                         if self.ui.project and request is not previous:
                             self.ui.repaint()
             except ERRORS:
-                plan, request = {}, None
+                payload, request = b"{}", None
                 self.ui.notice("Context unavailable · Using full history")
-            if request is not None and plan is request.packet:
-                writer.write(request.encoded)
-            else:
-                writer.write(encode(plan))
+            writer.write(payload)
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
                 # and cache invalidations do not replace a delivered basis.

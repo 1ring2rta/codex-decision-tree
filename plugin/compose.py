@@ -183,6 +183,7 @@ class NativeRequest:
     inputs: tuple[int, ...] = ()
     basis: InputBasis | None = None
     projection: Projection | None = None
+    legacy: bool = False
 
     @property
     def packet(self):
@@ -192,7 +193,27 @@ class NativeRequest:
     def encoded(self):
         # Repeated tool calls can see exactly the same input. Replacing
         # this request (including on page delivery) drops the encoded copy.
-        return packed(dict(self.packet, protocol=1)).encode()
+        plan = dict(self.packet, protocol=1)
+        # Older hosts read the labels as text and still need the real
+        # turn ID to filter replies. Keep the shared projection unchanged.
+        if self.legacy and (nodes := plan.pop("reply_nodes", None)):
+            plan["recalled"] = [
+                [turn, "[" + " ".join(nodes[turn]) + "]\n" + text]
+                for turn, text in plan["recalled"]
+            ]
+        return packed(plan).encode()
+
+    def with_positions(self, positions):
+        # Only the final field depends on where portable messages landed
+        # in this window. Append it inside the encoded object's closing brace.
+        return b"".join(
+            (
+                memoryview(self.encoded)[:-1],
+                b',"replace_portable":',
+                packed(positions).encode(),
+                b"}",
+            )
+        )
 
     def delivered_basis(self, plan):
         """Include off-path evidence only for excerpts actually sent this time."""
@@ -1873,6 +1894,7 @@ class Composer:
             pages,
             inputs=inputs,
             projection=projection,
+            legacy=assistant_turns is None,
             basis=self.input_basis(
                 inputs,
                 projection.selection.reply_inputs,
