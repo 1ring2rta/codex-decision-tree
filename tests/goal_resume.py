@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import terminal as tui
 from harness import CSV, PROJECT, RECORDS, IntentProvider
-from workspace import back_to_chat, context, focus_graph, graph, reply
+from workspace import back_to_chat, click, context, focus_graph, graph, reply
 
 
 WORK = ["D06", "D07"]
@@ -151,7 +151,9 @@ def goal_resume(resume_with=None):
     check_constraints(context(tui.requests[-1]))
     # A portable goal has no fresh selection. It can still record an explicit
     # dependency without inheriting the previous Working cards or the preview.
-    focus_graph("End")
+    focus_graph()
+    click("D07")
+    tui.wait_for("┏◇ D07")
     back_to_chat()
     tui.wait_for("Next input · D07")
     extra = dict(

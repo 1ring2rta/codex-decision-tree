@@ -8,6 +8,7 @@ import json
 import hashlib
 import sqlite3
 from uuid import uuid4
+from weakref import ref
 
 import agent_results
 import result_sources
@@ -40,6 +41,7 @@ from context_pages import (
 from context_selector import (
     INLINE_EXCERPTS,
     Reply,
+    ReplyIndex,
     Retirement,
     Selection,
     answer_inputs,
@@ -72,6 +74,8 @@ UNKNOWN_WINDOW = (1 << 63) - 1
 MAX_WORK = 8
 HISTORY_BYTES = 1536
 MAX_ASSISTANT_TURNS = 4096
+# Scanning short histories costs less than building and sorting candidate lists.
+REPLY_INDEX_MIN = 256
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,10 @@ class History:
     replies: tuple[Reply, ...]
     excerpts: dict[str, str]
     sizes: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+
+    @cached_property
+    def indexed(self):
+        return ReplyIndex(self.replies)
 
     def cost(self, turn, targets):
         # A recoverable turn always has the same complete set of sources in
@@ -945,6 +953,7 @@ class Composer:
         self.complete_window = False
         self.history_version = 0
         self._history = None
+        self._planned_history = None
         self.portable = None
         self.received_prompt = False
         self.receipts = set()
@@ -1663,14 +1672,27 @@ class Composer:
         intent_scope=None,
     ):
         """Pure with respect to the working position, turn and request cache."""
+        # One-off requests and large windows need no extra index. Build it
+        # only when browsing or another request reuses the same snapshot.
+        replies = history.replies
+        visible = frozenset(assistant_turns or ())
+        if (
+            complete_window
+            and len(replies) >= REPLY_INDEX_MIN
+            and len(replies) > 2 * len(visible)
+        ):
+            if self._planned_history and self._planned_history() is history:
+                replies = history.indexed
+            else:
+                self._planned_history = ref(history)
         selection, context, space = self.context(
             nodes,
             window,
-            history.replies,
+            replies,
             current=current,
             parts=parts,
             allow_recovery=allow_recovery,
-            visible=frozenset(assistant_turns or ()),
+            visible=visible,
             complete_window=complete_window,
             page_replies=assistant_turns is not None,
             intent_scope=intent_scope,

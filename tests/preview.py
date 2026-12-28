@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from board import Board
 from bridge import Bridge
 from canvas import Layout
+from context_selector import ReplyIndex
 from graph import Graph, link_version
 from handoff import change_result, select
 from panel import Panel, width, ENTER, ESC, END, LEFT, RIGHT
@@ -910,6 +911,38 @@ class GraphPreview(unittest.TestCase):
             self.assertIs(replayed, c.project("review", 128000, 1))
             self.assertNotIn("Check overlap", self.screen())
             read.assert_called_once_with(1)
+
+    def test_only_repeated_narrow_windows_build_a_reply_index(self):
+        c = self.composer
+        for i in range(12):
+            c.use([6 if i else 1])
+            c.project(str(i), 128000, 1)
+            c.reply = f"Answer {i}"
+            c.finish(str(i), True)
+        c.use([3])
+
+        def project(*turns, complete=True, epoch=2):
+            return c.project(
+                "now", 128000, epoch, assistant_turns=turns, complete_window=complete
+            )
+
+        with (
+            patch("compose.ReplyIndex", wraps=ReplyIndex) as build,
+            patch("compose.REPLY_INDEX_MIN", 12),
+        ):
+            self.assertEqual(project("1")["omit"], ["1"])
+            project(*map(str, range(12)))
+            project("0", complete=False)
+            build.assert_not_called()
+            self.assertEqual(project("2")["recalled"], [["0", "Answer 0"]])
+            self.assertEqual(project("0")["recalled"], [])
+            self.view.select(6)
+            self.assertIn("3 recalled", self.screen())
+            build.assert_called_once()
+            # The same turns in a new epoch may no longer be restorable.
+            self.assertEqual(project("1", epoch=1)["recalled"], [])
+            self.assertEqual(project("2", epoch=1)["recalled"], [])
+            self.assertEqual(build.call_count, 2)
 
     def test_visible_replies_and_excerpts_have_separate_counts(self):
         c = self.composer

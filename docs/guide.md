@@ -210,6 +210,8 @@ Use **Explore project → Read all** to scroll through every choice, note and sa
 
 Run `/decision`, click D03 or move to it with the arrows, then press **Esc**. **Next input · D03** shows where the next instruction will start. **Working · D03** appears when Codex takes up that instruction.
 
+When **Working · D03 + D04** is visible, click **D04** in the heading to preview just that path, even if the card is off screen. This works like `/decision D04`. Click **D03** to compare. Automatic goal continuations still use both cards.
+
 To cancel a preview, click **↩ Working** at the top right or choose **Enter → More actions → Cancel preview**. Both return to chat and clear any cards you temporarily selected. If a turn finished while you were exploring, your next input follows the latest working branches. This also works with **Full conversation**. If you already pressed **Esc**, use `/decision` to focus the graph again.
 
 Type `/decision D03+D04` to preview two cards together. To pick them on the map, open D04, choose **More actions → Select to combine** and move to D03. Choose **Work from 2 cards** to set the position immediately. One selection can include up to eight cards.

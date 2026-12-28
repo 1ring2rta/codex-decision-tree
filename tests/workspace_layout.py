@@ -584,6 +584,66 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(c.work, (5, 4, 3))
         self.assertFalse(ui.bridge.writer)
 
+    def test_working_addresses_replace_the_preview_and_preserve_the_join(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        self.screen(12, 79)
+        v.open_address("D05+D02", focus=True)
+        with patch.object(c, "history", wraps=c.history) as read:
+            for n in (3, 4):
+                title = self.screen(12, 79).splitlines()[0]
+                x = title.index(f"D{n:02}")
+                v.mouse(0, x + 2, 0, False)
+                self.assertEqual(v.prompt_selection(), (n,))
+                self.assertEqual(v.action_nodes, (n,))
+                self.assertTrue(ui.focus)
+                self.assertEqual(c.work, (3, 4))
+                self.screen(12, 79)
+                self.assertEqual(v.context_preview.summary.order, (n, 2, 1))
+                # A second click must not bury the previous path in the trail.
+                v.mouse(0, x, 0, False)
+            self.assertLessEqual(read.call_count, 1)
+        v.act("return")
+        self.assertEqual(v.prompt_selection(), (3,))
+        v.act("return")
+        self.assertEqual(v.prompt_selection(), (5, 2))
+        v.open_address("D03", focus=True)
+        v.act("pick")
+        title = self.screen(12, 79).splitlines()[0]
+        v.mouse(0, title.index("D03"), 0, False)
+        v.select(4)
+        self.assertEqual(v.prompt_selection(), (4,))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_compact_working_title_only_accepts_visible_current_addresses(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        note = ui.parts.add(4, self.board.rows[4], "Inspect the export")
+        c.use((3, 4, note))
+        self.screen(12, 35)
+        ui.focus = True
+        title = self.screen(12, 35).splitlines()[0]
+        self.assertIn("D03+D04 +1", title)
+        v.mouse(0, title.index("D04"), 0, False)
+        self.assertEqual(v.prompt_selection(), (4,))
+        title = self.screen(12, 35).splitlines()[0]
+        for x in (title.index("+"), title.index("+1"), title.index("+1") + 1):
+            v.mouse(0, x, 0, False)
+            self.assertEqual(v.prompt_selection(), (4,))
+        c.use((note, 3))
+        v.mouse(0, title.index("D03"), 0, False)
+        self.assertEqual(v.prompt_selection(), (4,))
+        v.act("scale")
+        title = self.screen(18, 110).splitlines()[0]
+        v.mouse(0, title.index("C01"), 0, False)
+        self.assertEqual(v.prompt_selection(), (note,))
+        self.assertTrue(v.canvas.overview)
+        title = self.screen(18, 110).splitlines()[0]
+        v.mouse(0, title.index("Working"), 0, False)
+        self.assertFalse(ui.focus)
+        self.assertIsNone(v.prompt_selection())
+        self.assertEqual(c.work, (note, 3))
+
     def test_cancel_preview_from_more_actions_leaves_no_temporary_selection(self):
         self.fork()
         ui, v = self.ui, self.view
@@ -2019,6 +2079,25 @@ class WorkspaceLayout(unittest.TestCase):
         self.composer.use([11])
         self.screen(12, 79)
         self.ui.focus = True
+
+    def test_a_saved_group_is_listed_once_until_the_input_changes(self):
+        self.long_path()
+        v, c = self.view, self.composer
+        c.use([11, 7])
+        for rows, cols in ((12, 79), (27, 148)):
+            text = self.screen(rows, cols)
+            self.assertIn("Working · D11 + D07", text.splitlines()[0])
+            self.assertRegex(text, r"Context +11 decisions")
+            self.assertNotIn("Main input", text)
+            self.assertEqual(text.count("D11 + D07"), 1)
+        # During a turn Main can already be using a new group, with
+        # the original cards still listed in the working position.
+        with patch.object(type(c), "context_nodes", (11, 6)):
+            self.assertIn("Context   D11 + D06", self.screen(12, 79))
+            self.assertIn("Main input", self.screen(27, 148))
+        v.select(11)
+        self.assertIn("Preview   D11", self.screen(12, 79))
+        self.assertEqual(c.work, (11, 7))
 
     def test_long_path_highlights_changes_but_details_follow_the_request(self):
         self.long_path()

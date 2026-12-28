@@ -321,6 +321,8 @@ def workspace():
     wait_for("┏◇ D01")
     click("Bundle files")
     wait_for("┏◇ D02")
+    click("D10")
+    wait_for("┏◇ D10")
     click("Working · D09 + D10")
     wait_for("/decision Graph")
     wait_for("┏◇ D09")

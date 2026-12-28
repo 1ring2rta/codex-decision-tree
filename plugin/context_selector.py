@@ -58,6 +58,37 @@ class Reply:
     evidence: Mapping[Ref, Mapping[Ref, str]] = field(default_factory=dict)
 
 
+class ReplyIndex:
+    """Find candidate replies in history order across selections of the same graph."""
+
+    def __init__(self, replies: tuple[Reply, ...]):
+        self.replies = replies
+        self.by_turn = {}
+        self.by_card = {}
+        for i, reply in enumerate(replies):
+            self.by_turn[reply.ref] = i
+            card = reply.discussion
+            if card is None:
+                if not reply.recoverable or not reply.owners:
+                    continue
+                # A joint answer needs every target for recall. One is
+                # enough to find it, never enough to authorize its use.
+                card = next(iter(reply.targets or reply.owners))
+            self.by_card.setdefault(card, []).append(i)
+
+    def candidates(self, cards, visible):
+        # A direct scan is cheaper than sorting most of the history.
+        # Duplicate turn IDs also need the full scan.
+        if visible is None or len(self.by_turn) != len(self.replies):
+            return self.replies
+        groups = [self.by_card[n] for n in cards if n in self.by_card]
+        if 2 * (len(visible) + sum(map(len, groups))) >= len(self.replies):
+            return self.replies
+        positions = set(chain.from_iterable(groups))
+        positions.update(self.by_turn[t] for t in visible if t in self.by_turn)
+        return map(self.replies.__getitem__, sorted(positions))
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     order: tuple[Ref, ...]
@@ -1257,7 +1288,7 @@ def prioritize_changes(
 def select_context(
     index: DecisionIndex,
     roots: Iterable[Ref],
-    replies: Iterable[Reply] = (),
+    replies: Iterable[Reply] | ReplyIndex = (),
     *,
     current: Ref | None = None,
     material: Mapping[Ref, Material] | None = None,
@@ -1308,6 +1339,10 @@ def select_context(
     reply_inputs = {}
     recall_inputs = {}
     counted = set() if complete_window else None
+    if isinstance(replies, ReplyIndex):
+        replies = replies.candidates(
+            selected_cards, visible if complete_window else None
+        )
     for reply in replies:
         if reply.ref == current or not reply.owners:
             continue

@@ -270,7 +270,9 @@ After compaction, a reply missing from the window can return with its own source
 
 The private server sends the IDs of up to 4,096 recent assistant messages over the local socket. It sends a placeholder for each protected or unowned message. The adapter first skips messages that the host will omit. It then labels up to 32 of the remaining messages, using only space left after decisions, user rules, selected material and excerpts. IDs and text share the same UTF-8 budget. A shared excerpt lists every verified card once. A reply on a note keeps its C ID.
 
-The [comparison test](../tests/reply_sources.py) swaps the two paths while keeping the score text and prompts fixed. It reads the associations from the requests on both sides of a restart. The longer case inserts 34 turns about an unrelated plot.
+When the host reports the complete window, repeated previews can look up visible turns and older replies attached to the selected cards. The index stores positions in the history. Each preview still checks every source of a joint answer. A partial window requires a full scan.
+
+The [comparison test](../tests/reply_sources.py) swaps the two paths while keeping the scores and prompts fixed. It checks both sides of a restart and a run with 34 intervening turns about an unrelated plot.
 
 ### Comparing four branches
 

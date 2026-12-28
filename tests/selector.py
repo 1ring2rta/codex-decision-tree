@@ -11,6 +11,7 @@ from context_selector import (
     DecisionIndex,
     Material,
     Reply,
+    ReplyIndex,
     Retirement,
     adjacent_relations,
     dependency_order,
@@ -892,6 +893,33 @@ class SelectionPolicy(unittest.TestCase):
                         window_count=sum(bits),
                     ),
                 )
+
+    def test_index_filters_candidates_without_changing_reply_order_or_scope(self):
+        notes = {"note": Material("api", "api", turn="asked")}
+        replies = (
+            Reply("new", {"api": "2"}, True),
+            Reply("asked", {"api": "2"}, discussion="note"),
+            Reply("shared", {"api": "2", "ui": "1"}, True),
+            Reply("wrong", {"api": "old"}, True),
+            Reply("old", {"api": "2"}, True),
+            *(Reply(i, {"theme": "2"}, True) for i in range(40)),
+        )
+        indexed = ReplyIndex(replies)
+        candidates = indexed.candidates({"api", "note"}, {7, "old"})
+        self.assertEqual(
+            [r.ref for r in candidates], ["new", "asked", "shared", "wrong", "old", 7]
+        )
+        for roots in [("note",), ("api",), ("ui",), ("ui", "note"), ("theme",)]:
+            for complete, visible in product(
+                [False, True], [(), (7, "old"), ("asked",)]
+            ):
+                args = dict(material=notes, visible=visible, complete_window=complete)
+                expected = select_context(self.index, roots, replies, **args)
+                actual = select_context(self.index, roots, indexed, **args)
+                self.assertEqual(actual, expected)
+                self.assertEqual(tuple(actual.omit), tuple(expected.omit))
+        duplicate = (*replies, Reply("old", {"ui": "1"}))
+        self.assertIs(ReplyIndex(duplicate).candidates({"api"}, {"old"}), duplicate)
 
     def test_compacted_discussion_retains_its_own_fallback_only(self):
         items = {n: Material("api", "api", turn=n) for n in ("note", "sibling")}

@@ -12,6 +12,7 @@ from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
 from context_selector import dependency_order
+from graph import CARD
 from panel import (
     ACCENT,
     BOLD,
@@ -473,7 +474,7 @@ class ContextPreview:
             view.controls.append((y, x, x + len(title), "details"))
         return title
 
-    def render(self, view, height, width, *, origin=None):
+    def render(self, view, height, width, *, origin=None, shown_work=()):
         workspace = origin is not None
         self.update(view, workspace=workspace)
         out = []
@@ -481,9 +482,16 @@ class ContextPreview:
         def line(style, text, right=""):
             out.append(style + fit(pair(text, right, width), width) + RESET)
 
+        counted = False
         if workspace:
             heading = self.heading(view, width, *origin)
-            choices = joined_names(self.nodes, width - len(heading) - 2)
+            room = width - len(heading) - 2
+            counted = (
+                self.active
+                and self.nodes == shown_work
+                and len(self.summary.count) <= room
+            )
+            choices = self.summary.count if counted else joined_names(self.nodes, room)
             delta = self.difference(width)
             if delta and len(heading) + len(choices) + len(delta) + 5 <= width:
                 line(TEAL + BOLD, heading + "   " + choices, delta)
@@ -502,7 +510,8 @@ class ContextPreview:
                 break
             line(style, text, right)
         line(RULE, "─" * width)
-        line(BOLD, "Main input", self.summary.count)
+        if not counted:
+            line(BOLD, "Main input", self.summary.count)
         history = self.reply_line()
         history_lines = history.rsplit(" · ", 1) if len(history) > width else [history]
         history_height = 1 + len(history_lines) if history else 0
@@ -639,6 +648,7 @@ class ContextPreview:
 
     @staticmethod
     def workspace_title(view, width, enabled, *, interactive):
+        """Return the title and any saved group already shown in full."""
         ui = view.panel
         title = "  Project graph" if width >= 36 else "Project graph"
         if view.canvas.overview and view.graph.timeline:
@@ -647,7 +657,7 @@ class ContextPreview:
             if interactive and enabled and width >= len(title):
                 view.controls.append((0, len(title) - len(mode), len(title), "pixels"))
         if width <= len(title):
-            return ACCENT + fit(title, width) + RESET
+            return ACCENT + fit(title, width) + RESET, ()
         size = len(view.graph.timeline)
         counts = []
         if size > 1:
@@ -659,11 +669,12 @@ class ContextPreview:
         if pending := view.board.intent_reviews:
             counts.append("Review constraints · " + names(pending, 17))
         work = "Full conversation" if size else "Tracking on"
+        saved = ()
         room = width - len(title) - 2
         if not enabled:
             work = "Read-only"
         elif ui.composer and (saved := ui.composer.valid(ui.composer.work)):
-            work = "Working · " + names(saved, room - 10, " + ")
+            work = "Working · " + joined_names(saved, room - 10)
         if len(work) > room:
             work = ""
         available = width - len(title) - len(work) - 2
@@ -671,14 +682,27 @@ class ContextPreview:
         while counts and len("   " + "  ·  ".join(counts)) > available:
             counts.pop(0)
         stats = "   " + "  ·  ".join(counts) if counts else ""
-        if enabled and work and interactive and view.prompt_selection():
-            if len(stats) + 2 <= available:
+        if enabled and work and interactive:
+            back = view.prompt_selection()
+            if back and len(stats) + 2 <= available:
                 work = "↩ " + work
-            view.hits.append((width - len(work) - 1, width - 1, 0, 1, None))
+            left = width - len(work) - 1
+            if len(saved) > 1:
+                # Only printed addresses are targets. Separators and the
+                # count of hidden cards never change the next input.
+                for n, span in zip(saved, CARD.finditer(work)):
+                    view.hits.append(
+                        (left + span.start(), left + span.end(), 0, 1, (saved, n))
+                    )
+            if back:
+                target = work.partition(" · ")[0] if len(saved) > 1 else work
+                view.hits.append((left, left + len(target), 0, 1, None))
         right = work.rjust(width - len(title) - len(stats) - 1)
-        return f"{ACCENT}{title}{RESET}{DIM}{stats}{RESET}{TEAL}{right} {RESET}"
+        line = f"{ACCENT}{title}{RESET}{DIM}{stats}{RESET}{TEAL}{right} {RESET}"
+        full = len(saved) > 1 and work.endswith(label(saved[-1]))
+        return line, saved if full else ()
 
-    def header(self, width, joined, brief):
+    def header(self, width, joined, brief, shown_work):
         """Keep the selection and input count together on narrow maps."""
         s = self.summary
         title = "Context" if self.active else "Preview"
@@ -687,7 +711,16 @@ class ContextPreview:
         reserve = len(s.change[1]) + 3 if s.change[1] else 0
         ids = "" if brief or joined else " ".join(map(label, s.order))
         # A few long IDs can fill a row just as easily as a paged path.
-        if ids and len(ids) + reserve + (len(history) + 2 if history else 0) <= room:
+        if (
+            self.active
+            and self.nodes == shown_work
+            and (brief or self.nodes == s.order)
+        ):
+            title += "   " + s.count
+            right = ""
+            if history and len(title) + len(history) + 2 <= width:
+                right, history = history, ""
+        elif ids and len(ids) + reserve + (len(history) + 2 if history else 0) <= room:
             title += "   " + ids
             right, history = history, ""
         else:
@@ -715,12 +748,12 @@ class ContextPreview:
             right += " · " + names(s.recall_sources, spare - 3)
         return pair(title, right, width), right, history
 
-    def workspace_context(self, view, width, enabled):
+    def workspace_context(self, view, width, enabled, *, shown_work=()):
         """Keep the cursor's proposed context separate from the saved position."""
         if enabled:
             self.update(view, workspace=True)
             brief = self.summary.missing or len(self.summary.items) > BRIEF_CHOICES
-            title, shown, history = self.header(width, view.picks, brief)
+            title, shown, history = self.header(width, view.picks, brief, shown_work)
             yield TEAL, title
             warnings = []
             if pending := self.summary.review:
@@ -910,7 +943,7 @@ class ContextPreview:
             canvas.points = {}
         if height < 1 or width < 1:
             return [""] * max(0, height)
-        title = self.workspace_title(
+        title, shown_work = self.workspace_title(
             view, width, enabled, interactive=height > 1 and ui.focus and ui.captured
         )
         if height == 1:
@@ -999,7 +1032,9 @@ class ContextPreview:
             notes.append((PURPLE, "◆ Selected   " + ids))
         summary_row = len(notes)
         if not side and summary_row < slots:
-            rows = self.workspace_context(view, width - 4, show_context)
+            rows = self.workspace_context(
+                view, width - 4, show_context, shown_work=shown_work
+            )
             notes.extend(islice(rows, slots - summary_row))
         if len(notes) < slots and (routes := view.routes_by_id.get(view.node)):
             titles = "   ".join(name for name, _ in routes[:2])
@@ -1043,7 +1078,13 @@ class ContextPreview:
             # user rules or file hints from the independent context column.
             rows = len(drawing) - int(scroll)
             info = (
-                self.render(view, rows, right, origin=(width - right, len(out)))
+                self.render(
+                    view,
+                    rows,
+                    right,
+                    origin=(width - right, len(out)),
+                    shown_work=shown_work,
+                )
                 if show_context
                 else self.inspect_node(view, rows, right)
             )

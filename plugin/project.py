@@ -475,6 +475,17 @@ class Project:
                 if left <= x < right and top <= y < bottom:
                     if node is None:
                         self.act("cancel_preview")
+                    elif isinstance(node, tuple):
+                        # Work can advance without changing the displayed graph.
+                        saved, target = node
+                        composer = self.panel.composer
+                        if (
+                            self.board.enabled
+                            and composer
+                            and saved == composer.valid(composer.work)
+                            and (self.picks or self.prompt_selection() != (target,))
+                        ):
+                            return self.open_address(label(target), focus=True)
                     else:
                         self.select(node)
                     self.panel.repaint()
