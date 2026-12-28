@@ -11,6 +11,7 @@ import tty
 
 from bridge import ERRORS
 from completion import Completion, FOCUS, NAME
+from graph import CARD
 from keys import UP, DOWN
 from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, DELETE, RESET, fit
 from viewport import CLEAR, Viewport
@@ -23,7 +24,7 @@ COMMANDS = (
     "/decisions clear",
     "/decisions undo",
 )
-MASK_OTHER = re.compile("[^" + re.escape("".join(COMMANDS)) + "]")
+MASK_OTHER = re.compile("[^DC0-9" + re.escape("".join(COMMANDS)) + "]")
 COMMAND_LIMIT = 32
 WORD_MASK = bytes(32 if i in b" \t\r\n" else 63 for i in range(256))
 PASTE, PASTE_END = "\033[200~", "\033[201~"
@@ -281,9 +282,9 @@ class Terminal:
         if self.panel.message:
             self.notice_timer = self.loop.call_later(2.8, self.panel.notice, "")
         focused = self.panel.captured
-        mode = self.mouse_mode(focused and view.bar is not None) + self.graph_cursor(
-            focused
-        )
+        mode = self.mouse_mode(
+            focused and view.bar is not None, hover=focused and view.pointing
+        ) + self.graph_cursor(focused)
         menu = self.menu_frame()
         if changed or mode or menu:
             self.present(mode + (self.frame(changed) if changed else b"") + menu, b"")
@@ -296,15 +297,18 @@ class Terminal:
             return b"\033[?25l"
         return b"\033[?25h" if self.native_cursor else b""
 
-    def mouse_mode(self, enabled):
-        if enabled == self.project_mouse:
+    def mouse_mode(self, enabled, *, hover=False):
+        mode = b"1003" if hover else b"1002" if enabled else False
+        if mode == self.project_mouse:
             return b""
-        self.project_mouse = enabled
-        if enabled:
-            return b"\033[?1006h\033[?1002h"
-        restore = b"\033[?1002l\033[?1006l"
-        for mode in sorted(self.child_mouse):
-            restore += b"\033[?" + mode + b"h"
+        restore = b""
+        if self.project_mouse:
+            restore = b"\033[?" + self.project_mouse + b"l\033[?1006l"
+        self.project_mouse = mode
+        if mode:
+            return restore + b"\033[?1006h\033[?" + mode + b"h"
+        for child in sorted(self.child_mouse):
+            restore += b"\033[?" + child + b"h"
         return restore
 
     def draw_project(self, height, width):
@@ -336,7 +340,8 @@ class Terminal:
         if not self.panel.fullscreen:
             # Sync can dismiss actions on a revised or retired card.
             self.repaint()
-        prefix += self.mouse_mode(self.panel.project.bar is not None)
+        view = self.panel.project
+        prefix += self.mouse_mode(view.bar is not None, hover=view.pointing)
         diff = "".join(
             f"\033[{i+1};1H{RESET}{line}"
             for i, line in enumerate(lines)
@@ -455,8 +460,7 @@ class Terminal:
                 self.close_project()
             else:
                 self.project_size = None
-                self.project_mouse = False
-                emit(1, b"\033[?1002l\033[?1006l")
+                emit(1, self.mouse_mode(False))
         # Without the alternate screen Codex disables bracketed paste before
         # printing its exit text. Remove only the adapter's visible cells.
         cleanup = b""
@@ -683,6 +687,10 @@ class Terminal:
                     and not self.project_size
                     and int(match[3]) > self.viewport.top
                 ):
+                    if self.project_mouse == b"1003" and int(match[1]) == 35:
+                        self.panel.project.mouse(35, -1, -1, False)
+                        if b"1003" not in self.child_mouse:
+                            return
                     if self.child_mouse or not self.project_mouse:
                         self.send(
                             f"\033[<{match[1]};{match[2]};{int(match[3])-self.viewport.top}{match[4]}"
@@ -744,8 +752,12 @@ class Terminal:
         # Codex owns the composer and its built-in commands.
         if key == ENTER and (command := self.command):
             name = " ".join(command.split())
+            head, _, arg = name.partition(" ")
             if name in COMMANDS:
-                self.submit_command(name.partition(" ")[2])
+                self.submit_command(arg)
+                return
+            if head == FOCUS and self.panel.workspace and CARD.fullmatch(arg.upper()):
+                self.submit_command(arg.upper())
                 return
         if self.panel.workspace and not self.native_cursor and not self.mask:
             # Native pickers (e.g. /model) hide the composer cursor.

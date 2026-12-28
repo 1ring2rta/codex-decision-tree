@@ -558,6 +558,14 @@ Suppose D07 is a report and D01 changed the train/test split. The next request c
 
 Main can call `record_decision` with `{"decisions":[],"review_cursor":"…"}` to inspect pending choices on the selected paths. Each page returns `pending` in prerequisite order and a `pending_total`. Each entry carries `previous_decision` for comparison and the current dependency IDs. The same page limits and cursor lifetime apply. Open the full review to see what happened to branches outside the selection.
 
+What changed at D01? Both a window split and a device split might have been replaced with a person split. The same cursor can return `review_changes` with the original wording from before the edit.
+
+```json
+{"review_changes":[{"id":"D01","revision":3,"previous_revision":1,"previous_decision":"Split by window"}]}
+```
+
+The current selection supplies the live choice. The older version is historical evidence. If the edit changed dependencies or cited reports, `input_change` names up to eight inputs in scope and counts the rest under `more_…`. A comparison never adds those inputs to the selection. An edit outside the selected paths stays out, and an inaccessible version can return `history_unavailable`. Follow the cursor through the last page, even when a page contains only a comparison. Use [`review_cursor="current"`](#what-survives-a-review) separately to recover a review already open in this turn.
+
 In the [terminal test](../tests/review_path.py), four of five affected choices lead to D07. Main reads those four after compaction and restart. Opening **Review from D01** on D07 shows all five. Continuing that review lets Main check the other branch too. Reading a page alone leaves the working position, decision statuses and quotation scopes unchanged.
 
 ## Notes and discussions
@@ -782,7 +790,7 @@ When a steer changes paths, earlier decisions keep their original source cards. 
 
 The panel uses the last known window size or the host default until the first request. It caches a local snapshot of up to 4,096 indexed replies while the graph is open. Estimates refresh after an indexed turn completes or the compaction epoch changes. Recall needs a known epoch and counts candidate excerpts that fit the budget. The native host checks which replies are actually present before applying the plan. Portable mode shows chat-only composition with the full history.
 
-The canvas measures the shortest upstream and downstream paths from the cursor across dependencies and recorded work origins. It treats feedback loops as single steps. The selector receives only dependency edges. Work origins, related links, pending suggestions and screen positions have no effect on selection, version matching or review.
+The canvas places each decision one column beyond its deepest dependency or recorded work origin. A feedback loop occupies a single column. Moving the cursor highlights existing routes. Zoom and hover affect only the display. The selector receives only dependency edges. Work origins, related links, pending suggestions and screen positions have no effect on selection, version matching or review.
 
 ## Adapting to a host
 

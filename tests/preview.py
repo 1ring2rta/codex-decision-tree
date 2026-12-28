@@ -430,7 +430,7 @@ class GraphPreview(unittest.TestCase):
                 )
                 self.assertEqual({n for _, n in layout.lines[1][3]}, v.graph.frontier)
 
-    def test_focus_uses_nearest_dependency_or_work_origin(self):
+    def test_joins_stay_after_the_deepest_dependency_or_work_origin(self):
         b, v = self.board, self.view
         b.record(
             {
@@ -476,20 +476,21 @@ class GraphPreview(unittest.TestCase):
                 )
         v.select(4)
         self.assertIn("Led to", self.screen())
-        self.assertIn("‹ 2–3 / 4 ›", self.screen(24, 74))
+        self.assertIn("‹ 2–3 / 5 ›", self.screen(24, 74))
         self.assertEqual(v.canvas.column_ids, (1, 2))
         layout = v.canvas.layout
         self.assertEqual(layout.pos[4][0], 2)
         self.assertEqual(layout.pos[7][0], 3)
-        self.assertEqual(layout.pos[8][0], 3)
+        self.assertEqual(layout.pos[8][0], 4)
         self.assertIn(5, v.canvas.cards)
         self.assertNotIn(8, v.canvas.cards)
         self.assertIn("8 choices", self.screen(28, 140).splitlines()[0])
         v.select(8)
         self.screen()
         positions = v.canvas.layout.pos
-        self.assertEqual(positions[4][0], positions[7][0])
-        self.assertEqual(positions[8][0], positions[4][0] + 1)
+        self.assertEqual(positions[7][0], positions[4][0] + 1)
+        self.assertEqual(positions[8][0], positions[4][0] + 2)
+        self.assertIs(positions, layout.pos)
         self.assertEqual(v.context_preview.summary.order, (8, 7))
         v.select(7)
         self.screen()
@@ -500,7 +501,7 @@ class GraphPreview(unittest.TestCase):
         v.act("link")
         self.assertEqual(v.node, 4)
 
-    def test_shortest_directed_distances_condense_loops_and_ignore_links(self):
+    def test_dependency_depth_condenses_loops_and_ignores_links(self):
         # Two converging paths upstream, two downstream, a loop at the
         # cursor, and an unrelated chain connected only by a reference.
         paths = [[], [1], [2], [1, 3, 5], [4], [5], [6], [7, 4], [8], [], [10]]
@@ -508,36 +509,32 @@ class GraphPreview(unittest.TestCase):
             n: {"value": {"depends_on": parents}} for n, parents in enumerate(paths, 1)
         }
         g = Graph(rows)
-        self.assertEqual(g.columns_from(4), g.columns_from(5))
-        rank = g.columns_from(4)
-        self.assertEqual(
-            [rank[n] - rank[4] for n in rows], [-1, -2, -1, 0, 0, 1, 2, 1, 2, -2, -1]
-        )
+        rank = g.columns
+        self.assertEqual([rank[n] for n in rows], [0, 1, 2, 3, 3, 4, 5, 6, 7, 0, 1])
         self.assertEqual((rank[10], rank[11]), (0, 1))
         rows[4]["value"]["links"] = [2, 7, 11]
-        self.assertEqual(Graph(rows).columns_from(5), rank)
+        self.assertEqual(Graph(rows).columns, rank)
         self.assertEqual(g.frontier, {9, 11})
 
-    def test_relative_navigation_updates_before_paint_and_keeps_work(self):
+    def test_navigation_updates_before_paint_and_keeps_work(self):
         b, v = self.board, self.view
         b.record({"decisions": [dict(id=4, revision=1, depends_on=[3, 1])]})
         v.select(4)
         self.screen(28, 110)
         layout = v.canvas.layout
-        self.assertEqual(layout.pos[1][0], layout.pos[3][0])
+        self.assertEqual(layout.pos[1][0] + 1, layout.pos[3][0])
         self.assertEqual(layout.pos[2][0] + 1, layout.pos[3][0])
         self.assertEqual(layout.pos[3][0] + 1, layout.pos[4][0])
-        self.assertIs(v.canvas.base.routes, layout.routes)
         self.ui.key(LEFT)
-        self.assertIn(v.node, (1, 3))
+        self.assertEqual(v.node, 3)
         self.ui.key(RIGHT)
         self.screen(24, 82)
+        self.assertIs(v.canvas.layout, layout)
         self.assertIn(v.node, v.canvas.cards)
         self.assertEqual(self.composer.work, (3,))
 
     def test_focus_keeps_vertical_order_and_arrows_follow_direct_paths(self):
-        # A short input to a join moves into the preceding column. Two
-        # endpoints previously traded rows when moving up between them.
+        # Two endpoints previously traded rows when moving up between them.
         paths = {
             18: [],
             20: [],
@@ -552,24 +549,20 @@ class GraphPreview(unittest.TestCase):
         }
         g = Graph({n: {"value": {"depends_on": ps}} for n, ps in paths.items()})
         base = Layout(g, {})
-        for focus in (26, 29):
-            layout = base.focused(g, {}, g.anchors.get(focus))
-            self.assertLess(layout.pos[29][1], layout.pos[26][1])
-            self.assertEqual(layout.move(26, 1, -1), 29)
-            self.assertNotEqual(layout.move(29, 1, -1), 26)
+        self.assertLess(base.pos[29][1], base.pos[26][1])
+        self.assertEqual(base.move(26, 1, -1), 29)
+        self.assertNotEqual(base.move(29, 1, -1), 26)
         # The card on the same row can belong to a parallel branch.
         self.assertIn(base.move(29, 0, -1), (27, 28))
 
-    def test_arrows_reach_every_card_after_reflow(self):
+    def test_arrows_reach_every_card_without_reflow(self):
         def check(rows, items):
             graph = Graph(rows, items)
             base = Layout(graph, items)
             transitions = {}
             for n in base.pos:
-                root = items[n]["root"] if n < 0 else n
-                layout = base.focused(graph, items, graph.anchors.get(root))
                 transitions[n] = {
-                    layout.move(n, axis, sign) for axis in (0, 1) for sign in (-1, 1)
+                    base.move(n, axis, sign) for axis in (0, 1) for sign in (-1, 1)
                 }
             for start in transitions:
                 seen = {start}
@@ -590,7 +583,7 @@ class GraphPreview(unittest.TestCase):
                     rows[n]["value"]["depends_on"].append(p)
             check(rows, {})
 
-        # A jump can also split peer cards across projected columns.
+        # Include shortcuts, a loop and a shared note on separate paths.
         paths = [[], [1], [1], [], [1, 2, 4], [], [1, 2, 5, 6], [1, 5]]
         rows = {n: {"value": {"depends_on": ps}} for n, ps in enumerate(paths, 1)}
         check(rows, {})
@@ -615,13 +608,13 @@ class GraphPreview(unittest.TestCase):
         v.select(7)
         self.screen()
         pos = v.canvas.layout.pos
-        self.assertEqual(pos[7][0] - pos[note][0], 1)
+        self.assertEqual(pos[7][0] - pos[note][0], 3)
         self.assertEqual(pos[note][0], pos[1][0])
-        self.assertEqual(pos[1][0], pos[4][0])
+        self.assertEqual(pos[1][0] + 2, pos[4][0])
         v.select(note)
         self.screen()
         pos = v.canvas.layout.pos
-        self.assertEqual(pos[7][0] - pos[1][0], 1)
+        self.assertEqual(pos[7][0] - pos[1][0], 3)
         self.assertEqual(pos[note][0], pos[1][0])
         self.assertNotIn(7, v.context_preview.summary.order)
 

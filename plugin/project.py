@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
+from copy import copy
 from itertools import islice
 
 from actions import Actions, BlockerTarget, BranchTarget, RemoveLink, ReviewTarget
@@ -144,6 +145,7 @@ class Project:
         for trial in alternatives(self.board):
             if not trial.data.get("archived") and trial.data["state"] != "merged":
                 self.routes_by_id[trial.root].append((trial.name, trial.data["text"]))
+        self.route_rows = min(3, max(map(len, self.routes_by_id.values()), default=0))
 
     def sync(self):
         self.panel.tree()
@@ -158,6 +160,11 @@ class Project:
         if self.seen == self.board.seq:
             return
         self.seen = self.board.seq
+        self.has_reviews = any(
+            len(span) > 1 and span[1] > 1
+            for row in self.board.rows.values()
+            if (span := row.get("review_span"))
+        )
         if self.menu and (
             self.number not in self.graph.position
             or self.board.rows[self.number]["revision"] != self.menu.revision
@@ -204,10 +211,10 @@ class Project:
         self.select(n)
 
     def select(self, n):
+        self.canvas.hover = None
         self.preview_revision += 1
         self.browsed = True
         self.open_right = False
-        self.canvas.manual_scroll = False
         self.node = n
         self.number = self.parts.root(n)
         self.page = 0
@@ -230,7 +237,7 @@ class Project:
         if (self.browsed or self.picks) and self.node:
             return tuple(dict.fromkeys((self.node, *self.picks)))
 
-    def open_address(self, cards):
+    def open_address(self, cards, *, focus=False):
         """Restore an explicit, one-use preview. Never commit a partial selection."""
         try:
             nodes = card_ids(cards, MAX_WORK)
@@ -243,7 +250,12 @@ class Project:
                 or self.parts.root(node) not in self.graph.position
             ):
                 return self.panel.notice(f"{label(node)} unavailable · Check the graph")
-        self.select(nodes[0])
+        if focus:
+            self.visit(nodes[0])
+            self.panel.focus = True
+            self.panel.message = ""
+        else:
+            self.select(nodes[0])
         self.picks = dict.fromkeys(nodes[1:])
         self.panel.repaint()
 
@@ -264,6 +276,8 @@ class Project:
     def workspace_lines(self, height, width, *, inline=False):
         ui = self.panel
         ui.caret = None
+        if not ui.captured:
+            self.canvas.hover = None
         self.sync()
         opening = self.open_right
         lines = self.context_preview.workspace(self, max(1, height - 1), width)
@@ -291,6 +305,8 @@ class Project:
                 hint += "   " + ui.message
             elif self.node:
                 hint += "   ↑↓←→ Move   Enter Actions"
+                if width >= 48:
+                    hint += " & zoom"
             elif self.board.enabled and self.board.undo_cutoff is not None:
                 hint += "   Enter Restore"
         elif ui.message:
@@ -309,9 +325,15 @@ class Project:
         lines.append(cell(style, "  " + hint, width))
         return lines
 
+    @property
+    def pointing(self):
+        return bool(
+            self.canvas.overview and not self.modal and self.node and self.canvas.points
+        )
+
     def mouse(self, button, x, y, released):
         bar = self.bar
-        if released or not bar:
+        if released:
             self.drag = None
             return
         if (
@@ -323,8 +345,22 @@ class Project:
             or self.help
             or self.clear_seq is not None
             or not self.canvas.token
-            or self.canvas.token[:2] != (self.board.seq, self.parts.version)
+            or self.canvas.token != (self.board.seq, self.parts.version)
         ):
+            return
+        if self.pointing:
+            point = self.canvas.points.get((x, y - self.canvas.offset))
+            if button == 35:
+                if point != self.canvas.hover:
+                    self.canvas.hover = point
+                    self.panel.repaint()
+                return
+            if button == 0 and point is not None:
+                self.select(point)
+                self.panel.repaint()
+                return
+        if not bar:
+            self.drag = None
             return
         current = self.canvas.origin[0]
         if button == 0 and y == bar.row and 0 <= x < bar.width:
@@ -377,6 +413,7 @@ class Project:
     def key(self, key):
         ui = self.panel
         self.drag = None
+        self.canvas.hover = None
         if self.clear_seq is not None:
             choice = self.clear_picker.choose(key)
             if choice is None and key not in ("y", "Y", "n"):
@@ -460,7 +497,7 @@ class Project:
         elif key in (UP, DOWN, LEFT, RIGHT) and not self.timeline:
             if self.canvas.token != self.canvas.layout_key(self):
                 # A burst of arrows can arrive before the next frame.
-                # Reproject the coordinates without painting a throwaway map.
+                # Refresh changed data without painting a throwaway map.
                 self.canvas.prepare(self, 80, workspace=ui.workspace)
             self.canvas.move(
                 self, int(key in (UP, DOWN)), 1 if key in (RIGHT, DOWN) else -1
@@ -552,6 +589,9 @@ class Project:
         elif action == "zoom":
             self.timeline = self.inspect = False
             self.canvas.compact = not self.canvas.compact
+        elif action == "scale":
+            self.canvas.zoom()
+            self.bar = self.drag = None
         elif action == "unpick_all":
             self.preview_revision += 1
             self.picks.clear()
@@ -897,6 +937,7 @@ class Project:
         if self.reading:
             return self.read_all(height, width)
         graph = self.graph
+        overview = self.canvas.overview and not self.modal and bool(graph.timeline)
         out = []
 
         def line(style, text):
@@ -906,7 +947,11 @@ class Project:
         mode = (
             "Timeline"
             if self.timeline
-            else "Overview" if self.canvas.compact else "Map"
+            else (
+                "Overview"
+                if self.canvas.overview
+                else "Compact" if self.canvas.compact else "Map"
+            )
         )
         heading = f"  Project graph   /   {mode}" if width >= 52 else " Project graph"
         size = len(graph.timeline)
@@ -915,7 +960,7 @@ class Project:
         )
         status = (summary + "    " if width >= 85 else "") + state + "  "
         line(ACCENT, pair(heading, status, width))
-        if height >= 17 and size and not (self.menu and width < 76):
+        if height >= 17 and size and not overview and not (self.menu and width < 76):
             if self.timeline:
                 line(
                     DIM,
@@ -977,7 +1022,7 @@ class Project:
                     0, (REVIEW, f"  Affects {len(affected)}   " + ids(affected))
                 )
         else:
-            if size and height >= 10:
+            if size and height >= 10 and not overview:
                 if self.node < 0:
                     item = self.parts.items[self.node]
                     lead = f"{label(self.node)}   {item['state'].upper()} · {label(item['parent'])}"
@@ -1002,12 +1047,13 @@ class Project:
                             f"  {tag(self.number)}   {mark} · {source}    {summary}",
                         )
                     )
-            if height >= 14 and self.node and self.node > 0:
-                receipt = ui.review_status(self.node)
-                if receipt:
-                    footer.append((TEAL, "  Review   " + receipt))
-                routes = self.routes_by_id.get(self.node, [])
-                if routes and height >= 19:
+            if height >= 14 and self.node and not overview:
+                # A selection can change the footer, never the map's height.
+                receipt = ui.review_status(self.node) if self.node > 0 else ""
+                if receipt or self.has_reviews or self.board.intent_reviews:
+                    footer.append((TEAL, "  Review   " + receipt if receipt else ""))
+                if self.route_rows and height >= 19:
+                    routes = self.routes_by_id.get(self.node, [])
                     for i, (name, text) in enumerate(routes[:2]):
                         edge = "└─" if i == len(routes) - 1 else "├─"
                         footer.append((SKY, f"    {edge} {name}   {text}"))
@@ -1018,6 +1064,7 @@ class Project:
                                 f"    └─ +{len(routes)-2}   More actions → Explore alternatives",
                             )
                         )
+                    footer.extend([(DIM, "")] * (self.route_rows - len(routes)))
             if not size and self.board.read_only:
                 footer.append((ACCENT, "  Esc Back"))
             elif not size:
@@ -1092,7 +1139,9 @@ class Project:
             or ui.editing
             or self.clear_seq is not None
         )
-        if browsing and self.open_right and available > 0:
+        if overview:
+            map_width = self.context_preview.map_width(width)
+        if browsing and not overview and self.open_right and available > 0:
             self.open_right = False
             columns, _ = self.canvas.prepare(self, map_width)
             last = self.canvas.layout.width - columns
@@ -1102,7 +1151,13 @@ class Project:
                 if self.node != old:
                     # Rebuild the footer for the new preview before painting.
                     return self.render(height, width)
-        if show_context and not side and width >= 28 and available >= 5:
+        if (
+            show_context
+            and not side
+            and not overview
+            and width >= 28
+            and available >= 5
+        ):
             footer[0:0] = self.context_preview.compact(
                 self, width, min(3, available - 4)
             )
@@ -1114,7 +1169,9 @@ class Project:
             self.visible_rows = max(
                 1, room // (2 if self.timeline else 3 if self.canvas.compact else 5)
             )
-        if self.menu and room > 0:
+        if overview and room > 0:
+            out.extend(self.context_preview.overview(self, room, width, len(out)))
+        elif self.menu and room > 0:
             if width < 76:
                 out.extend(self.menu.render(room, width))
             else:
@@ -1133,13 +1190,14 @@ class Project:
             for entry in (
                 "PROJECT GRAPH",
                 "Arrow keys move between cards. Enter opens actions. Esc goes back.",
+                "Choose Zoom out for symbols. Hover to read, click to select.",
                 "Drag the bar below a wide map or scroll horizontally to pan.",
                 (
                     "Work from here sets chat and /goal context. Ask once keeps it unchanged."
                     if ui.bridge and ui.bridge.native
                     else "Work from here adds context to chat. Ask once keeps the selection unchanged."
                 ),
-                "Inputs sit left, results right. Columns count hops from the selected card.",
+                "Inputs sit left, results right. A join follows its deepest input.",
                 "Solid arrows add context. Dashed arrows show origins.",
                 "Related links appear automatically. Remove one under More actions.",
                 (
@@ -1158,20 +1216,23 @@ class Project:
             )[:room]:
                 line(TEAL if entry.isupper() else TEXT, "  " + entry)
         elif size and room > 0 and not self.timeline:
+            # An editor or inspector can temporarily use the full terminal.
+            # Its different viewport must not scroll the map behind it.
+            canvas = self.canvas if browsing else copy(self.canvas)
             info = self.material if self.node < 0 else self.detail
             if self.inspect and width < 92:
                 out.extend(info(room, width))
             elif side:
                 right = min(42, max(34, width // 4))
                 left = width - right - 5
-                drawing = self.canvas.arrange(self, room, left)
+                drawing = canvas.arrange(self, room, left)
                 preview = self.context_preview.render(self, room, right)
                 for strip, entry in zip(drawing, preview):
                     out.append(strip + RULE + "  │  " + RESET + entry)
             elif self.inspect:
                 right = min(58, width * 2 // 5)
                 left = width - right - 5
-                drawing = self.canvas.arrange(self, room, left)
+                drawing = canvas.arrange(self, room, left)
                 notes = info(room, right)
                 for i, strip in enumerate(drawing):
                     out.append(
@@ -1182,10 +1243,10 @@ class Project:
                         + (notes[i] if i < len(notes) else " " * right)
                     )
             else:
-                out.extend(self.canvas.arrange(self, room, width))
+                out.extend(canvas.arrange(self, room, width))
             if not self.inspect and height >= 11 and width >= 52:
-                start, _, shown, _ = self.canvas.viewport
-                total = self.canvas.layout.width
+                start, _, shown, _ = canvas.viewport
+                total = canvas.layout.width
                 if shown < total:
                     stop = start + shown
                     span = str(stop) if shown == 1 else f"{start+1}–{stop}"

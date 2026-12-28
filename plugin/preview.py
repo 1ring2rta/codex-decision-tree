@@ -4,7 +4,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import sqlite3
 
-from canvas import PURPLE, SKY, TEAL, TEXT, Scrollbar
+from canvas import GOLD, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, preview
 from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
@@ -333,8 +333,9 @@ class ContextPreview:
             text += f"   {self.summary.recall} recall"
         return text.replace("   ", " ") if len(text) > 34 else text
 
-    def relations(self, view, width):
-        graph, n = view.graph, view.number
+    def relations(self, view, width, node=None):
+        node = node or view.node
+        graph, n = view.graph, view.parts.root(node)
         parents = graph.parents[n]
         children = graph.children.get(n, ())
         refs = list(dict.fromkeys(graph.references[n] + graph.backlinks.get(n, [])))
@@ -342,8 +343,8 @@ class ContextPreview:
             yield TEAL, "Depends on", names(parents, width - 12)
         if children:
             yield TEAL, "Feeds", names(children, width - 8)
-        origins = graph.origins.get(view.node, ())
-        derived = graph.derived.get(view.node, ())
+        origins = graph.origins.get(node, ())
+        derived = graph.derived.get(node, ())
         if origins:
             yield SKY, "Derived from", names(origins, width - 14)
         if derived:
@@ -494,8 +495,7 @@ class ContextPreview:
                         title + "  " + names(nodes, max(5, width // 3 - len(title)))
                     )
             extra = self.summary.notice_line(warnings, width - 2, " · ")
-            if extra:
-                lines.append((REVIEW, "  " + extra))
+            lines.append((REVIEW, "  " + (extra or "")))
         return lines
 
     @staticmethod
@@ -508,7 +508,10 @@ class ContextPreview:
         counts = []
         if size:
             counts.append(f"{size} decision" + ("" if size == 1 else "s"))
-            counts.append(f"{len(ui.candidates)} pending")
+            if view.canvas.overview:
+                counts.append(f"{len(view.graph.keys)} key")
+            else:
+                counts.append(f"{len(ui.candidates)} pending")
         if ui.held:
             counts.append(f"{len(ui.held)} unavailable")
         if ui.review_count:
@@ -588,13 +591,110 @@ class ContextPreview:
             return min(available, 7)
         if available <= 13:
             return available
-        # Use the base layout, never the cursor-relative columns. Allocate in
-        # pairs of rows so a new card needn't resize the PTY on every turn.
+        # Round up in pairs so a new card needn't resize the PTY on every turn.
         view.canvas.prepare(view, width, workspace=True)
-        rows = view.canvas.base.height
+        rows = view.canvas.layout.height
         if rows == 1:
             return 13
         return min(available, 6 + 12 * ((rows + 1) // 2))
+
+    @staticmethod
+    def map_width(width):
+        """Reserve a right-hand inspector, even on a narrow split."""
+        if width < 9:
+            return width
+        return width - min(44, max(26, width // 3), width // 2) - 3
+
+    def inspect_node(self, view, height, width):
+        """Local hover must never select a prompt or ask the model for context."""
+        canvas, ui = view.canvas, view.panel
+        n = canvas.hover or view.node
+        number = view.parts.root(n)
+        row = view.board.rows[number]
+        held = number in ui.held
+        text = ui.card_text(number) if held else canvas.body(view, n)
+        title, status, ink = "", "", TEAL
+        if held:
+            status = "Unavailable"
+        elif n < 0:
+            item = view.parts.items[n]
+            status = item["state"].capitalize() + " · " + label(item["parent"])
+            ink = SKY
+        else:
+            title = row["value"].get("title", "")
+            if row.get("needs_review"):
+                source = view.graph.review_sources.get(n)
+                status = "Review from " + label(source) if source else "To review"
+                ink = REVIEW
+            elif n in view.graph.keys:
+                ink, status = GOLD, "Key decision"
+        if canvas.hover and canvas.hover != view.node:
+            status = "Hover · " + status if status else "Hover"
+            if len(label(n)) + len(status) + 1 > width:
+                status = "Hover"
+        out = []
+
+        def line(style, value, right=""):
+            out.append(style + fit(pair(value, right, width), width) + RESET)
+
+        if height <= 1:
+            line(ink, label(n) + "  " + " ".join(text[:width].split()))
+            return out[:height]
+        line(ink + BOLD, label(n), status)
+        if title and title != text and height >= 6:
+            line(BOLD, title)
+        budget = max(1, min(height - len(out), max(3, height // 2)))
+        for s in excerpt(preview(text, width, budget), width, budget):
+            line(TEXT, s)
+        if held:
+            line(REVIEW, ui.hold_hint(number))
+        else:
+            line(RULE, "─" * width)
+            for style, name, ids in self.relations(view, width, n):
+                line(style, name, ids)
+            if (
+                height >= len(out) + 6
+                and n > 0
+                and (reason := row["value"].get("reason"))
+            ):
+                line(DIM, "Why")
+                for s in excerpt(preview(reason, width, 2), width, 2):
+                    line(TEXT, s)
+            if (
+                n > 0
+                and (impact := row["value"].get("impact"))
+                and height >= len(out) + 3
+            ):
+                line(DIM, "Impact")
+                room = min(3, height - len(out))
+                for s in excerpt(preview(impact, width, room), width, room):
+                    line(TEXT, s)
+        return (out + [" " * width] * height)[:height]
+
+    def overview(self, view, height, width, offset):
+        canvas = view.canvas
+        left = self.map_width(width)
+        shown, _ = canvas.prepare(view, left)
+        if view.open_right:
+            view.open_right = False
+            canvas.slide(view, canvas.layout.width - shown, shown, opening=True)
+        canvas.offset = offset
+        drawing = canvas.arrange(view, height, left)
+        view.visible_rows = canvas.viewport[3]
+        if width == left:
+            return drawing
+        details = self.inspect_node(view, height, width - left - 3)
+        _, first, _, count = canvas.viewport
+        total = canvas.layout.height
+        top = first * height // total
+        end = max(top + 1, (first + count) * height // total)
+        return [
+            a
+            + (TEAL + " ┃ " if count < total and top <= i < end else RULE + " │ ")
+            + RESET
+            + b
+            for i, (a, b) in enumerate(zip(drawing, details))
+        ]
 
     def workspace(self, view, height, width):
         """Render just the browsing surface, above the native composer."""
@@ -603,6 +703,8 @@ class ContextPreview:
         view.bar = None
         if height <= 1 or width < 1:
             view.drag = None
+            canvas.hover = canvas.measure_key = None
+            canvas.points = {}
         if height < 1 or width < 1:
             return [""] * max(0, height)
         title = self.workspace_title(view, width, enabled)
@@ -629,6 +731,27 @@ class ContextPreview:
             top = max(0, (height - 1 - len(body)) // 2)
             return ([title] + [blank] * top + body + [blank] * height)[:height]
 
+        if canvas.overview:
+            top = [title]
+            if height >= 10:
+                top.append(RULE + "─" * width + RESET)
+            left = self.map_width(width)
+            shown, _ = canvas.prepare(view, left)
+            total = canvas.layout.width
+            scroll = shown < total and left >= 8 and height >= 5
+            room = height - len(top) - int(scroll)
+            out = top + self.overview(view, room, width, len(top))
+            if scroll:
+                view.bar = Scrollbar(len(out), left, shown, total)
+                start = canvas.origin[0]
+                page = f" {start+1}–{start+shown} / {total}"
+                out.append(
+                    view.bar.render(start, left) + DIM + fit(page, width - left) + RESET
+                )
+            else:
+                view.drag = None
+            return out
+
         # A context column earns its space only when the map still has room
         # for several readable cards. Use the stable layout across cursor moves.
         columns, _ = canvas.prepare(view, width, workspace=True)
@@ -637,7 +760,7 @@ class ContextPreview:
             enabled
             and ui.composer
             and height >= 17
-            and (width - right - 5 >= min(100, 40 * canvas.base.width))
+            and (width - right - 5 >= min(100, 40 * canvas.layout.width))
         )
         map_width = width
         if side:
@@ -685,38 +808,54 @@ class ContextPreview:
         # Reserve one row of cards even when a resize leaves very little room.
         scroll = columns < canvas.layout.width and map_width >= 8 and height >= 5
         top = height >= 13
-        notes = notes[: max(0, min(height // 3, height - 6 - top))]
-        bottom = bool(scroll or notes)
-        room = height - 1 - top - bottom - len(notes)
+        # A long list of relations on one card must not resize every row.
+        extras = (
+            ui.review_count
+            or view.has_reviews
+            or view.picks
+            or view.routes_by_id
+            or view.board.organize
+        )
+        slots = 2 if height <= 12 else 5 if extras or canvas.compact else 3
+        slots = max(0, min(height // 3, height - 6 - top, slots))
+        if side:
+            slots = min(slots, int(bool(extras or canvas.compact)))
+        notes = notes[:slots]
+        bottom = bool(scroll or slots)
+        room = height - 1 - top - bottom - slots
         drawing = canvas.arrange(view, room, map_width, workspace=True)
         start, _, shown, view.visible_rows = canvas.viewport
         out = [title]
         rule = RULE + "─" * width + RESET
         if top:
             out.append(rule)
+        if scroll:
+            total = canvas.layout.width
+            stop = start + shown
+            span = str(stop) if shown == 1 else f"{start+1}–{stop}"
+            page = f"{span} / {total}"
+            caption = "  " + page + "  " if not side and width - len(page) >= 12 else ""
+            track = map_width - len(caption)
+            view.bar = Scrollbar(len(out) + room, track, shown, total)
+            drawing.append(view.bar.render(start, track) + DIM + caption + RESET)
+        elif bottom:
+            drawing.append(RULE + "─" * map_width + RESET)
+        if not view.bar:
+            view.drag = None
+        drawing.extend(
+            style + fit("  " + text, map_width) + RESET for style, text in notes
+        )
+        drawing.extend([" " * map_width] * (slots - len(notes)))
         if side:
-            info = self.render(view, room, right, workspace=True)
+            # A receipt or an empty slot under the map must not displace
+            # user rules or file hints from the independent context column.
+            info = self.render(view, len(drawing) - int(scroll), right, workspace=True)
+            if scroll:
+                info.append(DIM + fit("Columns  " + page, right) + RESET)
             out.extend(
                 strip + RULE + "  │  " + RESET + entry
                 for strip, entry in zip(drawing, info)
             )
         else:
             out.extend(drawing)
-        if scroll:
-            total = canvas.layout.width
-            stop = start + shown
-            span = str(stop) if shown == 1 else f"{start+1}–{stop}"
-            page = f"{span} / {total}"
-            if side:
-                page = "  │  " + fit("Columns  " + page, right)
-            else:
-                page = "  " + page + "  " if width - len(page) >= 12 else ""
-            track = width - len(page)
-            view.bar = Scrollbar(len(out), track, shown, total)
-            out.append(view.bar.render(start, track) + DIM + page + RESET)
-        elif bottom:
-            out.append(rule)
-        if not view.bar:
-            view.drag = None
-        out.extend(line(style, text) for style, text in notes)
         return out

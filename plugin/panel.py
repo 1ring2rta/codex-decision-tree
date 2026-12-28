@@ -4,7 +4,7 @@ import re
 import unicodedata
 from board import clean, processed
 from bridge import ERRORS
-from graph import Graph, tag, is_key
+from graph import CARD, Graph, tag, is_key
 from compose import Composer
 from components import Components, label as card_label
 
@@ -226,6 +226,10 @@ class Panel:
                     self.open_project()
                 if not arg:
                     self.focus = True
+                elif self.workspace and CARD.fullmatch(arg):
+                    self.parts.refresh()
+                    self.project.sync()
+                    return self.project.open_address(arg, focus=True)
                 elif arg == "clear":
                     self.project.ask_clear()
                 elif arg == "undo":

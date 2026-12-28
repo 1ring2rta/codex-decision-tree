@@ -200,6 +200,7 @@ class Actions:
         # Opening a drawer must not pan the full map or change its arrow navigation.
         self.canvas = Canvas()
         self.canvas.compact = view.canvas.compact
+        self.canvas.overview = view.canvas.overview
         self.canvas.origin = view.canvas.origin
         self.title = label(node)
         self.text = (
@@ -310,6 +311,18 @@ class Actions:
                             "Move to Processed without sending a message.",
                         )
                     )
+        if not view.timeline and not view.inspect:
+            options.append(
+                (
+                    "scale",
+                    "Zoom in" if view.canvas.overview else "Zoom out",
+                    (
+                        "Show cards around this node."
+                        if view.canvas.overview
+                        else "See the graph as symbols with details on the right."
+                    ),
+                )
+            )
         options.append(
             (
                 "details",
@@ -439,7 +452,7 @@ class Actions:
                 )
             )
         browse = [("read", "Read all", "Scroll through choices, notes and replies.")]
-        if not view.timeline:
+        if not view.timeline and not view.canvas.overview:
             browse.append(
                 (
                     "zoom",

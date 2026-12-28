@@ -11,7 +11,7 @@ import terminal as tui
 from goal_resume import goal_id, leave_paused
 from harness import IntentProvider, SEED, turn
 from stock_handoff import wait_for_stock, mentions_graph
-from workspace import context, graph
+from workspace import back_to_chat, context, focus_graph, graph
 
 
 def close():
@@ -88,6 +88,10 @@ def run():
     close()
     at("D07")
     tui.wait_for("Next input · D07")
+    focus_graph(command="/decision D03")
+    back_to_chat()
+    tui.wait_for("Next input · D03")
+    assert Composer(board).work == (7,)
     sent = tui.home / "note.json"
     packet = export("--for", "C01")
     assert packet["work"] == ["C01"] and "Selected note" in str(packet)
@@ -95,13 +99,17 @@ def run():
     sent.write_text(json.dumps(packet))
     tui.send("/goal native-goal-probe")
     goal = finish()
-    tui.wait_for("Next input · D07")
+    tui.wait_for("Next input · D03")
     close()
     tui.waiting.clear()
     tui.hold.clear()
     at("C01+D02")
     leave_paused(thread, goal)
     tui.wait_for("Next input · C01 + D02")
+    count = len(tui.requests)
+    tui.send("/decision D99")
+    tui.wait_for("D99 unavailable")
+    assert len(tui.requests) == count
     assert Composer(board).work == (7,)
     tui.send("/goal resume")
     assert finish() == goal

@@ -1,6 +1,5 @@
 """Thread-local project path, causal dependencies and navigation links."""
 
-from collections import deque
 from collections.abc import Mapping
 from functools import cached_property
 import hashlib
@@ -411,88 +410,15 @@ class Graph:
 
     @cached_property
     def columns(self):
-        """Stable starting columns for branches outside the cursor's paths."""
-        return self._place({})
-
-    def _place(self, fixed):
+        """Place every join after its deepest input. Loops share a column."""
         rank = {}
         for group in self.path_groups:
-            level = fixed.get(group[0])
-            if level is None:
-                # Side branches keep growing from their own parents.
-                level = max(
-                    (
-                        rank[p] + 1
-                        for n in group
-                        for p in self.path_parents[n]
-                        if p in rank
-                    ),
-                    default=0,
-                )
+            level = max(
+                (rank[p] + 1 for n in group for p in self.path_parents[n] if p in rank),
+                default=0,
+            )
             rank.update(dict.fromkeys(group, level))
         return rank
-
-    @cached_property
-    def anchors(self):
-        """Only a path crossing a column can change with the cursor."""
-        rank = self.columns
-        sources, targets = set(), set()
-        for n, parents in self.path_parents.items():
-            for p in parents:
-                if rank[n] - rank[p] > 1:
-                    sources.add(p)
-                    targets.add(n)
-        if not sources:
-            return {}
-
-        for nodes, edges in (
-            (sources, self.path_parents),
-            (targets, self.path_children),
-        ):
-            queue = list(nodes)
-            while queue:
-                for other in edges.get(queue.pop(), ()):
-                    if other not in nodes:
-                        nodes.add(other)
-                        queue.append(other)
-
-        # All positions on an unbranched run yield the same relative layout.
-        anchors = {}
-        for group in self.path_groups:
-            head = group[0]
-            if head not in sources and head not in targets:
-                continue
-            anchor = head
-            if len(group) == 1 and len(self.path_parents[head]) == 1:
-                parent = self.path_parents[head][0]
-                if parent in anchors and len(self.path_children[parent]) == 1:
-                    anchor = anchors[parent]
-            anchors.update(dict.fromkeys(group, anchor))
-        return anchors
-
-    @cached_property
-    def path_group_of(self):
-        return {n: group for group in self.path_groups for n in group}
-
-    def columns_from(self, node):
-        """Signed shortest paths from one decision, with each loop at one depth."""
-        anchor = self.anchors.get(node)
-        if anchor is None:
-            return self.columns
-        groups = self.path_group_of
-        distance = {anchor: 0}
-        for step, edges in ((-1, self.path_parents), (1, self.path_children)):
-            queue = deque([anchor])
-            while queue:
-                head = queue.popleft()
-                for member in groups[head]:
-                    for other in edges.get(member, ()):
-                        target = groups[other][0]
-                        if target not in distance:
-                            distance[target] = distance[head] + step
-                            queue.append(target)
-        first = min(distance.values())
-        return self._place({n: d - first for n, d in distance.items()})
 
     @cached_property
     def frontier_path(self):

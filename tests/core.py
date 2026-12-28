@@ -1601,6 +1601,44 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
         term.panel.command.assert_called_once_with("")
         self.assertEqual(term.command, "")
 
+    async def test_card_command_uses_a_complete_address_in_an_open_workspace_only(self):
+        for keys, expected in [
+            ("/decision D52", "D52"),
+            ("/decision  d52 ", "D52"),
+            ("/decision C045", None),
+            ("/decision c45", "C45"),
+            ("/decision D59\x7f2", "D52"),
+            ("\033[200~/decision D52\033[201~", "D52"),
+            ("/decisions D52", None),
+            ("/decision D00", None),
+            ("/decision D52 summary", None),
+            ("/decision D52+D03", None),
+            ("draft /decision D52", None),
+            ("/decision D9223372036854775807", "D9223372036854775807"),
+        ]:
+            for enabled in (False, True):
+                with self.subTest(keys=keys, enabled=enabled):
+                    term = Terminal(graph_native=True)
+                    term.panel.board = Mock(tracking_requested=enabled)
+                    term.panel.project = Mock(modal=False)
+                    term.panel.bridge = Mock(native_prompt=False)
+                    term.send = Mock()
+                    term.panel.command = Mock()
+                    term.repaint = Mock()
+                    term.keys = keys + "\r"
+                    term.consume()
+                    if enabled and expected:
+                        term.panel.command.assert_called_once_with(expected)
+                        self.assertEqual(
+                            (term.command, term.left, term.right), ("", 0, 0)
+                        )
+                    else:
+                        term.panel.command.assert_not_called()
+                        self.assertEqual(
+                            "".join(c.args[0] for c in term.send.call_args_list),
+                            keys + "\r",
+                        )
+
     async def test_command_edits_and_terminal_replies(self):
         for keys, arg in [
             ("/decision\r", ""),

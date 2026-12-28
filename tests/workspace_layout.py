@@ -11,6 +11,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
+from canvas import Paper
 from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
@@ -227,6 +228,36 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("intent_cursor", request)
         self.assertNotIn("user_intent", request)
 
+    def test_review_footer_leaves_the_context_column_its_full_height(self):
+        self.fork()
+        b = self.board
+        self.ui.bridge.native = False
+        self.composer.use([3])
+        quotes = [f"Report metric {n}." for n in range(4)]
+        b.record(
+            dict(decisions=[], intents=[dict(quote=q, nodes=[3]) for q in quotes]),
+            turn="rules",
+            texts=tuple(quotes),
+        )
+        b.correct(b.rows[1], "Use household splits.")
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=1, revision=2, decision="Use household splits."),
+                    *(dict(id=n, revision=2, review="keep") for n in (2, 3, 4)),
+                ]
+            )
+        )
+        self.view.select(1)
+        self.assertIn("Review   3 kept", self.screen(18, 147))
+        frame = self.view.canvas
+        before = frame.viewport, frame.bands
+        self.view.select(3)
+        screen = self.screen(18, 147)
+        self.assertEqual((frame.viewport, frame.bands), before)
+        for quote in quotes:
+            self.assertIn("D03  " + quote, screen)
+
     def test_review_and_offscreen_links(self):
         self.fork()
         self.board.correct(self.board.rows[1], "Use a new validation split.")
@@ -272,6 +303,241 @@ class WorkspaceLayout(unittest.TestCase):
                 self.ui.key(ENTER)
                 return
         self.fail(f"Missing {prefix}")
+
+    def test_zoom_and_hover_never_consume_an_input(self):
+        self.fork()
+        b, ui, v, c = self.board, self.ui, self.view, self.composer
+        self.screen(15, 99)
+        v.select(3)
+        v.picks = {4: None}
+        ui.focus = True
+        frame = v.canvas
+        initial = (v.node, v.preview_revision, v.prompt_selection(), c.work, b.seq)
+        ui.key(ENTER)
+        self.choose_action("Zoom out")
+        self.assertTrue(frame.overview)
+        self.assertIn("Report accuracy by subject.", self.screen(15, 99))
+        x, y = frame.cards[2]
+        v.mouse(35, x, frame.offset + y, False)
+        screen = self.screen(15, 99)
+        self.assertIn("Hover", screen)
+        self.assertIn("Fit a classifier.", screen)
+        self.assertNotIn("Report accuracy by subject.", screen)
+        self.assertEqual(
+            (v.node, v.preview_revision, v.prompt_selection(), c.work, b.seq), initial
+        )
+        v.mouse(35, 99, 0, False)
+        self.assertIn("Report accuracy by subject.", self.screen(15, 99))
+        v.mouse(0, x, frame.offset + y, False)
+        v.mouse(0, x, frame.offset + y, True)
+        self.assertEqual(v.prompt_selection(), (2, 4))
+        self.assertIn("Fit a classifier.", self.screen(15, 99))
+        self.assertEqual(c.work, (3, 4))
+        ui.key(ESC)
+        self.assertFalse(ui.captured)
+        self.assertIn("Next input · D02 + D04", self.screen(15, 99))
+        ui.command("")
+        ui.key(ENTER)
+        self.choose_action("Zoom in")
+        self.assertFalse(frame.overview)
+        self.assertIn("Fit a classifier.", self.screen(15, 99))
+        self.assertEqual(v.prompt_selection(), (2, 4))
+        self.assertEqual(b.seq, initial[-1])
+        self.assertFalse(ui.bridge.writer)
+
+    def test_no_cursor_dependent_columns_lanes_or_ports(self):
+        self.fork()
+        b, v = self.board, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Join the branches",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[1, 3, 4],
+                    ),
+                    dict(
+                        decision="Export",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[6, 2],
+                    ),
+                ]
+            ),
+            origins=[5],
+        )
+        self.ui.parts.add(2, b.rows[2], "Question about training")
+        self.ui.focus = True
+        render = Paper.render
+        wires = []
+
+        def sample(paper):
+            wires.append(
+                ({p: mask for p, (mask, _) in paper.strokes.items()}, paper.marks)
+            )
+            return render(paper)
+
+        with patch.object(Paper, "render", sample):
+            for overview in (False, True):
+                v.canvas.overview = overview
+                v.select(2)
+                self.screen(38, 267)
+                layout = v.canvas.layout
+                self.assertEqual(set(layout.pos), set(v.canvas.cards))
+                original = (layout.pos.copy(), v.canvas.viewport, v.canvas.cards.copy())
+                strokes, marks = wires[-1]
+                if overview:
+                    self.assertTrue(marks)
+                else:
+                    self.assertTrue(strokes)
+                    self.assertTrue(marks)
+                for n in layout.pos:
+                    v.select(n)
+                    s = self.screen(38, 267)
+                    self.assertIs(layout, v.canvas.layout)
+                    self.assertEqual(
+                        original, (layout.pos, v.canvas.viewport, v.canvas.cards)
+                    )
+                    if overview:
+                        self.assertEqual(marks, wires[-1][1])
+                        diagram = "".join(
+                            x.split(" │ ")[0] for x in s.splitlines()[2:-1]
+                        )
+                        self.assertFalse(any(ch.isalnum() for ch in diagram))
+                        self.assertIn(v.canvas.body(v, n), s)
+                    else:
+                        self.assertEqual((strokes, marks), wires[-1])
+
+    def test_editor_and_zoom_roundtrip_do_not_pan_the_map(self):
+        v, ui = self.view, self.ui
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(decision=f"Choice {n}", reason="why", impact="effect")
+                    for n in range(1, 31)
+                ]
+            )
+        )
+        ui.focus = True
+        self.screen(12, 99)
+        v.select(18)
+        self.screen(12, 99)
+        v.act("scale")
+        self.screen(12, 99)
+        frame = v.canvas
+        first = frame.viewport, frame.cards.copy()
+        v.select(min(frame.cards))
+        self.screen(12, 99)
+        self.assertEqual((frame.viewport, frame.cards), first)
+        ui.key(ENTER)
+        self.choose_action("Edit decision")
+        self.assertTrue(ui.editing)
+        v.render(50, 100)
+        ui.key(ESC)
+        self.screen(12, 99)
+        self.assertEqual((frame.viewport, frame.cards), first)
+        v.act("scale")
+        self.screen(12, 99)
+        v.act("scale")
+        self.screen(12, 99)
+        self.assertEqual((frame.viewport, frame.cards), first)
+        self.screen(2, 99)
+        self.assertFalse(v.pointing)
+        self.screen(12, 99)
+        self.assertTrue(v.pointing)
+        self.assertEqual((frame.viewport, frame.cards), first)
+
+    def test_overview_handles_narrow_resizes_and_pan_at_edges_only(self):
+        v, b = self.view, self.board
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Step {n}",
+                        reason="why",
+                        impact="effect",
+                        depends_on=[n - 1] if n > 1 else [],
+                    )
+                    for n in range(1, 31)
+                ]
+            )
+        )
+        self.ui.focus = True
+        self.screen(16, 99)
+        v.act("scale")
+        for h, w in [(3, 1), (5, 12), (9, 32), (12, 79), (20, 148)]:
+            for n in (1, 16, 30):
+                v.select(n)
+                self.screen(h, w)
+                self.assertIn(n, v.canvas.cards)
+                self.assertEqual(len(v.canvas.points), len(v.canvas.cards))
+        for overview in (False, True):
+            v.canvas.overview = overview
+            v.select(1)
+            self.screen(16, 99)
+            columns = v.canvas.viewport[2]
+            self.assertLess(columns, 30)
+            self.assertGreaterEqual(columns, 2)
+            for n in range(1, 31):
+                v.select(n)
+                self.screen(16, 99)
+                self.assertEqual(v.canvas.origin[0], max(0, n - columns))
+                self.assertIn(n, v.canvas.cards)
+
+    def test_pan_translates_the_same_cells_even_across_a_long_shortcut(self):
+        v, b = self.view, self.board
+        decisions = [
+            dict(
+                decision=f"Step {n}" if n != 3 else "A longer decision " * 6,
+                reason="Why",
+                impact="Effect",
+                depends_on=[n - 1] if n > 1 else [],
+            )
+            for n in range(1, 25)
+        ]
+        decisions[-1]["depends_on"].append(1)
+        b.record(dict(decisions=decisions))
+        self.ui.focus = True
+        render = Paper.render
+        wires = []
+
+        def sample(paper):
+            cells = {p: mask for p, (mask, _) in paper.strokes.items() if mask}
+            cells.update(paper.marks)
+            wires.append((paper.cols, cells))
+            return render(paper)
+
+        with patch.object(Paper, "render", sample):
+            for overview in (False, True):
+                frame = v.canvas
+                frame.overview = overview
+                v.select(1)
+                self.screen(19, 82)
+                cols = frame.viewport[2]
+                self.assertGreaterEqual(cols, 2)
+                self.assertLess(cols + 1, 24)
+                old = frame.cards.copy()
+                if not overview:
+                    bands = frame.bands.copy()
+                v.select(cols + 1)
+                self.screen(19, 82)
+                self.assertNotIn(1, frame.cards)
+                self.assertNotIn(24, frame.cards)
+                self.assertEqual(frame.origin, (1, 0))
+                if overview:
+                    shifts = {old[n][0] - frame.cards[n][0] for n in range(2, cols + 1)}
+                    self.assertEqual(shifts, {3})
+                    pitch = shifts.pop()
+                else:
+                    self.assertEqual(frame.bands, bands)
+                    pitch = (82 + 6) // cols
+                (width, before), (_, after) = wires[-2:]
+                self.assertTrue(after)
+                self.assertEqual(
+                    {(x - pitch, y): c for (x, y), c in before.items() if x >= pitch},
+                    {p: c for p, c in after.items() if p[0] < width - pitch},
+                )
 
     def test_branch_preview_restores_the_whole_join_and_never_commits_it(self):
         self.fork()

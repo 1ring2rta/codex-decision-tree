@@ -407,7 +407,8 @@ def choose(*items):
     key("Enter")
     for item in items:
         wait_for(". " + item)
-        match = re.search(r"([1-9])\. " + re.escape(item), screen())
+        # The arrow-key picker can reach rows beyond the nine number keys.
+        match = re.search(r"([1-9]\d*)\. " + re.escape(item), screen())
         assert match, item
         key("Home", *(["Down"] * (int(match[1]) - 1)), "Enter")
 

@@ -8,6 +8,8 @@ Start a new project with `bin/codex-decision-tree` or enter `/decisions on` in t
 
 Run `/decision` to focus the graph. Use the four arrow keys to preview cards. **Enter** opens actions. **Esc** returns to chat with the preview still visible above the prompt. Sending an ordinary instruction commits your selection. A Codex approval or question takes priority over the graph until you answer.
 
+For a large project, choose **Enter → Zoom out**. Read one decision at a time on the right. **Enter → Zoom in** brings back the cards. If you know the number, type `/decision D52` in chat to go straight there.
+
 The main agent records a decision only when you left a choice open and another reasonable approach would materially change the direction of the project or what you receive. For example, a request for a notebook app could lead to a private offline notebook or a shared workspace. If you requested an offline notebook, that constraint is already settled. Clarification questions, routine implementation details, progress and results stay in chat. A task can finish with no decisions to review.
 
 ```text
@@ -121,13 +123,21 @@ The heavier outline follows your selection. **★** marks a decision that steers
 
 If an early choice keeps getting left out of a long request, open its actions and choose **Mark as key**. Return to the branch you want to work on and check **Context**. A star gives the choice priority when the branch depends on it. **Remove key mark** clears the star. **Let Main mark key decisions** restores automatic marking.
 
-The selected decision is the reference point. Its prerequisites and work origins sit to the left. Decisions that depend on it or grew out of it sit to the right. Immediate neighbors are one column away. Indirect neighbors use the shortest path in each direction. A feedback loop counts as one unit, and all its cards share a column. Related links leave distances unchanged.
+### Zoom and navigation
 
-When two paths reach the same card, the shorter path sets its distance. An arrow on the longer path can point vertically or back toward the cursor. Follow the arrowheads to read the direction of each connection. Other branches keep their own dependency order. **Enter → Explore project → Next frontier** visits branch ends wherever they appear.
+With the graph focused, choose **Enter → Zoom out**. Each symbol represents one card. **◆** marks a key decision, **●** an ordinary decision and **○** a note or discussion. The selected node **◉** and its connections light up. Read the choice, its inputs and its consequences on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
+
+![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
+
+Use the arrows or click a node to select it for your next prompt. In terminals that forward pointer motion, hover to inspect a different card. Move away to return to the selection. Hovering and zooming leave **Next input** and **Working** alone.
+
+The map keeps its layout as you move. If a target is off screen, the view scrolls just far enough to show it. Inputs and work origins sit to the left of their results. A join goes one column beyond its deepest input, so a direct arrow can span several columns. A loop shares one column. Related links appear in the inspector and leave the layout unchanged.
+
+**Enter → Explore project → Next frontier** visits branch ends wherever they appear.
 
 Wide maps without a saved working position open at the right edge with no fixed column limit. Scrolling moves the entire map through consecutive columns. The heading `2–4 / 5` means columns 2 through 4 of 5 are visible. The right edge of the screen may show an intermediate step when you scroll back.
 
-With the graph focused, use **← →** to follow a path and **↑ ↓** to switch branches. At a shortcut, the arrows favor the intervening steps. Parallel cards keep their vertical order as the columns shift. In terminals that forward mouse events you can drag the thumb below the map, click the track, or scroll horizontally. A regular wheel also works over the track. The preview follows the visible selection while the saved working position stays unchanged.
+Use **← →** to follow a path and **↑ ↓** to switch branches. At a shortcut, the arrows favor the intervening steps. You can drag the thumb below the map, click the track or scroll horizontally. A regular wheel also works over the track. The preview follows the visible selection while the saved working position stays unchanged.
 
 ```text
   ╭★ D01 Runtime ─── ✓╮     ╭★ D02 Framework ─ ✓╮      ┏◇ D03 Server ━━━━━ ○┓
@@ -340,6 +350,7 @@ Enter commands in an empty chat composer. The ordinary `bin/codex` launcher leav
 | --- | --- |
 | `/decisions on` | Enable tracking and show the graph above the native composer. |
 | `/decision` | Focus the graph and keep chat visible. **Esc** returns focus to chat. |
+| `/decision D52` | Jump to a decision in the enabled upper graph. Use `/decision C01` for a note or discussion. A missing ID leaves the preview intact. |
 | `/decisions` | Alias for `/decision`. With tracking dormant, either command opens the read-only map. |
 | `/decisions off` | Return this conversation to the official CLI. Other conversations keep their own settings. |
 | `/decisions clear` | Clear decisions, requirements and withdrawal notices in this thread, even before the first card. Select **Clear this chat’s map** and press **Enter** to confirm. **Esc** cancels. |

@@ -1,13 +1,12 @@
-"""Cell-based project canvas with cursor-relative dependency columns."""
+"""Cell-based project canvas with stable dependency columns."""
 
 from collections import defaultdict
 from bisect import bisect_left
-from copy import copy
 from dataclasses import dataclass
 from itertools import islice
 
 from components import label
-from panel import ACCENT, DIM, RESET, REVIEW, fit, prose, width
+from panel import ACCENT, BOLD, DIM, RESET, REVIEW, fit, prose, width
 
 TEAL = "\033[38;5;80m"
 GOLD = "\033[1;38;5;222m"
@@ -284,37 +283,37 @@ class Layout:
                     self.pos[n] = x, y
                     y += 1
         self.index_positions()
-        # Focusing a shortcut can split one layer across several columns,
-        # or pull a distant join into the same column as a nearer child.
-        # Keep the original vertical order available on every projection.
-        self.base_pos = self.pos
-        self.base_columns = self.lines[1]
         self.routes = defaultdict(list)
-        for index, (source, target, _) in enumerate(self.edges):
-            self.routes[source].append(index)
-            self.routes[target].append(index)
+        self.spans = []
+        tracks = defaultdict(dict)
+        self.lanes = {}
+        for index, (a, b, kind) in enumerate(self.edges):
+            self.routes[a].append(index)
+            self.routes[b].append(index)
+            (i, j), (k, l) = self.pos[a], self.pos[b]
+            # A long or diagonal route can cross a window that contains
+            # neither endpoint. Ordinary linear steps need no extra index.
+            if j != l or abs(i - k) > 1:
+                self.spans.append((index, min(i, k), max(i, k), min(j, l), max(j, l)))
+            # A route keeps its lane as other endpoints enter or leave the viewport.
+            if abs(i - k) == 1:
+                lane = tracks[min(i, k)]
+                self.lanes[index] = lane.setdefault(
+                    (a if i < k else b, kind), len(lane)
+                )
 
-    def focused(self, graph, items, anchor):
-        if anchor is None:
-            return self
-        rank = graph.columns_from(anchor)
-        if rank == graph.columns:
-            return self
-        # Project from the same row order on every move. Re-sorting by the
-        # new edges can swap two cards repeatedly as the cursor moves up.
-        layout = copy(self)
-        layout.pos = {}
-        row = 0
-        for y in range(self.height):
-            next_row = {}
-            for _, n in self.lines[0][y]:
-                x = rank[n if n > 0 else items[n]["root"]]
-                j = next_row.get(x, row)
-                layout.pos[n] = x, j
-                next_row[x] = j + 1
-            row = max(next_row.values(), default=row)
-        layout.index_positions()
-        return layout
+    def visible_routes(self, cards, viewport, margin=0):
+        left, top, cols, rows = viewport
+        routes = {i for n in cards for i in self.routes[n]}
+        if cols < self.width or rows < self.height:
+            for index, x0, x1, y0, y1 in self.spans:
+                if x0 >= left + cols or x1 < left:
+                    continue
+                # Shortcuts can turn into a free row outside the endpoints.
+                pad = margin if x1 - x0 > 1 else 0
+                if y0 - pad < top + rows and y1 + pad >= top:
+                    routes.add(index)
+        return sorted(routes)
 
     def index_positions(self):
         self.height = max((y + 1 for x, y in self.pos.values()), default=0)
@@ -348,16 +347,8 @@ class Layout:
     def move(self, n, axis, sign):
         coords = self.pos[n]
         x, y = coords[axis], coords[1 - axis]
-        column, row = self.base_pos[n]
-        if axis == 1 and self.pos is not self.base_pos:
-            peers = self.base_columns[column]
-            i = bisect_left(peers, (row, n)) + sign
-            if 0 <= i < len(peers):
-                return peers[i][1]
-        elif axis == 0:
-            # Follow a real adjacent path before unrelated cards in this row.
-            # Prefer a single layer over a shortcut. Each layer then has a
-            # way into the next one and back, even after the map reflows.
+        if axis == 0:
+            # Prefer an adjacent input or result to a shortcut or a parallel branch.
             direct = []
             for index in self.routes[n]:
                 a, b, kind = self.edges[index]
@@ -366,8 +357,7 @@ class Layout:
                 other = b if sign > 0 else a
                 col, row = self.pos[other]
                 if col == x + sign:
-                    skip = self.base_pos[other][0] != column + sign
-                    direct.append((skip, abs(row - y), kind != "dependency", other))
+                    direct.append((abs(row - y), kind != "dependency", other))
             if direct:
                 return min(direct)[-1]
         # Prefer the actual next card in the same row or column. At a gap,
@@ -396,13 +386,7 @@ class Paper:
 
     def stroke(self, x, y, mask, priority):
         old, tone = self.strokes.get((x, y), (0, 0))
-        # An unrelated crossing cannot turn a highlighted edge into a fork.
-        if priority >= 6 or tone >= 6:
-            if priority < tone:
-                return
-            if priority > tone:
-                old = 0
-                self.marks.pop((x, y), None)
+        # The shape of a crossing belongs to the map. Focus only changes ink.
         self.strokes[x, y] = old | mask, max(priority, tone)
 
     def path(self, points, tone, arrow):
@@ -429,7 +413,7 @@ class Paper:
                     )
             x, y = a, b
         if arrow and 0 <= x < self.cols and 0 <= y < self.rows:
-            if tone >= self.strokes.get((x, y), (0, 0))[1]:
+            if (x, y) not in self.marks or tone in (3, 7):
                 self.marks[x, y] = arrow
 
     def render(self):
@@ -468,18 +452,100 @@ class Paper:
             yield "".join(line) + RESET
 
 
+def route_tone(kind, highlight):
+    if kind == "origin":
+        return 6 if highlight else 1
+    if kind == "reference":
+        return 4 if highlight else 1
+    if kind == "component":
+        return 5 if highlight else 2
+    return 7 if highlight else 3
+
+
+# A Braille cell gives connecting lines a 2 by 4 grid. Nodes themselves
+# always own a whole terminal cell and have an unambiguous mouse target.
+DOTS = ((1, 2, 4, 64), (8, 16, 32, 128))
+
+
+def strand(a, b, width, height, dashed):
+    """Clip in dot coordinates, even for a link many screens long."""
+    x, y = a
+    dx, dy = b[0] - x, b[1] - y
+    length = max(abs(dx), abs(dy), 1)
+    if abs(dx) >= abs(dy):
+        lo, hi = (-x, 2 * width - x) if dx >= 0 else (x - 2 * width + 1, x + 1)
+    else:
+        lo, hi = (-y, 4 * height - y) if dy > 0 else (y - 4 * height + 1, y + 1)
+    for i in range(max(0, lo), min(length + 1, hi)):
+        if dashed and i % 4 == 3:
+            continue
+        t = i / length
+        if abs(dx) > abs(dy):
+            t_y = t * t * (3 - 2 * t)
+        else:
+            t_y = t
+        j, k = x + round(dx * t), y + round(dy * t_y)
+        if 0 <= j < 2 * width and 0 <= k < 4 * height:
+            yield (j // 2, k // 4), DOTS[j % 2][k % 4]
+
+
+def bypass(layout, i, j, k, side):
+    # Probe logical rows, never the visible subset. Panning must not send
+    # a line through a different gap. Bound the search on very wide joins.
+    for distance in range(1, 9):
+        for step in (side * distance, -side * distance):
+            line = layout.lines[0].get(j + step, ())
+            pos = bisect_left(line, (i + 1,))
+            if pos == len(line) or line[pos][0] >= k:
+                return step
+    return side
+
+
+def overview_edge(layout, a, b, point, dy):
+    """Route shortcuts through a free row. Wide fans share a vertical stem."""
+    x, y = point(a)
+    u, v = point(b)
+    i, j = layout.pos[a]
+    k, l = layout.pos[b]
+    x, y, u, v = 2 * x + 1, 4 * y + 1, 2 * u, 4 * v + 1
+    if i == k:
+        lane = x + 2 if i < layout.width - 1 else u - 2
+        return ((x, y), (lane, y), (lane, v), (u, v))
+    if k == i + 1:
+        if abs(y - v) <= max(5, u - x):
+            return ((x, y), (u, v))
+        lane = (x + u) // 2
+        return ((x, y), (lane, y), (lane, v), (u, v))
+    side = -1 if l < j or l == j == layout.height - 1 else 1
+    via = y + 4 * (bypass(layout, i, j, k, side) if dy == 1 else side)
+    return ((x, y), (x + 2, y), (x + 2, via), (u - 2, via), (u - 2, v), (u, v))
+
+
 class Canvas:
     def __init__(self):
         self.token = None
         self.origin = (0, 0)
         self.compact = False
+        self.overview = False
+        self.points = {}
+        self.hover = None
+        self.offset = 0
         self.measure_key = None
-        self.manual_scroll = False
         self.viewport = None
+        self.other_view = None
+
+    def zoom(self):
+        """Keep a separate scroll position for the map and the cards."""
+        saved = self.origin, self.viewport
+        self.origin, self.viewport = self.other_view or (self.origin, None)
+        self.other_view = saved
+        self.overview = not self.overview
+        self.hover = self.measure_key = None
+        self.points = {}
 
     @staticmethod
     def layout_key(view):
-        return view.seen, view.parts.version, view.graph.anchors.get(view.number)
+        return view.seen, view.parts.version
 
     @staticmethod
     def body(view, node):
@@ -490,8 +556,12 @@ class Canvas:
 
     def measure(self, view, viewport, h, card, limit=5):
         """Share spare height among the longest rows, never just the active card."""
-        _, oy, _, rows = viewport
-        minimum = min((h + 1) // rows - 1, 2 if self.compact else 4)
+        _, oy, columns, rows = viewport
+        # On a scrolling surface the height of a row cannot depend on
+        # which prose happens to be visible at the moment.
+        scrolling = columns < self.layout.width or rows < self.layout.height
+        preferred = 2 if self.compact else limit + 2 if scrolling else 4
+        minimum = min((h + 1) // rows - 1, preferred)
         heights = dict.fromkeys(range(oy, oy + rows), minimum)
         desired = heights.copy()
         self.cards = {}
@@ -501,7 +571,7 @@ class Canvas:
             text = self.body(view, node)
             lines = [] if self.compact else preview(text, max(2, card - 4), limit)
             extra = 0
-            if node > 0 and lines and node not in view.panel.held:
+            if not scrolling and node > 0 and lines and node not in view.panel.held:
                 title = view.board.rows[node]["value"].get("title", "")
                 extra = int(
                     card - len(label(node)) - 7 < sum(map(width, title)) <= card - 4
@@ -517,14 +587,13 @@ class Canvas:
                 if effect:
                     impact = preview("Impact  " + effect, max(2, card - 4), 2)
             self.cards[node] = i, j, text, lines, impact
-            if lines:
+            if lines and not scrolling:
                 desired[j] = max(desired[j], 2 + min(limit, len(lines) + extra))
                 consequences[j] = max(
                     consequences[j], 2 + min(limit, len(lines) + min(2, len(impact)))
                 )
-        # An unselected route needs both endpoints on screen. Only the
-        # selected card can also show partial routes beyond the viewport.
-        self.routes = sorted({i for n in self.cards for i in self.layout.routes[n]})
+        # Include the same visible edges and boundary stubs for every focus.
+        self.routes = self.layout.visible_routes(self.cards, viewport, margin=1)
         remaining = h - sum(heights.values()) - rows + 1
         # Spend spare lines on consequences only after the choices themselves fit.
         for targets in (desired, consequences):
@@ -534,6 +603,7 @@ class Canvas:
                         heights[j] += 1
                         remaining -= 1
         gap = min(3, 1 + remaining // (rows - 1)) if rows > 1 else 1
+        self.row_pitch = minimum + gap
         y = (h - sum(heights.values()) - gap * (rows - 1)) // 2
         self.bands = {}
         for j, height in heights.items():
@@ -541,6 +611,14 @@ class Canvas:
             y += height + gap
 
     def prepare(self, view, w, *, workspace=False):
+        token = self.layout_key(view)
+        if token != self.token:
+            self.layout = Layout(view.graph, view.parts.items)
+            self.token = token
+            self.hover = None
+            self.short_width = None
+        if self.overview:
+            return self.spacing(w, self.layout.width, 3, 10)
         # Keep several branches side by side, spending spare room on the
         # choice itself. All cards share a footprint, independent of focus.
         gap = 5 if self.compact else 6
@@ -550,18 +628,6 @@ class Canvas:
             # together on narrower terminals where a single hop still fits.
             minimum = 29 if w >= 64 else 24
         columns = max(1, (w + gap) // (minimum + gap))
-        token = self.layout_key(view)
-        if token != self.token:
-            old = self.layout if self.token and self.token[:2] == token[:2] else None
-            if old is None:
-                self.base = Layout(view.graph, view.parts.items)
-            self.layout = self.base.focused(view.graph, view.parts.items, token[2])
-            if old and old is not self.layout and view.node in old.pos:
-                # Keep the chosen card in the same screen slot across reflow.
-                x, y = old.pos[view.node]
-                i, j = self.layout.pos[view.node]
-                self.origin = self.origin[0] + i - x, self.origin[1] + j - y
-            self.token = token
         layout = self.layout
         columns = min(columns, layout.width)
         # Spend some of the gap on showing the complete path.
@@ -572,6 +638,7 @@ class Canvas:
         return columns, gap
 
     def slide(self, view, offset, columns, *, opening=False):
+        self.hover = None
         layout = self.layout
         offset = max(0, min(offset, layout.width - columns))
         x, y = layout.pos[view.node]
@@ -581,19 +648,99 @@ class Canvas:
             # A note shares its owner's column. Open on the decision itself.
             view.select(view.parts.root(target) if opening else target)
         self.origin = offset, self.origin[1]
-        self.manual_scroll = True
 
     def move(self, view, axis, sign):
         target = self.layout.move(view.node, axis, sign)
         if target == view.node:
             return
         view.select(target)
-        # With space for both sides, show the new card's direct neighbors.
-        # In two columns retain the previous step for orientation.
-        self.manual_scroll = self.viewport is not None and self.viewport[2] < 3
+
+    def pan(self, node, columns, rows):
+        """Pan just far enough to make the requested point visible."""
+        x, y = self.layout.pos[node]
+        ox, oy = self.origin
+        if self.viewport is None:
+            oy = y - (rows - 1) // 2
+        ox = max(0, min(max(ox, x - columns + 1), x, self.layout.width - columns))
+        oy = max(0, min(max(oy, y - rows + 1), y, self.layout.height - rows))
+        return ox, oy
+
+    @staticmethod
+    def spacing(cells, total, minimum, maximum):
+        """Fit whole layers without ever combining two nodes in one cell."""
+        span = max(0, cells - minimum)
+        pitch = min(maximum, max(minimum, span // max(1, total - 1)))
+        return min(total, 1 + span // pitch), pitch
+
+    def symbols(self, view, h, w, columns, dx):
+        layout = self.layout
+        rows, dy = self.spacing(h, layout.height, 1, 4)
+        ox, oy = self.origin = self.pan(view.node, columns, rows)
+        if 1 < columns == layout.width:
+            dx = min(10, max(dx, (w - 3) / (columns - 1)))
+        # Round the origin once. Rounding half cells after adding a pan
+        # offset alternately compresses and stretches adjoining columns.
+        x0 = round((w - 1 - (columns - 1) * dx) / 2)
+        y0 = (h - 1 - (rows - 1) * dy) // 2
+        viewport = (ox, oy, columns, rows)
+        key = self.token, viewport, h, w
+        if self.measure_key != key:
+            self.hover = None
+            self.viewport = viewport
+            self.column_ids = tuple(range(ox, ox + columns))
+
+            def point(node):
+                x, y = layout.pos[node]
+                return x0 + round((x - ox) * dx), y0 + (y - oy) * dy
+
+            self.cards = {
+                n: point(n) for n in layout.visible(self.column_ids, oy, rows)
+            }
+            self.points = {p: n for n, p in self.cards.items()}
+            # Cache paths independently of the cursor. A navigation link is
+            # listed on the right and never looks like another prerequisite.
+            self.routes = defaultdict(set)
+            dots = defaultdict(int)
+            for index in layout.visible_routes(self.cards, viewport, margin=8):
+                a, b, kind = layout.edges[index]
+                if kind == "reference":
+                    continue
+                route = overview_edge(layout, a, b, point, dy)
+                for start, end in zip(route, route[1:]):
+                    for cell, bit in strand(start, end, w, h, kind != "dependency"):
+                        dots[cell] |= bit
+                        self.routes[a].add(cell)
+                        self.routes[b].add(cell)
+            self.lines = {p: chr(0x2800 + bits) for p, bits in dots.items()}
+            self.measure_key = key
+        focus = self.hover or view.node
+        grid = Paper(w, h)
+        grid.marks = self.lines
+        grid.strokes = {p: (0, 7) for p in self.routes.get(focus, ())}
+        for node, (x, y) in self.cards.items():
+            if node in view.picks:
+                ink, dot = PURPLE, "◇"
+            elif node < 0:
+                ink, dot = SKY, "○"
+            elif node in view.panel.held:
+                ink, dot = DIM, "◌"
+            elif view.board.rows[node].get("needs_review"):
+                ink, dot = REVIEW, "◆" if node in view.graph.keys else "●"
+            elif node in view.graph.keys:
+                ink, dot = GOLD, "◆"
+            else:
+                ink, dot = TEXT, "●"
+            if node == view.node:
+                ink, dot = BOLD + "\033[48;5;80;38;5;16m", "◉"
+            elif node == focus:
+                ink, dot = TEAL + BOLD, "◎"
+            grid.cards[y].append((x, 1, ink + dot))
+        return list(grid.render())
 
     def arrange(self, view, h, w, *, workspace=False):
         columns, gap = self.prepare(view, w, workspace=workspace)
+        if self.overview:
+            return self.symbols(view, h, w, columns, gap)
         layout = self.layout
         maximum = 22 if self.compact else 76 if workspace else 48
         card = min(maximum, (w + gap) // columns - gap)
@@ -603,58 +750,27 @@ class Canvas:
         rows = min(layout.height, max(1, (h + 1) // (3 if self.compact else 5)))
         n = view.node
 
-        # Keep the direct neighborhood in view when it fits. Only move the
-        # camera as far as necessary. Unrelated references never pull focus.
-        neighbors = [layout.pos[n]]
-        neighbors.extend(layout.pos[p] for p in view.graph.parents.get(n, ()))
-        neighbors.extend(layout.pos[p] for p in view.graph.children.get(n, ()))
-        neighbors.extend(layout.pos[p] for p in view.graph.origins.get(n, ()))
-        neighbors.extend(layout.pos[p] for p in view.graph.derived.get(n, ()))
-
-        def pan(axis, count, total, *, center=False):
-            low = high = layout.pos[n][axis]
-            origin = self.origin[axis]
-            if center:
-                # Show nearby branches on both sides of the opening card.
-                origin = low - (count - 1) // 2
-            for p in neighbors[1:]:
-                if max(high, p[axis]) - min(low, p[axis]) < count:
-                    low, high = min(low, p[axis]), max(high, p[axis])
-            return max(0, min(max(origin, high - count + 1), low, total - count))
-
-        x = layout.pos[n][0]
-        if self.manual_scroll:
-            ox = max(
-                0, min(max(self.origin[0], x - columns + 1), x, layout.width - columns)
-            )
-        else:
-            ox = pan(0, columns, layout.width)
-        oy = pan(1, rows, layout.height, center=self.viewport is None)
-        # Keep a stable camera even if the next pass can fit an extra row.
-        # Sizing against the previous frame's trimmed rows can cause jitter.
-        self.origin = ox, oy
+        ox, oy = self.pan(n, columns, rows)
         self.column_ids = tuple(range(ox, ox + columns))
-        if workspace and not self.compact:
-            # A short fork can fit above a prompt in a 24-row terminal.
-            # Only use one-line bodies when every visible choice fits.
+        if not self.compact:
+            # A short fork can fit even in a 24-row terminal.
+            # Only use one-line bodies when the whole graph fits that width.
             extra = min(layout.height, (h + 1) // 4)
             if extra > rows:
-                first = pan(1, extra, layout.height)
-                for node in layout.visible(self.column_ids, first, extra):
-                    text = self.body(view, node)
-                    if len(text) > card - 4 or sum(map(width, text)) > card - 4:
-                        break
-                else:
-                    oy, rows = first, extra
-        if workspace and rows > 1:
-            # Rows occupied only by off-screen branches leave little room
-            # for the visible choices. Trim the ends without moving any node.
-            occupied = [
-                layout.pos[node][1]
-                for node in layout.visible(self.column_ids, oy, rows)
-            ]
-            oy = min(occupied)
-            rows = max(occupied) - oy + 1
+                if self.short_width != card:
+                    self.short_width = card
+                    self.short = all(
+                        len(text := self.body(view, node)) <= card - 4
+                        and sum(map(width, text)) <= card - 4
+                        for node in layout.nodes
+                    )
+                if self.short:
+                    _, oy = self.pan(n, columns, extra)
+                    rows = extra
+        self.origin = ox, oy
+        if workspace and columns == 1 and len(layout.lines[1][ox]) == 1:
+            # On a narrow split, give a column's only card all the space.
+            oy, rows = layout.pos[n][1], 1
         x0 = (w - columns * pitch + gap) // 2
         if layout.width == 1:
             # Keep a lone card near the title. Allow a gutter for cycle edges.
@@ -671,13 +787,13 @@ class Canvas:
             return (i - ox) * pitch + x0
 
         def band(j):
-            if j < oy:
-                return -4, -3, -2
-            if j >= oy + rows:
-                return h + 1, h + 2, h + 3
-            return self.bands[j]
+            if j in self.bands:
+                return self.bands[j]
+            # Continue the same row spacing outside the window. The rasterizer
+            # clips the path after its bends and arrowheads have been placed.
+            offset = (j - oy) * self.row_pitch
+            return tuple(y + offset for y in self.bands[oy])
 
-        lanes = {}
         preview = set()
         if view.panel.editing and view.panel.action == "Edit":
             view.panel.affected(view.number)
@@ -686,30 +802,8 @@ class Canvas:
             a, b, kind = layout.edges[index]
             i, j = layout.pos[a]
             k, l = layout.pos[b]
-            if (
-                max(i, k) < ox
-                or min(i, k) >= ox + columns
-                or max(j, l) < oy
-                or min(j, l) >= oy + rows
-            ):
-                continue
             highlight = n in (a, b)
-            if kind == "origin":
-                tone = 6 if highlight else 1
-            elif highlight:
-                tone = {"reference": 4, "component": 5, "dependency": 7}[kind]
-            elif kind == "reference":
-                continue
-            else:
-                tone = 3 if kind == "dependency" else 2
-            if not highlight and not (
-                ox <= i < ox + columns
-                and ox <= k < ox + columns
-                and oy <= j < oy + rows
-                and oy <= l < oy + rows
-            ):
-                # Partial background arrows can imply a false connection.
-                continue
+            tone = route_tone(kind, highlight)
             xa, xb = left(i), left(k)
             top, ya, bottom = band(j)
             dest_top, yb, dest_bottom = band(l)
@@ -731,12 +825,7 @@ class Canvas:
                 d = 1 if i < k else -1
                 start = xa + card if d > 0 else xa - 1
                 end = xb - 1 if d > 0 else xb + card
-                # Keep vertical runs from different sources in separate lanes.
-                track = lanes.setdefault(min(i, k), {})
-                trunk = (a if i < k else b, kind)
-                if trunk not in track:
-                    track[trunk] = len(track)
-                via = min(xa, xb) + card + 1 + (track[trunk] + 1) % (gap - 2)
+                via = min(xa, xb) + card + 1 + (layout.lanes[index] + 1) % (gap - 2)
                 if not self.compact:
                     shift = {
                         "reference": -1,
@@ -746,7 +835,7 @@ class Canvas:
                     }[kind]
                     ya += shift
                     yb += min(shift, 0)
-                    if arrow and j != l and not highlight:
+                    if arrow and j != l:
                         offset = 1 if j < l else -1
                         ya = max(top + 1, min(bottom - 2, ya + offset))
                         yb = max(dest_top + 1, min(dest_bottom - 2, yb - offset))
@@ -756,7 +845,7 @@ class Canvas:
                     (right if d > 0 else back) if arrow else None,
                 )
             elif i == k:
-                side = 1 if i - ox < columns - 1 else -1
+                side = 1 if i < layout.width - 1 or layout.width == 1 else -1
                 edge = xa + card if side > 0 else xa - 1
                 via = edge + side * 2
                 if kind == "reference" and not self.compact:
@@ -771,11 +860,12 @@ class Canvas:
                 d = 1 if i < k else -1
                 start = xa + card if d > 0 else xa - 1
                 end = xb - 1 if d > 0 else xb + card
-                via = bottom if ya <= yb else top - 1
-                if via >= h and top > 0:
-                    via = top - 1
-                elif via < 0 and bottom < h:
-                    via = bottom
+                via = top - 1 if j > l or j == l == layout.height - 1 else bottom
+                if rows == layout.height:
+                    if via >= h and top > 0:
+                        via = top - 1
+                    elif via < 0 and bottom < h:
+                        via = bottom
                 grid.path(
                     [
                         (start, ya),
