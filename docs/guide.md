@@ -470,6 +470,7 @@ python3 tests/reused_file.py bin/codex --portable
 python3 tests/chat_review.py bin/codex
 python3 tests/return_order.py bin/codex --compose --portable
 python3 tests/return_changes.py bin/codex --compose --portable
+python3 tests/evidence_order.py bin/codex --compose --portable
 python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict
 python3 tests/review_reports.py bin/codex --portable --graph --long
 python3 tests/replacement_result.py bin/codex --portable --graph --match --interrupt-read

@@ -12,6 +12,7 @@ from patch_path_test import FileProject, changed, choice
 from bridge import encode
 from components import Components
 from context_pages import projected_bytes
+from context_selector import evidence_distances
 from mcp import TOOL
 from patch_paths import TurnPatches
 
@@ -117,6 +118,62 @@ class Locations(FileProject):
             [(path, ("D01",)) for path in names],
         )
 
+    def test_file_and_reply_cursors_share_one_walk_only_on_overflow(self):
+        self.save("split.py")
+        with patch("compose.evidence_distances", wraps=evidence_distances) as measure:
+            self.begin("small", (2,))
+            first = self.c.project("small", 128000)["context"]
+            self.assertEqual(groups(first), [("split.py", ("D01",))])
+            self.assertNotIn("patch_cursor", first)
+            self.finish()
+            measure.assert_not_called()
+        self.many([f"fold-{i}.py" for i in range(28)], (2,))
+        for i in range(6):
+            turn = f"score-{i}"
+            self.begin(turn, (2,), project=False)
+            self.c.project(turn, 128000, 1)
+            self.c.reply = f"Fold {i}"
+            self.finish()
+        with patch("compose.evidence_distances", wraps=evidence_distances) as measure:
+            self.begin("read", (2,), project=False)
+            first = self.c.project("read", 128000, 2)["context"]
+            self.assertEqual(len(self.all_groups(first, self.c.native_pages)), 29)
+            self.c.read_replies(dict(decisions=[], reply_cursor=first["reply_cursor"]))
+            self.c.project("read", 128000, 2)
+            measure.assert_called_once()
+
+    def test_page_rotates_across_work_then_direct_inputs_without_splitting_sources(
+        self,
+    ):
+        tip = self.chain(60)
+        self.many([f"step-{i}.py" for i in range(7)], (tip,), "busy")
+        self.save("joint.py", "joined", (1, tip))
+        self.save("audit.py", "audit", (3,))
+        self.save("direct.py", "direct", (tip - 1,))
+        self.save("shared.py", "here", (tip,))
+        self.many(["shared.py", "early.py"], (1,), "old")
+        self.save("hidden.py", "hidden", (tip, 2))
+        self.begin("read", (tip, 3), project=False)
+        owner = f"D{tip}"
+        expected = [
+            ("shared.py", (owner,)),
+            ("audit.py", ("D03",)),
+            ("joint.py", ("D01", owner)),
+        ]
+        expected.extend((f"step-{i}.py", (owner,)) for i in reversed(range(7)))
+        expected.extend([("direct.py", (f"D{tip-1}",)), ("early.py", ("D01",))])
+        # Make the two window sizes start with the same remaining paths.
+        self.enterContext(patch("patch_paths.MAX_PATHS", 0))
+        for first, pages in self.selections():
+            self.assertEqual(groups(first), [])
+            (page,) = list(self.walk(first, pages))
+            self.assertEqual(
+                [(r["path"], tuple(r["nodes"])) for r in page["past_patches"]],
+                expected,
+            )
+            self.assertCountEqual(groups(page), [*expected, ("shared.py", ("D01",))])
+            self.assertNotIn("hidden.py", str(page))
+
     def test_split_groups_for_one_file_remain_whole_and_in_scope(self):
         # One name with more sources than can fit on a file page.
         name = "joint.py"
@@ -137,13 +194,18 @@ class Locations(FileProject):
                 expected.append((name, (f"D{n:02}", "D01", "D03")))
         self.save(name, "single", (1,))
         expected.append((name, ("D01",)))
+        self.save("chart.py", "chart", (1, 404))
+        expected.append(("chart.py", ("D01", "D404")))
         self.begin("read", (405,))
         for first, pages in self.selections():
-            self.assertGreater(len(list(self.walk(first, pages))), 1)
+            results = list(self.walk(first, pages))
+            self.assertGreater(len(results), 1)
+            self.assertIn(("chart.py", ("D01", "D404")), groups(results[0]))
+            self.assertIn((name, ("D405", "D01", "D03")), groups(results[0]))
             self.assertCountEqual(self.all_groups(first, pages), expected)
         self.steer(2)
         other = self.c.project("read", 128000)["context"]
-        self.assertEqual(groups(other), [expected[-1]])
+        self.assertEqual(groups(other), [(name, ("D01",))])
         self.assertNotIn("patch_cursor", other)
 
     def test_material_page_and_lookup_only_offer_explicit_notes(self):

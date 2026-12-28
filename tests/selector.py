@@ -16,6 +16,7 @@ from context_selector import (
     dependents,
     direct_branches,
     direct_excerpts,
+    evidence_distances,
     follow_work,
     nearest_causes,
     prioritize_blockers,
@@ -35,6 +36,39 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_page_distance_uses_work_and_only_the_first_stale_reports(self):
+        parents = {
+            "common": (),
+            1: ("common",),
+            2: (1, 3),
+            3: (2,),
+            "chart": (3,),
+            "other": (1,),
+        }
+        index = DecisionIndex(
+            parents, {}, result_status=dict.fromkeys((1, 2, "other"), "inputs_changed")
+        )
+        notes = {
+            "a": Material("chart", "chart"),
+            "b": Material("chart", "a"),
+            "private": Material("chart", "chart"),
+        }
+        plan = select_context(index, ["b"], material=notes)
+        self.assertEqual(plan.refresh_first, (1,))
+        self.assertEqual(
+            evidence_distances(index, plan, ["b", "other"], material=notes),
+            {"b": 0, 1: 0, "a": 1, "common": 1, "chart": 2, 3: 3, 2: 4},
+        )
+        self.assertEqual(plan, select_context(index, ["b"], material=notes))
+
+    def test_page_distance_takes_shortest_route_across_work_points(self):
+        index = DecisionIndex({1: (), 2: (1,), 3: (2,), 4: (3,), 5: (1,)}, {})
+        plan = select_context(index, [4, 5])
+        self.assertEqual(
+            evidence_distances(index, plan, [4, 5]),
+            {4: 0, 5: 0, 3: 1, 1: 1, 2: 2},
+        )
+
     def test_refresh_crosses_plain_choices_and_keeps_independent_inputs(self):
         parents = {
             1: (),

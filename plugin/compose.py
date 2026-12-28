@@ -3,6 +3,7 @@
 from collections import deque
 from contextlib import closing
 from dataclasses import dataclass, field, replace
+from functools import cache
 import json
 import hashlib
 import sqlite3
@@ -44,6 +45,7 @@ from context_selector import (
     Selection,
     answer_inputs,
     dependency_order,
+    evidence_distances,
     follow_work,
     intent_order,
     prioritize_blockers,
@@ -1693,6 +1695,7 @@ class Composer:
             origin = nodes[0]
             if origin in previous and origin not in projection.selection.order:
                 self.sources[origin] = previous[origin]
+        distances = self.page_distances(inputs, projection.selection)
         self.native_pages = Remainder.attach(
             self.board,
             projection.context,
@@ -1702,9 +1705,10 @@ class Composer:
             previous=self.native_pages,
             hidden=self.patches.replaced,
             intent_scope=scope,
+            get_distances=distances,
         )
         pages = (
-            ReplyPages.attach(self.board, projection)
+            ReplyPages.attach(self.board, projection, get_distances=distances)
             if assistant_turns is not None
             else None
         )
@@ -1807,11 +1811,23 @@ class Composer:
             self.rules_seq = token
         return self.rules
 
+    def page_distances(self, nodes, selection):
+        """Walk only for overflow. Both cursors share one traversal per request."""
+
+        @cache
+        def distances():
+            return evidence_distances(
+                self.decision_index(), selection, nodes, material=self.parts.links
+            )
+
+        return distances
+
     def portable_selection(
         self, nodes, previous=(), *, allow_recovery=True, intent_scope=None
     ):
         """Use the same bounded selection for submitted chat and explicit lookup."""
         selection = None
+        distances = None
         if nodes:
             if any(n < 0 for n in nodes):
                 self.parts.refresh(if_changed=True)
@@ -1822,6 +1838,7 @@ class Composer:
                 intent_scope=intent_scope,
             )
             self.board.files.attach(data, room, hidden=self.patches.replaced)
+            distances = self.page_distances(nodes, selection)
             refs = selection.intents
         else:
             data = self.project_only(PORTABLE_WINDOW)
@@ -1837,6 +1854,7 @@ class Composer:
             previous=previous,
             hidden=self.patches.replaced,
             intent_scope=intent_scope,
+            get_distances=distances,
         )
 
     def read_open_reviews(self, args):

@@ -237,3 +237,5 @@ jobs:
           python3 tests/return_order.py bin/codex --compose --portable --enable code_mode_only
           python3 tests/return_changes.py bin/codex --compose --portable
           python3 tests/return_changes.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/evidence_order.py bin/codex --compose --portable
+          python3 tests/evidence_order.py bin/codex --compose --portable --enable code_mode_only

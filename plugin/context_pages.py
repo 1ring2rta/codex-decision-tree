@@ -796,6 +796,7 @@ class Remainder:
         previous=(),
         hidden=(),
         intent_scope=None,
+        get_distances=None,
     ):
         """Only outgoing packets get cursors. Browsing is side-effect free."""
         pages = []
@@ -852,7 +853,13 @@ class Remainder:
             )
         if selection is not None:
             active, pending = board.files.pages(
-                board, packet, selection, parts, hidden, previous
+                board,
+                packet,
+                selection,
+                parts,
+                hidden,
+                previous,
+                get_distances=get_distances,
             )
             if active:
                 packet["patch_cursor"] = active.cursor()

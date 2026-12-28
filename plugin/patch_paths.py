@@ -22,6 +22,7 @@ from context_pages import (
 from graph import CARD, label
 
 MAX_PATHS = 8
+PAGE_PATHS = 12
 MAX_BYTES = 1024
 MAX_TURN = 64
 MAX_OWNERS = 16
@@ -156,7 +157,7 @@ class PatchPages:
             result["review_only"] = True
         if self.review_id is not None:
             result["review_id"] = self.review_id
-        rows, count = fit_groups(islice(self.refs, start, None), 8192 - 192, 12)
+        rows, count = fit_groups(islice(self.refs, start, None), 8192 - 192, PAGE_PATHS)
         if not count:
             raise ValueError("File group exceeds the page size")
         result["past_patches"] = rows
@@ -369,6 +370,7 @@ class PathIndex:
         self.version = None
         self.rows = deque(maxlen=MAX_HISTORY)
         self.by_node = {}
+        self.recency = {}
         self.shared = {}
         self.names = {}
         self.known = frozenset()
@@ -425,6 +427,7 @@ class PathIndex:
         hidden = set()
         groups = defaultdict(dict)
         records = defaultdict(list)
+        recency = {}
         for row in reversed(self.rows):
             if row is None:
                 continue
@@ -434,9 +437,11 @@ class PathIndex:
             if fresh or not nodes:
                 hidden.add(path)
             if nodes and scope not in groups[path]:
+                recency[path, nodes] = len(recency)
                 records[nodes[0]].append((path, nodes, size))
                 groups[path][scope] = (nodes, group_size)
         self.by_node = dict(records)
+        self.recency = recency
         self.names = {
             int(name[1:]) * (1 if name[0] == "D" else -1): name
             for scopes in groups.values()
@@ -484,7 +489,47 @@ class PathIndex:
             for path, nodes, _ in self.by_node.get(owner, ())
         )
 
-    def pages(self, board, packet, selection, parts, hidden, previous):
+    def near_work(self, refs, distances):
+        """Offer distinct paths near work before repeating a shared filename.
+
+        A joint patch may have been recorded with a distant owner first.
+        Schedule it under its closest owner without splitting the group or
+        revealing any of the other edits excluded by the caller.
+        """
+        owners = {
+            self.names[n]: (hops, i)
+            for i, (n, hops) in enumerate(distances.items())
+            if n in self.names
+        }
+        last = (len(distances), len(distances))
+        by_path = defaultdict(list)
+        for ref in refs:
+            owner = min(owners.get(name, last) for name in ref[1])
+            by_path[ref[0]].append((owner, self.recency[ref], ref))
+        # Rank each file once. Take one name from each peer before its
+        # second name, using recency within a peer.
+        for entries in by_path.values():
+            entries.sort()
+        rounds = defaultdict(int)
+        ordered = []
+        for entries in sorted(by_path.values(), key=lambda items: items[0]):
+            hops, owner = entries[0][0]
+            ordered.append((hops, rounds[owner], owner, entries))
+            rounds[owner] += 1
+        ordered.sort()
+        # Send one group per path before its other sources. An unusually
+        # large history can continue on the next byte-bounded page.
+        for i in range(0, len(ordered), PAGE_PATHS):
+            batch = ordered[i : i + PAGE_PATHS]
+            for _, _, _, entries in batch:
+                yield entries[0][2]
+            for _, _, _, entries in batch:
+                for _, _, ref in entries[1:]:
+                    yield ref
+
+    def pages(
+        self, board, packet, selection, parts, hidden, previous, *, get_distances=None
+    ):
         if not self.by_node:
             return None, None
         pending = {self.names[n] for n in selection.review if n in self.names}
@@ -505,6 +550,8 @@ class PathIndex:
 
         missing = set()
         if live:
+            if get_distances and len(live) > 1:
+                live = list(self.near_work(live, get_distances()))
             missing = {n for _, nodes in live for n in nodes}
             missing.difference_update(
                 row["id"] for row in packet["choices"] if "decision" in row

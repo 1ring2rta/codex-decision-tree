@@ -198,6 +198,46 @@ def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref])
         queue.extend(parents[ref])
 
 
+def evidence_distances(
+    index: DecisionIndex,
+    selection: Selection,
+    roots: Iterable[Ref],
+    *,
+    material: Mapping[Ref, Material] | None = None,
+) -> dict[Ref, int]:
+    """Rank supplemental evidence by hops from work or a first stale report.
+
+    Use the complete selection, even when the first page omitted some tips.
+    Only follow selected notes towards their parents. A distance never
+    establishes that a reply or a file is eligible to be read.
+    """
+    material = material or {}
+    selected = set(selection.order)
+    notes = set(selection.material)
+    distance = {}
+    for n in chain(roots, selection.refresh_first):
+        if n in material and n not in notes:
+            n = material[n].owner
+        if n in selected or n in notes:
+            distance[n] = 0
+    queue = deque(distance)
+    while queue:
+        n = queue.popleft()
+        if n in notes:
+            note = material[n]
+            parent = note.parent
+            if parent not in notes or material[parent].owner != note.owner:
+                parent = note.owner
+            parents = (parent,)
+        else:
+            parents = index.parents[n]
+        for parent in parents:
+            if parent not in distance and (parent in selected or parent in notes):
+                distance[parent] = distance[n] + 1
+                queue.append(parent)
+    return distance
+
+
 def nearest_causes(
     children: Mapping[Ref, Sequence[Ref]], causes: Iterable[Ref]
 ) -> dict[Ref, Ref]:
@@ -814,15 +854,21 @@ def direct_excerpts(
 
 
 def deferred_excerpts(
-    selection: Selection, included: Collection[Ref]
+    selection: Selection,
+    included: Collection[Ref],
+    *,
+    distances: Mapping[Ref, int] | None = None,
 ) -> tuple[Ref, ...]:
     """Schedule eligible replies that did not fit, once per actual projection.
 
     A setup shared by every branch does not replace the individual results.
     Offer one direct result per uncovered source before revisiting a busy
-    source. Within each round preserve the host's newest-first order.
+    source. Within each round prefer work and its nearest inputs, then
+    individual answers. Rotate joint replies across equally near cards
+    before taking another from the same one. Keep newest-first ties.
     """
     targets = selection.recall_targets
+    distances = distances or {}
     sent = set(included)
     counts = {}
 
@@ -834,6 +880,7 @@ def deferred_excerpts(
     ):
         counts[source(cards)] = 1
     rounds = {}
+    shared = Counter()
     for turn, cards in targets.items():
         if turn in sent:
             continue
@@ -841,7 +888,17 @@ def deferred_excerpts(
         # a direct result. Keep it together and count it only once.
         group = source(cards)
         level = counts.get(group, 0)
-        rounds.setdefault((level, len(cards) > 1), []).append(turn)
+        owner = cards[0]
+        position = 0
+        if len(cards) > 1 and distances:
+            owner = min(
+                cards,
+                key=lambda n: (distances.get(n, len(distances)), shared[level, n]),
+            )
+            position = shared[level, owner]
+            shared[level, owner] += 1
+        near = distances.get(owner, len(distances))
+        rounds.setdefault((level, near, len(cards) > 1, position), []).append(turn)
         counts[group] = level + 1
     return tuple(turn for key in sorted(rounds) for turn in rounds[key])
 
@@ -1074,10 +1131,7 @@ def prioritize_changes(
     """
     if selection.work_blockers:
         return selection
-    # In a chain the nearest change can itself need an earlier report.
-    # Preserve the existing choice order for a single distant notice.
-    multiple = selection.multiple_stale_results
-    if not (selection.result_changes or multiple):
+    if not (selection.result_changes or selection.refresh_first):
         return selection
     material = material or {}
     owners = tuple(material[n].owner if n in material else n for n in roots)
@@ -1088,8 +1142,9 @@ def prioritize_changes(
         for n in selection.result_changes.get(owner, ())
         if n in selected
     )
-    if multiple:
-        causes.update(dict.fromkeys(selection.refresh_first))
+    # Keep the next report visible even when an earlier return left
+    # just one stale report deep in a long chain.
+    causes.update(dict.fromkeys(selection.refresh_first))
     if not causes:
         return selection
     prefix = set(owners).union(selection.result_prerequisites)

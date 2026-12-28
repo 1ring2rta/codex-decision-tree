@@ -51,6 +51,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Inspecting or rechecking a single assignment | `plugin/handoff.py`, `context_selector.py` | `python3 -IS tests/handoff_test.py` and the [offline example](docs/handoff.md) |
 | Reordering inputs while a worker runs | `plugin/handoff.py` | `python3 tests/return_order.py bin/codex --compose` with and without `--portable` |
 | Opening the inputs that changed during a task | `plugin/handoff_changes.py`, `handoff.py` | `python3 -IS tests/handoff_changes_test.py` and `python3 tests/return_changes.py bin/codex --compose` with and without `--portable` |
+| Looking up files and earlier answers after a return | `plugin/context_selector.py`, `patch_paths.py`, `reply_pages.py` | `python3 tests/evidence_order.py bin/codex --compose` with and without `--portable` |
 | Editing a plan during a return or withdrawal | `plugin/handoff.py` | `python3 -IS tests/plan_file_test.py` |
 | Returning evidence to the next model request | `plugin/agent_results.py`, `compose.py`, `context_pages.py` | `python3 -IS tests/result_test.py` and `python3 tests/return_result.py bin/codex --compose` |
 | Finding changed inputs on the current path | `plugin/result_sources.py`, `context_selector.py`, `compose.py` | `python3 -IS tests/result_sources_test.py` and `python3 -IS tests/preview.py` |

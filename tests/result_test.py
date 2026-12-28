@@ -1032,6 +1032,13 @@ class Results(unittest.TestCase):
         data = c.project("short", 8192)["context"]
         self.assertLessEqual(projected_bytes(data), 1024)
         self.assertNotIn("D03", {x["id"] for x in data["choices"]})
+        # Only D05 can be refreshed. D03 stays withdrawn on its original page.
+        refresh = [x for x in data["choices"] if x.get("refresh_first")]
+        self.assertEqual(
+            [(x["id"], x["result_status"]) for x in refresh],
+            [("D05", "inputs_changed")],
+        )
+        self.assertNotIn("Old inference.", str(data))
         cursor = data["decision_cursor"]
         found = {}
         while cursor:
@@ -1048,7 +1055,7 @@ class Results(unittest.TestCase):
                 }
             )
             cursor = batch.get("decision_cursor")
-        self.assertEqual(found, {"D03": "withdrawn", "D05": "inputs_changed"})
+        self.assertEqual(found, {"D03": "withdrawn"})
 
     def test_withdrawal_receipts_cannot_claim_live_or_unknown_nodes(self):
         plan = self.example

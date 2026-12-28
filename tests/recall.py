@@ -17,6 +17,7 @@ from context_selector import (
     Material,
     Reply,
     deferred_excerpts,
+    evidence_distances,
     select_context,
     select_excerpts,
 )
@@ -86,6 +87,37 @@ class Excerpts(unittest.TestCase):
         # initial setup included both branches.
         self.assertEqual(deferred_excerpts(plan, [0, 1]), (5, 7, 4, 2, 6, 3))
         self.assertEqual(deferred_excerpts(plan, plan.recall), ())
+
+    def test_deferred_joint_work_precedes_remote_inputs_in_each_round(self):
+        index, plan = eligible(
+            {1: (), 2: (1,), 3: (2,), 4: (2,), 5: ()},
+            [3, 4],
+            [1, (1, 5), 2, (1, 3), (3, 1), 4, 4, (2, 4), 3, 3],
+        )
+        distances = evidence_distances(index, plan, [3, 4])
+        self.assertEqual(
+            deferred_excerpts(plan, (), distances=distances),
+            (5, 8, 3, 7, 2, 0, 6, 9, 4),
+        )
+        self.assertEqual(
+            deferred_excerpts(plan, (5, 3), distances=distances),
+            (8, 7, 2, 0, 6, 9, 4),
+        )
+        self.assertEqual(plan.recall_targets[3], (1, 3))
+        self.assertEqual(plan.recall_targets[4], (3, 1))
+
+    def test_distinct_joins_with_one_busy_tip_share_a_round_with_a_quiet_tip(self):
+        index, plan = eligible(
+            {1: (), 2: (), 3: (), 4: (1, 2, 3), 5: (1,)},
+            [4, 5],
+            [(1, 4), (4, 2), (4, 3), (5, 1), 3],
+        )
+        self.assertEqual(
+            deferred_excerpts(
+                plan, (), distances=evidence_distances(index, plan, [4, 5])
+            ),
+            (0, 3, 1, 2, 4),
+        )
 
     def test_deferred_sources_exclude_partial_stale_and_visible_answers(self):
         index = DecisionIndex({1: (), 2: (), 3: ()}, dict.fromkeys([1, 2, 3], "v"))

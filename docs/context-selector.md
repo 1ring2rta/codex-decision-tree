@@ -212,6 +212,10 @@ In the [D52 example](../tests/patch_pages.py), the split at D01 fits in the firs
 
 Pass this to `record_decision`. Follow the returned `patch_cursor` until absent. The result contains `past_patches` and `patch_group_total`, the number of source groups left out of the initial list. A page fits up to 12 distinct names in 8 KiB. A shared path can continue on another page with additional groups. Merge by path and keep each group intact.
 
+The first lookup starts with the working cards and the reports marked `refresh_first`. Direct inputs follow, then more distant prerequisites. Cards at the same distance take turns, each offering its newest paths first. The selector ranks a joint edit by its closest card and keeps all its sources together. It offers one edit per filename in each batch before filling in other edits to those files.
+
+In the [CLI test](../tests/evidence_order.py), Main is working on a chart and a split audit. A rounding rule invalidates the mean and a comparison based on it. After compaction and resume, the first file lookup covers both working cards and the mean. Once the revised mean arrives, the comparison takes its place, even with 19 intervening controls. The work selection stays on the chart and audit.
+
 The location list is independent of reading text. A decision or material page may already have supplied a matching group. Looking up files leaves the working position, text pages and preview alone. Selecting a decision never grants access to paths owned by a private note on that decision.
 
 Groups that involve a pending choice appear only in a review. Read `review_cursor` for the previous choices on the selected paths. Its `patch_cursor` covers those groups. Opening the full edit gives `decision_continuity` a separate cursor if more affected locations exist. Both lookups mark results with `review_only: true`. The [D01 edit test](../tests/patch_review.py) uses the second route to reach a scorer beyond the first 32 affected choices.
@@ -266,7 +270,9 @@ At D05 you ask which of four classifiers won. Three excerpts fit automatically. 
 
 On a native host that reports assistant turn IDs, `omitted_reply_count` tells Main how many eligible excerpts remain. Main can copy `reply_cursor` from the current request and call `record_decision` with `{"decisions":[],"reply_cursor":"…"}`. In the [four-classifier test](../tests/joined_scores.py), the next request adds D01 and D02 to `prior_replies`. Their scores are 0.91 and 0.83. D05 stays selected.
 
-The selector orders the remaining excerpts by source, favoring individual results from cards without one. An answer shared by several cards stays intact. Each explicit read adds up to 12 excerpts within 8 KiB, including node IDs and JSON escaping. It replaces the previous requested page and keeps the automatic excerpts. The tool returns a count and a continuation when another page exists. The excerpts appear only in the active projection, so the tool transcript carries no copy of their text.
+Each source or group of sources gets a turn before a second excerpt from the same group. Visible and automatic answers count toward the first round. Within each round, working cards and the first reports to refresh come first, followed by their inputs in order of distance. At equal distance, individual answers precede shared ones. A shared answer appears once with all its sources.
+
+Each explicit read adds up to 12 excerpts within 8 KiB, including node IDs and JSON escaping. It replaces the previous requested page and keeps the automatic excerpts. The tool returns a count and a continuation when another page exists. The excerpts appear only in the active projection, so the tool transcript carries no copy of their text.
 
 The cursor expires on a new turn, a selection change or a change to the saved evidence. A rewind can remove replies even when every decision stays the same. Changing a prerequisite can invalidate a result while leaving its card in place. Summaries, user messages and ordinary tools can still contain older material.
 

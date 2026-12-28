@@ -63,7 +63,7 @@ class ReplyPages:
     issued: set[int] = field(default_factory=lambda: {0})
 
     @classmethod
-    def attach(cls, board, projection):
+    def attach(cls, board, projection, *, get_distances=None):
         data = projection.context
         selection = projection.selection
         sources = selection.recall_targets
@@ -72,7 +72,9 @@ class ReplyPages:
         refs = ()
         if data.get("omitted_reply_count"):
             shown = [turn for turn, _ in projection.recalled if turn in sources]
-            refs = deferred_excerpts(selection, shown)
+            refs = deferred_excerpts(
+                selection, shown, distances=get_distances() if get_distances else None
+            )
         pages = cls(board.read_version, refs, sources, len(projection.recalled))
         if refs:
             pages.key = uuid4().hex
