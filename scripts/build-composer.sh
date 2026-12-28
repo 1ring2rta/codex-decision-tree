@@ -25,6 +25,8 @@ python3 "$root/scripts/prepare.py" "$tmp"
 cd codex-rs
 toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_INCREMENTAL=0
+# Keep the dev profile's short link step while optimizing the long-lived server.
+export CARGO_PROFILE_DEV_OPT_LEVEL=${CARGO_PROFILE_DEV_OPT_LEVEL:-1}
 cargo "+$toolchain" build --locked -p codex-cli --bin codex
 target=$(cargo "+$toolchain" metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
 bash "$root/scripts/package-composer.sh" "$target/debug/codex" "$tmp/install.json"
