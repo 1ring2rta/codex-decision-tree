@@ -683,14 +683,21 @@ class ContextPreview:
         s = self.summary
         title = "Context" if self.active else "Preview"
         history = self.reply_line()
-        right = ""
-        if brief or joined:
-            room = width - len(title) - 6
+        room = width - len(title) - 3
+        reserve = len(s.change[1]) + 3 if s.change[1] else 0
+        ids = "" if brief or joined else " ".join(map(label, s.order))
+        # A few long IDs can fill a row just as easily as a paged path.
+        if ids and len(ids) + reserve + (len(history) + 2 if history else 0) <= room:
+            title += "   " + ids
+            right, history = history, ""
+        else:
+            right = ""
+            room -= 3
             total = len(s.items) + s.missing
             short = f"{s.sent}/{total}" if s.sent < total else str(total)
             minimum = len("+".join(map(label, self.nodes)))
-            if s.change[1] and room >= minimum + len(short) + len(s.change[1]) + 3:
-                room -= len(s.change[1]) + 3
+            if room >= minimum + len(short) + reserve:
+                room -= reserve
             spare = room - minimum - len(short) - 2
             if history and len(history) <= spare:
                 right, history = history, ""
@@ -701,10 +708,6 @@ class ContextPreview:
             count = s.count if len(s.count) <= room - minimum else short
             choices = joined_names(self.nodes, room - len(count))
             title += f"   {choices}   {count}"
-        else:
-            title += "   " + names(s.order, width - len(title) - 3)
-            if history and len(history) + len(title) + 2 <= width:
-                right, history = history, ""
         spare = width - len(title) - len(right) - (2 if right else 0)
         if delta := self.difference(spare - 3):
             title += "   " + delta

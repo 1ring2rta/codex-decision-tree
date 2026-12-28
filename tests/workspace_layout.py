@@ -1739,6 +1739,14 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertNotIn("D13 D12 D11", small)
         self.assertNotIn("pending", small)
         self.assertIn("14 added · 1 removed", self.screen(25, 147))
+        # On a short path the list of all six IDs must yield to the
+        # change and reply counts before those disappear.
+        v.select(6)
+        compact = self.screen(10, 61)
+        self.assertIn("Preview   D06", compact)
+        self.assertIn("+6 −1", compact)
+        self.assertIn("Replies  1 in · 1 out", compact)
+        v.select(14)
         self.ui.key(ENTER)
         self.assertIn("D13", self.screen(10, 67))
         self.assertEqual(c.work, (15,))
