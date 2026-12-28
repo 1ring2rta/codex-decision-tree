@@ -282,7 +282,9 @@ To finish just the report, choose **Enter → Review this path** on its pending 
 
 For example, changing a validation split affects both a confidence interval and a prediction export. [Reviewing the interval](../tests/focused_review.py) checks four choices, including the bootstrap method. The export stays open under the original edit. If Main changes a shared input, every dependent still gets a fresh check. The path option appears when a separate branch can wait. Use the full review for merged trials and user constraints that need a new home.
 
-Already confirmed the report? You can still choose **Review this path** while one of its inputs needs attention. If you [changed both the split and the reference cohort](../tests/confirmed_report.py), pick one edit. The preview marks the report **Read-only**. Main sees the report and its rules and can resolve just the listed inputs from that edit. Changing an input can put the report up for a fresh review.
+If you [changed both the split and the reference cohort](../tests/confirmed_report.py), **Review this path** lets you pick either edit. Suppose the report is **Pending under D01** for the split. Choose the cohort change D03 to check its inputs first. The preview marks the report **Read-only**. It stays pending under D01 until you review the split.
+
+You can also open **Review this path** on a confirmed report. Main sees the report and its rules and can resolve just the listed inputs from the chosen edit. Changing an input can put the report up for a fresh review.
 
 You can also confirm the report first and finish checking its inputs later in the same turn. If the report drops the legend, [the remaining review](../tests/review_refresh.py) drops the legend rule and keeps the axis labels. Main can recover that shorter list after Codex compacts the conversation. Your saved work stays where you left it.
 

@@ -266,7 +266,10 @@ class Impact(Page):
             path = self.path
             if path.read_only_tip:
                 yield BOLD, f"{tag(path.tip)}   Read-only"
-                yield DIM, reference_text(rows.get(path.tip), short=True)
+                if owner := ui.board.reviews.sources.get(path.tip):
+                    yield REVIEW, f"Pending under {tag(owner)}"
+                else:
+                    yield DIM, reference_text(rows.get(path.tip), short=True)
             summary = f"{len(path.nodes)} to review"
             if path.outside:
                 summary += f" · {path.outside} left for later"

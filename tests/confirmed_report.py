@@ -1,6 +1,7 @@
-"""Review one input of an already confirmed report with two unfinished edits."""
+"""Review either input of a pending or confirmed report after two edits."""
 
 import json
+import sys
 from unittest.mock import patch
 
 import implementation as project
@@ -25,6 +26,7 @@ LIMIT = "Use a fixed cutoff"
 SIDE = "Export predictions"
 APPENDIX = "Make a separate appendix"
 RETURN = "What changed for the export?"
+PENDING = "--pending" in sys.argv
 
 
 def setup(request):
@@ -55,6 +57,8 @@ def change(request):
         4,
         6,
     }
+    if PENDING:
+        return
     # Fetch the new revision after both edits before confirming the report.
     again = yield record(
         second, review_id=tui.record_result(first)["reviews"][0]["review_id"]
@@ -69,13 +73,21 @@ def change(request):
 def check_input(request):
     event = event_for(request)
     source = event["id"]
-    assert source in (1, 3) and event["read_only_tip"] and event["review_path"] == 8
+    assert source in (1, 3) and event["review_path"] == 8
+    if PENDING and source == 1:
+        yield from finish_report(request, event)
+        return
+    assert event["read_only_tip"]
     expected, other = (4, SCORE) if source == 3 else (2, LIMIT)
     assert [r["id"] for r in event["review"]] == [expected]
     assert event["outside_count"] == 1
     plan = context(request)
     assert plan["work"] == ["D08", f"D{source:02}"]
-    assert plan["choices"][0]["decision"] == REPORT
+    if PENDING:
+        assert plan["choices"][0]["status"] == "needs_review"
+        assert plan["choices"][0]["review_from"] == "D01"
+    else:
+        assert plan["choices"][0]["decision"] == REPORT
     assert plan["user_intent"][0]["nodes"] == ["D08"] and RULE in str(plan)
     steps = yield record(request, review_cursor="current")
     (opened,) = tui.record_result(steps)["open_reviews"]
@@ -101,6 +113,8 @@ def check_input(request):
         assert text not in evidence
     if source == 3:
         assert other not in evidence
+    if PENDING:
+        assert REPORT not in evidence
     keep = dict(id=expected, revision=row["revision"], review="keep")
     mixed = yield record(
         intent, keep, dict(id=8, revision=plan["choices"][0]["revision"], review="keep")
@@ -111,6 +125,30 @@ def check_input(request):
         dict(id=expected, revision=row["revision"] + 1)
     ]
     closed = yield record(accepted, review_cursor="current")
+    assert not tui.record_result(closed)["open_reviews"]
+
+
+def finish_report(request, event):
+    # After resuming, D08 still belongs to D01. D04 was checked under D03.
+    assert "read_only_tip" not in event
+    assert [r["id"] for r in event["review"]] == [8, 2]
+    assert event["outside_count"] == 1
+    plan = context(request)
+    assert plan["work"] == ["D08", "D01"]
+    assert plan["choices"][0]["review_from"] == "D01"
+    assert LIMIT in str(plan) and RULE in str(plan)
+    history = yield record(request, review_cursor=plan["review_cursor"])
+    data = tui.record_result(history)
+    assert [r["previous_decision"] for r in data["pending"]] == [SCORE, REPORT]
+    assert [r["id"] for r in data["review_changes"]] == ["D01"]
+    assert EXPORT not in str((event, plan, data))
+    page = yield record(history, review_id=event["review_id"])
+    rows = tui.record_result(page)["records"]
+    assert [r["id"] for r in rows] == [2, 8]
+    batch = [dict(id=r["id"], revision=r["revision"], review="keep") for r in rows]
+    kept = yield record(page, *batch)
+    assert [r["id"] for r in tui.record_result(kept)["saved"]] == [2, 8]
+    closed = yield record(kept, review_cursor="current")
     assert not tui.record_result(closed)["open_reviews"]
 
 
@@ -155,16 +193,21 @@ def review(thread, *edits):
     focus_graph("End")
     tui.wait_for("┏◇ D08")
     tui.choose("Review this path", *edits)
-    tui.wait_for("D08   Read-only")
-    tui.wait_for("1 to review · 1 left for later")
+    finish = PENDING and not edits
+    if finish:
+        tui.wait_for("2 to review · 1 left for later")
+    else:
+        tui.wait_for("D08   Read-only")
+        tui.wait_for("1 to review · 1 left for later")
+    if PENDING and not finish:
+        tui.wait_for("Pending under D01")
+        assert REPORT not in tui.screen()
+    else:
+        assert REPORT in tui.screen()
     tui.wait_for("Enter Review this path")
-    assert (
-        REPORT in tui.screen()
-        and SIDE not in tui.screen()
-        and APPENDIX not in tui.screen()
-    )
+    assert SIDE not in tui.screen() and APPENDIX not in tui.screen()
     tui.key("Enter")
-    tui.wait_for(f"Local response {count+8}", 20)
+    tui.wait_for(f"Local response {count + (5 if finish else 8)}", 20)
     assert saved(thread) == [5]
     tui.wait_for("Working · D05")
 
@@ -179,7 +222,7 @@ def run():
     tui.wait_for("┏◇ D05")
     tui.choose("Work from here")
     tui.wait_for("Working · D05")
-    project.send(CHANGE, 5)
+    project.send(CHANGE, 3 if PENDING else 5)
     (thread,) = (tui.home / "decisions").iterdir()
     project.restart(thread, work="D05")
     count = len(tui.requests)
@@ -213,11 +256,14 @@ def run():
     wait_for_stock(thread)
     assert not mentions_graph(project.send("Continue with the original CLI.")["tools"])
     tui.check_exit()
+    state = "pending" if PENDING else "kept"
     print(
-        "PASS  kept report, two scoped reviews, three resumes, original export and stock CLI"
+        f"PASS  {state} report, two scoped reviews, three resumes, original export and stock CLI"
     )
 
 
 if __name__ == "__main__":
+    if PENDING:
+        sys.argv.remove("--pending")
     with patch.object(tui, "Provider", Provider):
         tui.run(run)

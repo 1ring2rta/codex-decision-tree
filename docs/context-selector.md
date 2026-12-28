@@ -435,7 +435,7 @@ Each list page holds up to 12 records within 8 KiB. If a single record exceeds t
 
 #### Review this path
 
-On a pending card, `pending_on_path` walks its live dependencies in order of distance. It intersects that walk with the choices still open under the same edit in this checkout. It includes the original change if that still needs confirmation, even when a retired card handed off the review. An input under a different review remains read-only.
+`pending_by_edit` walks the report and its live dependencies in order of distance. It groups pending choices in this checkout by the edit that owns them. Each group includes the original change if it still needs confirmation, even when a retired card handed off the review. When the only group already covers the pending card and the entire review, the ordinary review opens the same list.
 
 In the [terminal test](../tests/focused_review.py), D01 changed the split. The user opens **Review this path** on D07 while working at D06. For this turn the work packet starts at D07 and D01. The edit carries `review_path: 7` and lists D07, D05, D03 and D02. D04 supplies a settled input. D06 and its export rule stay out of the review. File groups still need every owner. The saved position stays at D06.
 
@@ -443,7 +443,9 @@ The preview limits reads and writes for this turn. Use `review_cursor="current"`
 
 Main can confirm D07 first. Its rules still name D07 and its current inputs. If D07 switches to using only D04, the next lookup drops D05, D03 and D02. Any choices still pending there stay in the full review. The same limit applies to later writes and replacement report lookups. The original edit stays available if it still needs confirmation.
 
-On a confirmed report, `pending_by_edit` walks the inputs once and groups pending choices by the edit that owns them. In the [two-edit example](../tests/confirmed_report.py), the user selects the cohort change D03 on D08. Main gets D08 and D03 as work cards, the wording of D08, its rule about units and a single pending choice D04. The edit and `review_cursor="current"` both identify D08 with `review_path: 8` and `read_only_tip: true`. A batch that includes D08 fails in full. The other edit's pending input stays marked. Its previous wording and pending files are unavailable through this review's cursors. Rewriting D04 can trigger a separate review of D08.
+In the [two-edit example](../tests/confirmed_report.py), the user selects the cohort change D03 on D08. Main gets D08 and D03 as work cards, the rule about units and a single pending choice D04. The edit and `review_cursor="current"` identify D08 with `review_path: 8` and `read_only_tip: true`. A batch that includes D08 fails in full.
+
+If D08 was confirmed, Main sees its wording. If it still belongs to the split change D01, Main sees a pending marker with `review_from: "D01"`. Its previous wording and pending files stay with D01. After checking D04, the user can return to D01 on the same report and check D08 and D02 together.
 
 When Main [confirms D07 and removes D04](../tests/review_refresh.py) during the review, the next native request follows the remaining dependencies. D07 becomes read-only and still owns its rule about axis labels. The legend rule on D04 leaves the selection. The list and its quote pages use the same scope.
 

@@ -105,8 +105,10 @@ def path_option(board, tip):
         name = f"{label(source)}   {title}"
         if path.read_only_tip:
             hint = f"Check {len(path.nodes)} from {label(source)}. Keep {label(tip)} read-only."
-        else:
+        elif path.outside:
             hint = f"Check {label(tip)} and its inputs. Leave {path.outside} for later."
+        else:
+            hint = f"Check {label(tip)}. Leave the other edits open."
         options.append((action, name, hint))
     if len(options) == 1:
         action, _, hint = options[0]

@@ -482,7 +482,7 @@ class Focused(ReviewProject):
         self.call(self.keep(2))
         self.assertEqual(self.call(review_id=path.receipt)["total"], 1)
 
-    def joined_report(self):
+    def joined_report(self, *, confirm=True):
         source = self.add_choice("Choose a reference population")
         self.add_choice("Separate appendix", source)
         self.board.record(dict(decisions=[dict(id=3, revision=1, depends_on=[source])]))
@@ -491,8 +491,86 @@ class Focused(ReviewProject):
                 dict(decisions=[dict(choice(f"Revised input {n}"), id=n, revision=1)]),
                 turn=f"edit-{n}",
             )
-        self.board.record(dict(decisions=[self.keep(4)]))
+        if confirm:
+            self.board.record(dict(decisions=[self.keep(4)]))
         return tuple(self.board.path_reviews(4))
+
+    def test_review_another_input_before_the_report_is_confirmed(self):
+        self.seed(
+            dict(quote="Show units on both axes.", nodes=[4]),
+            dict(quote="Remove IDs from downloads.", nodes=[5]),
+        )
+        for name, owners in [
+            ("metric.py", (2,)),
+            ("labels.py", (3,)),
+            ("join.py", (3, 4)),
+            ("report.py", (4,)),
+        ]:
+            self.save(name, name, owners)
+        self.c.use((6,))
+        own, first, second = self.joined_report(confirm=False)
+        self.assertEqual([p.source for p in (own, first, second)], [3, 1, 7])
+        self.assertEqual([p.nodes for p in (own, first, second)], [(4,), (2,), (3,)])
+        self.assertEqual([p.outside for p in (own, first, second)], [0, 1, 1])
+        self.assertFalse(own.read_only_tip)
+        self.assertTrue(first.read_only_tip and second.read_only_tip)
+        original = self.board.rows[4].copy()
+        event, continuity, plan = launch(self, second)
+        self.assertEqual(plan["work"], ["D04", "D07"])
+        self.assertEqual(plan["choices"][0]["status"], "needs_review")
+        self.assertTrue(event["read_only_tip"])
+        self.assertEqual([r["id"] for r in event["review"]], [3])
+        self.assertEqual(plan["user_intent"][0]["nodes"], ["D04"])
+        catalog = self.call(review_cursor="current")["open_reviews"]
+        self.assertEqual([r["review_id"] for r in catalog], [second.receipt])
+        self.assertTrue(catalog[0]["read_only_tip"])
+        details = self.call(review_cursor=plan["review_cursor"])
+        self.assertEqual([r["id"] for r in details["pending"]], ["D03"])
+        self.assertEqual([r["id"] for r in details["review_changes"]], ["D07"])
+        files = self.call(patch_cursor=details["patch_cursor"])
+        self.assertEqual([r["path"] for r in files["past_patches"]], ["labels.py"])
+        page = self.call(review_id=second.receipt)
+        self.assertEqual([r["id"] for r in page["records"]], [3])
+        visible = str((event, continuity, plan, catalog, details, files, page))
+        for name in (
+            "Compare",
+            "Score",
+            "metric.py",
+            "join.py",
+            "report.py",
+            "Remove IDs",
+            "Separate appendix",
+            "Private sibling",
+        ):
+            self.assertNotIn(name, visible)
+        seq = self.board.seq
+        for other in (2, 4, 5, 8):
+            with self.assertRaisesRegex(ValueError, "review path"):
+                self.call(self.keep(3), self.keep(other))
+            self.assertEqual(self.board.seq, seq)
+        with self.assertRaises(ValueError):
+            self.call(review_id=own.receipt)
+        self.call(self.keep(3))
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        self.assertEqual(self.board.rows[4], original)
+        self.assertEqual(self.board.reviews.sources, {2: 1, 4: 3, 5: 1, 8: 7})
+        self.assertEqual(self.c.work, (6,))
+        updated, remaining = self.board.path_reviews(4)
+        self.assertEqual(remaining, first)
+        self.assertEqual(updated.receipt, own.receipt)
+        self.assertEqual(updated.nodes, (4,))
+        # D03 was just confirmed. The older preview is no longer current.
+        self.assertNotEqual(updated.revisions, own.revisions)
+        with self.assertRaisesRegex(ValueError, "Review changed"):
+            self.b.review(own.source, [], path=own)
+        launch(self, first)
+        self.call(self.keep(2))
+        self.finish()
+        self.assertEqual(self.board.rows[4], original)
+        self.assertEqual(self.c.work, (6,))
+        # With no other reachable edit, the full review covers just D04.
+        self.assertEqual(list(self.board.path_reviews(4)), [])
 
     def test_two_edits_on_a_kept_report_never_share_old_wording_or_pending_files(self):
         self.seed(

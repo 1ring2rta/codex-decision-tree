@@ -28,7 +28,7 @@ from context_pages import (
     review_summaries,
     revision as page_revision,
 )
-from context_selector import pending_by_edit, pending_on_path, review_prerequisites
+from context_selector import pending_by_edit, review_prerequisites
 from decision_index import PendingCitations, cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
@@ -637,7 +637,7 @@ class Board:
         return next((p for p in self.path_reviews(tip) if p.source == source), None)
 
     def path_reviews(self, tip):
-        """Keep the report in scope even after it was confirmed separately."""
+        """Offer one review per edit behind a pending or confirmed report."""
         row = self.selection_rows.get(tip)
         if (
             not row
@@ -647,31 +647,16 @@ class Board:
         ):
             return
         index = self.reviews
-        parents = LiveParents(self.rows)
-        if row.get("needs_review"):
-            source = index.sources.get(tip)
-            if not source:
-                return
-            pending = set(self.local_pending(source))
-            if source in index.corrections:
-                pending.add(source)
-            distances = pending_on_path(parents, tip, source, pending)
-            if not distances or len(distances) == len(pending):
-                return
-            groups = {source: distances}
-            counts = {source: len(pending)}
-        else:
-            # A settled report can join many unrelated edits. Selection
-            # follows the report alone, regardless of other marked cards.
-            owners = index.sources.copy()
-            for n in index.at_source | index.corrections:
-                owners[n] = n
-            if self.foreign_citations:
-                for n in self.workspace_paths.held:
-                    owners.pop(n, None)
-            groups = pending_by_edit(parents, tip, owners)
-            counts = Counter(owners.values())
-        for source, distances in groups.items():
+        # Only one edit can own the tip. Other edits can still own its
+        # inputs. Walk once so each pending choice appears on just one list.
+        owners = index.sources.copy()
+        for n in index.at_source | index.corrections:
+            owners[n] = n
+        if self.foreign_citations:
+            for n in self.workspace_paths.held:
+                owners.pop(n, None)
+        groups = pending_by_edit(LiveParents(self.rows), tip, owners)
+        for source in tuple(groups):
             edit = self.selection_rows[source]
             if (
                 source == tip
@@ -679,10 +664,17 @@ class Board:
                 or edit.get("merge_roots")
                 or edit.get("result_hold")
             ):
+                del groups[source]
+        counts = Counter(owners.values())
+        for source, distances in groups.items():
+            # Don't duplicate the ordinary review when it's the only
+            # choice and already covers exactly this path.
+            outside = counts[source] - len(distances)
+            if len(groups) == 1 and tip in distances and not outside:
                 continue
             yield ReviewPath(
                 source=source,
-                receipt=edit["review_span"][0],
+                receipt=self.rows[source]["review_span"][0],
                 tip=tip,
                 nodes=tuple(distances),
                 depths=tuple(distances.values()),
@@ -690,7 +682,7 @@ class Board:
                     self.rows[n]["revision"]
                     for n in dict.fromkeys((source, tip, *distances))
                 ),
-                outside=counts[source] - len(distances),
+                outside=outside,
             )
 
     def check_review_workspace(self, number, *, edit=None):
