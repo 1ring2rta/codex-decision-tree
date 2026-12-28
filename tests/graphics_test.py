@@ -712,6 +712,54 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.draw(89, 246)
         self.assertIsNot(g.scene.nodes, nodes)
 
+    async def test_edit_from_zoom_releases_bitmap_and_keeps_the_draft_above_chat(self):
+        g = self.large_live_map()
+        ui, t = self.ui, self.t
+        t.master = 1
+        size = self.enterContext(
+            patch("terminal.termios.tcgetwinsize", return_value=(89, 246))
+        )
+        self.v.select(2)
+        t.draw()
+        before = t.size, self.v.prompt_selection(), ui.board.seq
+        ui.key(ENTER)
+        t.draw()
+        self.assertTrue(g.scene)
+        self.v.menu.picker.index = next(
+            i for i, item in enumerate(self.v.menu.picker.rows) if item[0] == "edit"
+        )
+        ui.key(ENTER)
+        t.draw()
+        self.assertFalse(g.scene or g.connection or g.replay or t.project_size)
+        self.assertIn(b"> D02 Score", t.paint)
+        self.assertEqual(before[0], t.size)
+        ui.key("New score")
+        t.draw()
+        cursor = t.caret
+        self.assertTrue(cursor.endswith(b"\033[?25h"))
+        ui.key(ENTER)
+        t.draw()
+        self.assertTrue(ui.dialog and t.project_size)
+        self.assertFalse(t.caret)
+        ui.key(ESC)
+        t.draw()
+        self.assertIsNone(t.project_size)
+        self.assertEqual(t.caret, cursor)
+        self.assertIn(b"New score", t.paint)
+        size.return_value = (16, 65)
+        t.draw()
+        self.assertTrue(t.project_size)
+        self.assertFalse(t.caret)
+        size.return_value = (89, 246)
+        t.draw()
+        self.assertIsNone(t.project_size)
+        self.assertEqual(t.caret, cursor)
+        ui.key(ESC)
+        t.draw()
+        self.assertEqual(before, (t.size, self.v.prompt_selection(), ui.board.seq))
+        self.assertFalse(t.caret)
+        t.send.assert_not_called()
+
     async def test_connections_cover_one_frame_and_release_tmux_before_reuse(self):
         g = self.large_live_map()
         scene, frame = g.scene, g.replay

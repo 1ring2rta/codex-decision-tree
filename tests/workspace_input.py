@@ -2269,6 +2269,52 @@ class Input(unittest.IsolatedAsyncioTestCase):
             t.send.assert_not_called()
             self.assertFalse(self.ui.captured)
 
+    async def test_inline_editor_restores_the_real_cursor_around_native_output(self):
+        self.fixture()
+        t, ui = self.term, self.ui
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcgetwinsize", return_value=(24, 80)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.focus_graph()
+            t.draw()
+            ui.project.act("edit")
+            t.handle(chr(0x4E2D))
+            t.draw()
+            row, col = ui.caret
+            self.assertLess(row, t.viewport.top)
+            self.assertEqual(col, 5)
+            caret = f"\033[{row+1};6H\033[?25h".encode()
+            self.assertEqual(t.caret, caret)
+            t.child_output(b"\033[1;1Hreply\033[6n\033[?25h")
+            self.assertEqual(
+                emit.call_args.args[1], b"\0338\033[13;1Hreply\033[6n\0337" + caret
+            )
+            t.handle(LEFT)
+            t.draw()
+            self.assertTrue(emit.call_args.args[1].endswith(b";4H\033[?25h"))
+            self.b.prompts[7] = self.b.board.thread, "turn"
+            t.draw()
+            self.assertFalse(ui.captured or t.caret)
+            self.assertNotIn(b"> D01", t.paint)
+            self.b.answered(7)
+            t.draw()
+            self.assertTrue(ui.captured and t.caret)
+            self.assertEqual(ui.text, chr(0x4E2D))
+            t.handle(ESC)
+            t.draw()
+            self.assertFalse(t.caret)
+            self.assertTrue(emit.call_args.args[1].endswith(b"\033[?25l"))
+            t.handle(ESC)
+            t.draw()
+            self.assertFalse(ui.captured)
+            self.assertIn(b"\033[?25h", emit.call_args.args[1])
+            resize.assert_called_once_with(10, (12, 80))
+            t.send.assert_not_called()
+
     async def test_details_leave_chat_running_and_do_not_move_the_graph(self):
         self.fixture()
         t, v = self.term, self.ui.project

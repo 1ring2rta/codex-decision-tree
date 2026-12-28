@@ -1,6 +1,7 @@
 """Terminal-independent panel model. Navigation keys never pass through to Codex."""
 
 from functools import lru_cache
+from itertools import islice
 import re
 import unicodedata
 from board import clean, processed
@@ -733,7 +734,7 @@ class Panel:
             self.message = "Could not update this decision"
         self.repaint()
 
-    def editor_lines(self, height, cols):
+    def editor_lines(self, height, cols, *, origin=None):
         # Reserve the bottom of the panel for the editor independently of
         # the selected row. Keep the caret visible in long suggestions.
         if self.action == "Edit":
@@ -746,18 +747,29 @@ class Panel:
             )
             others = "".join(" + " + card_label(n) for n, _ in self.also)
             quote = f"{self.action} · {card_label(self.target)}{others}   " + parent
-        quoted = list(prose(quote, cols))
-        max_rows = min(3, max(1, height - 12))
+        # The project passes the available space. The sidebar shares its
+        # height with the decision list and a separate status line.
+        max_rows = max(1, height // 2) if origin else min(3, max(1, height - 12))
+        quoted = list(islice(prose(quote, cols), max_rows + 1))
         if len(quoted) > max_rows:
             quoted = quoted[:max_rows]
             quoted[-1] += "…"
         block = [(BOLD, line) for line in quoted]
+        room = height - len(block)
         if self.options:
-            for active, prefix, choice in self.options.visible(
-                max(1, height - len(block) - 5)
+            room = max(1, room if origin else room - 5)
+            for i, (active, prefix, choice) in enumerate(
+                self.options.visible(room), self.options.first(room)
             ):
-                text = "Other (type your own)" if choice == "Other" else choice
-                block.append((ACTIVE if active else "", prefix + text))
+                text = prefix + (
+                    "Other (type your own)" if choice == "Other" else choice
+                )
+                if origin:
+                    y, x = origin
+                    self.project.controls.append(
+                        (y + len(block), x, x + min(cols, cell_width(text)), i)
+                    )
+                block.append((ACTIVE if active else "", text))
             return block, None
         limit = max(1, cols - 2)
         before = self.text[: self.pos]
@@ -768,7 +780,8 @@ class Panel:
         caret = len(prefix) - 1
         column = 1 + sum(map(width, prefix[-1][:-1]))
         lines = list(wrap(before + after, limit))
-        room = min(5, max(1, height - 10))
+        if not origin:
+            room = min(5, max(1, height - 10))
         start = max(0, caret - room + 1)
         if self.project and not self.text:
             prompt = {

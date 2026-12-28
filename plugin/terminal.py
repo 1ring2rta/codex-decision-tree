@@ -237,16 +237,21 @@ class Terminal:
                 self.present(menu, b"")
             return
         if self.panel.fullscreen:
-            # Keep actions and details above chat when they fit.
+            # Keep short interactions above chat when they fit.
             view = self.panel.project
             inline = (
                 self.panel.workspace
-                and (view.menu or view.showing_details)
                 and not self.panel.dialog
-                and not self.project_size
                 and width >= 67
                 and height >= 20
-                and self.viewport.top >= 10
+                and (
+                    self.panel.editing
+                    or (
+                        not self.project_size
+                        and self.viewport.top >= 10
+                        and (view.menu or view.showing_details)
+                    )
+                )
             )
             if not inline:
                 self.draw_project(height, width)
@@ -257,12 +262,12 @@ class Terminal:
             self.draw_workspace(height, width)
             return
         if self.viewport.top:
-            emit(
-                1,
+            self.present(
                 self.graphics.clear((height, width))
                 + self.graph_cursor(False)
                 + self.mouse_mode(False)
                 + self.viewport.resize(0, height),
+                b"",
             )
             self.size = None
             self.paint = b""
@@ -300,9 +305,7 @@ class Terminal:
                 out.append(
                     f"\033[{i+1};{width-side+1}H\033[0;90m│ {RESET}{line}{margin}"
                 )
-            if self.panel.caret is not None:
-                row, col = self.panel.caret
-                caret = f"\033[{row+1};{width-side+3+col}H\033[?25h".encode()
+            caret = self.editor_cursor(width - side + 2)
         hint = self.panel.message if not side else ""
         if not hint and self.hint:
             emit(1, f"\0337\033[{height};1H\033[{cols-1}X\0338".encode())
@@ -389,25 +392,30 @@ class Terminal:
         if self.panel.message:
             self.notice_timer = self.loop.call_later(2.8, self.panel.notice, "")
         focused = self.panel.captured
+        caret = self.editor_cursor()
         mode = self.mouse_mode(
             focused and view.clickable,
             hover=focused and view.pointing,
         ) + self.graph_cursor(focused)
         menu = self.menu_frame()
-        if changed or mode or menu or pixels:
+        if changed or mode or menu or pixels or caret != self.caret:
             text = self.frame(changed) if changed else b""
             # Decode the new inspector before transferring image data on
             # a slow link. Erasures must still precede a return to text.
             update = text + pixels if self.graphics.rect else pixels + text
-            self.present(mode + update + menu, b"")
+            self.present(mode + update + menu, caret)
 
     def graph_cursor(self, focused):
         if focused == self.graph_cursor_hidden:
             return b""
         self.graph_cursor_hidden = focused
-        if focused:
-            return b"\033[?25l"
-        return b"\033[?25h" if self.native_cursor else b""
+        return b"\033[?25l" if focused or not self.native_cursor else b"\033[?25h"
+
+    def editor_cursor(self, offset=0):
+        if not self.panel.caret:
+            return b""
+        row, col = self.panel.caret
+        return f"\033[{row+1};{offset+col+1}H\033[?25h".encode()
 
     def graph_command(self):
         cmd = self.command
@@ -452,6 +460,8 @@ class Terminal:
         if self.project_size != (height, width):
             prefix = self.graphics.clear((height, width), keep_map=view.covers_map)
         if self.project_size is None:
+            if self.caret:
+                self.present(b"", b"")
             self.paint = b""
             self.graph_cursor_hidden = False
             # Save the normal terminal including scrollback. A child using
@@ -486,11 +496,8 @@ class Terminal:
             if i >= len(self.project_lines) or self.project_lines[i] != line
         )
         self.project_lines = lines
-        cursor = "\033[?25l"
-        if self.panel.caret:
-            r, c = self.panel.caret
-            cursor = f"\033[{r+1};{c+1}H\033[?25h"
-        emit(1, prefix + pixels + (diff + RESET + cursor).encode())
+        cursor = self.editor_cursor() or b"\033[?25l"
+        emit(1, prefix + pixels + (diff + RESET).encode() + cursor)
 
     def close_project(self):
         emit(
@@ -526,6 +533,8 @@ class Terminal:
         # then put the real cursor back in the suggestion field.
         if self.caret:
             data = b"\0338" + data
+            if not caret and self.graph_cursor_hidden:
+                data += b"\033[?25l"
         if caret:
             data += b"\0337" + caret
         self.caret = caret

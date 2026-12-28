@@ -264,6 +264,9 @@ class Project:
         if not captured:
             self.canvas.hover = None
         self.sync()
+        if captured and ui.editing:
+            self.bar = None
+            return self.editor(height, width)
         if captured and (self.menu or self.showing_details):
             self.bar = None
             return (
@@ -415,7 +418,7 @@ class Project:
         if released:
             self.drag = None
             return
-        if self.panel.dialog or self.panel.editing or self.clear_seq is not None:
+        if self.panel.dialog or self.clear_seq is not None:
             return
         if button == 0 and self.panel.focus:
             for row, left, right, key in self.controls:
@@ -444,7 +447,7 @@ class Project:
                     self.panel.message = "Could not open the card"
                 self.panel.repaint()
             return
-        if not self.map_current:
+        if self.panel.editing or not self.map_current:
             return
         if button == 0 and self.panel.focus:
             for left, right, top, bottom, node in self.hits:
@@ -1079,6 +1082,53 @@ class Project:
         )
         return body + [footer]
 
+    def editor(self, height, width):
+        """A draft belongs to its target, which may be upstream of the cursor."""
+        ui = self.panel
+        pad = "  " if width >= 44 else ""
+        cols = width - 2 * len(pad)
+        value = ui.editing["value"]
+        header = []
+        if height >= 4 and ui.action == "Edit":
+            title = f"Edit {tag(ui.target)}"
+            if ui.edit_tip is not None:
+                paths = "paths" if ui.edit_also else "path"
+                names = " + ".join(map(tag, (ui.edit_tip, *ui.edit_also)))
+                title += f"   Review {paths} to {names}"
+            elif affected := ui.affected(ui.target):
+                title += f"   Affects {len(affected)}"
+            header.append((ACCENT, pair(title, value.get("title", ""), cols)))
+            if height >= 10:
+                for key, name in (("reason", "Why"), ("impact", "Impact")):
+                    if text := value.get(key):
+                        header.append((DIM, f"{name:<8}{text}"))
+                header.append((RULE, "─" * cols))
+        origin = len(header), len(pad)
+        block, cursor = ui.editor_lines(
+            max(2, height - len(header) - 1), cols, origin=origin
+        )
+        if cursor:
+            ui.caret = (len(header) + cursor[0], len(pad) + cursor[1])
+        if ui.options:
+            verb = "↑↓ Choose   Enter preview"
+        elif ui.confirm_edit():
+            verb = "Enter review impact"
+        elif ui.action in ("Add", "Trial"):
+            verb = "Enter save locally"
+        else:
+            verb = "Enter send to Main"
+        hint = pad + f"{verb}   Esc cancel"
+        if not ui.message:
+            self.navigation(hint, height, width, enter=ENTER if ui.options else None)
+        lines = [cell(style, pad + text, width) for style, text in header + block]
+        lines += [" " * width] * (height - len(lines) - 1)
+        lines.append(
+            cell(REVIEW, pad + ui.message, width)
+            if ui.message
+            else cell(ACCENT, hint, width)
+        )
+        return lines[:height]
+
     def render(self, height, width):
         ui = self.panel
         ui.caret = None
@@ -1088,6 +1138,8 @@ class Project:
         self.sync()
         if ui.dialog:
             return ui.dialog.render(ui, height, width)
+        if ui.editing:
+            return self.editor(height, width)
         if self.menu:
             return self.action_lines(height, width)
         if self.reading:
@@ -1143,36 +1195,6 @@ class Project:
                 ),
                 (ACCENT, self.hints(width, "↑↓ Choose", "Select", "Cancel")),
             ]
-        elif ui.editing:
-            editor, cursor = ui.editor_lines(max(3, height - 3), width - 4)
-            footer = [(style, "  " + s) for style, s in editor]
-            verb = (
-                "Enter save locally"
-                if ui.action in ("Add", "Trial")
-                else "Enter send to Main"
-            )
-            if ui.confirm_edit():
-                verb = "Enter review impact"
-            if ui.options:
-                verb = "↑↓ Choose   Enter preview"
-            footer.append((ACCENT, f"  {verb}   Esc cancel"))
-            if cursor:
-                ui.caret = (height - len(footer) + cursor[0], cursor[1] + 2)
-            affected = ui.affected(ui.editing["id"]) if ui.action == "Edit" else ()
-            if ui.edit_tip is not None and height >= 10:
-                paths = "paths" if ui.edit_also else "path"
-                names = " + ".join(map(tag, (ui.edit_tip, *ui.edit_also)))
-                footer.insert(
-                    0,
-                    (
-                        REVIEW,
-                        f"  Edit {tag(ui.target)}   Review {paths} to {names}",
-                    ),
-                )
-            elif affected and height >= 10:
-                footer.insert(
-                    0, (REVIEW, f"  Affects {len(affected)}   " + ids(affected))
-                )
         else:
             if size and height >= 10 and not overview:
                 if self.node < 0:
@@ -1233,19 +1255,13 @@ class Project:
                 move = "↑↓ Move   ←→ Key" if self.timeline else "↑↓←→ Move"
                 back = "Map" if self.timeline and ui.workspace else "Chat"
                 footer.append((ACCENT, self.hints(width, move, "Actions", back)))
-        if (
-            ui.board.organize
-            and size
-            and height >= 13
-            and not ui.editing
-            and self.clear_seq is None
-        ):
+        if ui.board.organize and size and height >= 13 and self.clear_seq is None:
             footer.insert(
                 0, (TEAL, "  Main will organize existing choices on the next turn.")
             )
-        if height >= 13 and not ui.editing and (work := self.work_caption()):
+        if height >= 13 and (work := self.work_caption()):
             footer.insert(0, (TEAL, "  " + work.rstrip()))
-        if self.picks and height >= 13 and not ui.editing:
+        if self.picks and height >= 13:
             selected = "  ".join(label(n) for n in self.picks)
             footer.insert(
                 0,
@@ -1260,13 +1276,14 @@ class Project:
             size
             and ui.composer
             and self.board.enabled
-            and not (self.help or ui.editing or self.clear_seq is not None)
+            and not self.help
+            and self.clear_seq is None
         )
         available = height - len(out) - len(footer) - 1
         side = show_context and not self.timeline and width >= 112 and available >= 13
         map_width = width - min(42, max(34, width // 4)) - 5 if side else width
         browsing = size and not (
-            self.timeline or self.help or ui.editing or self.clear_seq is not None
+            self.timeline or self.help or self.clear_seq is not None
         )
         if overview:
             map_width = self.context_preview.map_width(width)
@@ -1360,7 +1377,7 @@ class Project:
                         + (detail[i] if i < len(detail) else " " * right)
                     )
             else:
-                extra = min(8, room // 3) if room >= 9 and not ui.editing else 0
+                extra = min(8, room // 3) if room >= 9 else 0
                 body = self.path(room - extra, width)
                 out += body + [" " * width] * (room - extra - len(body))
                 if extra:
@@ -1391,9 +1408,7 @@ class Project:
                 line(RULE, "─" * width)
         if not self.bar:
             self.drag = None
-        if self.timeline and not (
-            ui.editing or self.help or self.clear_seq is not None
-        ):
+        if self.timeline and not self.help and self.clear_seq is None:
             self.navigation(
                 footer[-1][1],
                 len(out) + len(footer),

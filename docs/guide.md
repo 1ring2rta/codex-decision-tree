@@ -31,7 +31,7 @@ Click a row or type its number. When the footer says **Enter Confirm**, press En
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
 - **More actions → Ask once** saves a question and reply under the card without changing the working position.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
-- **Edit an input** starts from a result. Pick one of its prerequisites and check just the path to that result.
+- **Edit an input** starts from a result. With one editable prerequisite, the action names it and opens the draft directly.
 - **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
 - **Accept locally** moves the decision to **Processed** without sending a message or authorizing work.
 
@@ -44,7 +44,9 @@ Click a row or type its number. When the footer says **Enter Confirm**, press En
   ↑↓ Choose   Enter preview   Esc cancel
 ```
 
-Choosing an option fills the editor. Revise the draft and press **Enter**. A key decision or one with dependents opens an impact preview. Other edits go straight to Main. Once submitted, the correction replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
+The editor shows the decision you’re changing above the chat. On smaller screens it gets its own page. Click a suggestion or type under the original choice. Press **Enter** to preview the impact of a key decision or one with dependents. **Esc** returns to your draft. Other edits go straight to Main.
+
+Once submitted, the correction replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
 
 ### Find a saved branch
 

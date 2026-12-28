@@ -538,8 +538,12 @@ def check_graph(thread):
     assert "Accept locally" in screen()
     key("Down", "Enter")
     wait_for("> D07 Include schema")
-    type_text(chr(0x4E2D) * 2)
-    assert cursor() == (7, 22, 1), cursor()
+    draft = chr(0x4E2D) * 2
+    type_text(draft)
+    lines = screen().splitlines()
+    quote = next(i for i, line in enumerate(lines) if "> D07 Include schema" in line)
+    assert lines[quote + 1].strip() == draft
+    assert cursor() == (7, quote + 1, 1), cursor()
     key("Escape")
     key("Escape")
     wait_for("Ask Codex")

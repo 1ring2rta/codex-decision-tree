@@ -707,12 +707,64 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertFalse(v.menu)
             self.assertEqual((ui.target, ui.edit_tip), (1, 2))
             self.assertEqual(ui.edit_also, (3,) if shared else ())
-            self.assertIn("> D01 Split by participant.", "".join(v.render(22, 110)))
+            text = self.screen(10, 66)
+            scope = "paths to D02 + D03" if shared else "path to D02"
+            self.assertIn(f"Edit D01   Review {scope}", text)
+            self.assertIn("> D01 Split by participant.", text)
+            self.assertNotIn("Fit a classifier", text)
+            self.assertFalse(v.hits or v.pointing)
+            self.assertEqual([key for *_, key in v.controls], [ESC])
+            self.assertEqual(text, "\n".join(ANSI.sub("", r) for r in v.render(10, 66)))
+            self.assertEqual(v.node, 2)
             ui.key(ESC)
             self.assertEqual(
                 before, (v.prompt_selection(), self.composer.work, self.board.seq)
             )
             self.assertFalse(ui.bridge.writer)
+
+    def test_editor_clicks_only_fill_or_cancel_a_draft(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        options = ["Keep one fold", "Move the boundary", "Use all folds"]
+        b.record(dict(decisions=[dict(id=1, revision=1, options=options)]))
+        ui.command("D01")
+        seq = b.seq
+        for pick, draft in ((options[2], options[2]), ("Other", "")):
+            v.act("edit")
+            title = self.screen(14, 125).splitlines()[0]
+            self.assertIn("Edit D01   Affects 3", title)
+            self.assertIn("Validation", title)
+            self.assertNotIn("D02", title)
+            ui.key(END)
+            x, y = self.point(pick, rows=5, cols=50)
+            v.mouse(0, x, y, False)
+            v.mouse(0, x, y, False)
+            self.assertIsNone(ui.options)
+            self.assertEqual(ui.text, draft)
+            v.mouse(0, *self.point("Enter review impact"), False)
+            self.assertFalse(ui.dialog)
+            v.mouse(0, *self.point("Esc cancel"), False)
+            self.assertIsNone(ui.editing)
+            self.assertEqual(b.seq, seq)
+            self.assertFalse(ui.bridge.writer)
+
+    def test_edit_draft_keeps_the_cursor_and_the_error_visible(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.command("D02")
+        v.act("edit")
+        ui.key(ENTER)
+        self.assertTrue(ui.message)
+        self.assertIn(ui.message, self.screen(10, 99))
+        ui.key(chr(0x4E2D) * 600)
+        for h, w in ((3, 11), (4, 18), (10, 66), (13, 100), (41, 206)):
+            text = self.screen(h, w)
+            y, x = ui.caret
+            self.assertLess(y, h - 1)
+            self.assertLess(x, w)
+            self.assertEqual(text.splitlines()[y][0], " ")
+            self.assertIn("> D02", text)
+        self.assertFalse(ui.dialog or ui.bridge.writer)
 
     def test_only_input_rechecks_the_selection_before_opening(self):
         self.fork()
