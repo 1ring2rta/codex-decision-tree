@@ -38,7 +38,7 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | Run `/decision` | Focus the graph. Click a card or use the arrows to preview it. |
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
 | Run `/decision D52+D42` | Open two results together. Choose **Edit a shared input** to change a choice behind both. |
-| In the graph, press Enter | See [connections](docs/guide.md#connections) around the actions. Move left for inputs or right for results and related cards. Press Enter on a card to center it. Esc returns to the map. |
+| Press Enter or click **Enter Connections** | See [inputs on the left and results on the right](docs/guide.md#connections). Click a neighbor to center it, or choose a numbered action. **Esc Map** takes you back. |
 | Choose **Enter → Zoom out** | See inputs in teal and results in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
 | Press Esc in the graph | Return to chat and keep the preview for your next input. |
 | Click **↩ Working** or choose **Enter → More actions → Cancel preview** | Discard the preview and return to all current working branches. |

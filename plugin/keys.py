@@ -55,6 +55,11 @@ class Picker:
     def choose(self, key):
         key = LIST.get(key, key)
         count = len(self.rows)
+        if isinstance(key, int):
+            if 0 <= key < count:
+                self.index = key
+                return self.rows[key]
+            return
         if key == ESC:
             return ESC
         if key in (UP, DOWN):
@@ -69,8 +74,11 @@ class Picker:
         elif key == ENTER:
             return self.rows[self.index]
 
+    def first(self, count):
+        return max(0, min(self.index - count // 2, len(self.rows) - count))
+
     def visible(self, count):
-        first = max(0, min(self.index - count // 2, len(self.rows) - count))
+        first = self.first(count)
         for i in range(first, min(len(self.rows), first + count)):
             active = i == self.index
             yield active, ("›" if active else " ") + f" {i+1}. ", self.rows[i]

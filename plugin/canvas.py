@@ -87,7 +87,6 @@ def card_lines(
     text,
     cols,
     height,
-    ref,
     wrapped,
     impact,
     parents=(),
@@ -102,12 +101,9 @@ def card_lines(
         head = fit(name, cols - 2) + (status or " ")
         return (" " + head, "▸" + head), (fit(caption or text, cols),)
 
-    prefix = name
+    prefix = fit(name, cols - 5).rstrip()
     tail = f" {status} " if status else " "
     caption_width = cell_width(caption)
-    if ref and cols - len(prefix) >= 4 + len(tail) + caption_width:
-        prefix += " ↗"
-    prefix = fit(prefix, cols - 5).rstrip()
     room = cols - len(prefix) - 2 - len(tail)
     if room < caption_width <= cols - 4 and len(wrapped) < height - 2:
         wrapped = [caption, *wrapped]
@@ -150,7 +146,7 @@ class Layout:
                 if p not in graph.parents[n]:
                     self.connect(p, n, "origin")
             for p in graph.references[n]:
-                if p not in graph.origins[n] and n not in graph.origins[p]:
+                if graph.reference_only(n, p):
                     self.connect(n, p, "reference")
         for n, item in items.items():
             if item["root"] in graph.position:
@@ -723,9 +719,6 @@ class Canvas:
             if node in view.picks:
                 shade = PURPLE
                 symbol = "◆"
-            ref = node > 0 and (
-                view.graph.references[node] or view.graph.backlinks.get(node)
-            )
             style = symbol, status, bottom - top
             if style not in painted:
                 painted[style] = card_lines(
@@ -736,7 +729,6 @@ class Canvas:
                     text,
                     card,
                     bottom - top,
-                    ref,
                     wrapped,
                     impact,
                     view.graph.parents.get(node, ()),

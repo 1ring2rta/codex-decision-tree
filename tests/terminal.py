@@ -989,11 +989,10 @@ def test():
     key("C-u")
     thread = next((home / "decisions").iterdir())
     send("/decisions off")
-    time.sleep(2.2)
+    wait_for_stock(thread)
     assert (thread / "stock").is_file()
     assert not (thread / "enabled").exists()
     assert "Pending" not in screen()
-    wait_for("gpt-5.4")
     type_text("/")
     wait_for("› /model")
     assert "/decisions " not in screen()
@@ -1282,6 +1281,35 @@ def official_cli():
     if not os.access(path, os.X_OK):
         path = dist / "stock/bin/codex"
     return path.resolve(strict=True)
+
+
+def wait_for_stock(thread):
+    # The isolated tmux shell runs the CLI as its direct child. An adapter
+    # could hide the graph while still hosting a stock TUI on a nested PTY.
+    shell = tmux("display-message", "-p", "-t", "test", "#{pane_pid}").strip()
+    children = Path(f"/proc/{shell}/task/{shell}/children")
+    expected = official_cli()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        for pid in children.read_text().split():
+            process = Path("/proc") / pid
+            if (process / "exe").resolve() == expected:
+                # exec can expose the new executable before its argument
+                # range is readable. Check the actual resume command once ready.
+                try:
+                    command = (process / "cmdline").read_bytes()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if not command:
+                    continue
+                args = command.split(b"\0")
+                assert args[-3:] == [b"resume", thread.name.encode(), b""], args
+                assert b"--remote" not in args
+                assert b"--no-daemon" in args
+                wait_for("5.4")
+                return
+        time.sleep(0.1)
+    raise AssertionError(f"Expected the shell to launch {expected} directly")
 
 
 def switch_installation(path, *, allow_portable=False):

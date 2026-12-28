@@ -304,6 +304,7 @@ def validate(rows):
 class Graph:
     def __init__(self, rows, items=None, *, reviews=None):
         items = items or {}
+        self.items = items
         self.review_sources = reviews.sources if reviews else unfinished_reviews(rows)
         self.parents = {}
         self.children = {}
@@ -381,6 +382,35 @@ class Graph:
         return list(
             dict.fromkeys(self.references[number] + self.backlinks.get(number, []))
         )
+
+    def lineage(self, node):
+        """Show a work origin separately only when it adds a connection."""
+        before = self.origins.get(node, ())
+        after = self.derived.get(node, ())
+        if before and self.parents[node]:
+            before = [p for p in before if p not in self.parents[node]]
+        if after and node in self.children:
+            after = [p for p in after if node not in self.parents[p]]
+        return before, after
+
+    def reference_only(self, a, b):
+        return (
+            b not in self.parents[a]
+            and a not in self.parents[b]
+            and b not in self.origins[a]
+            and a not in self.origins[b]
+        )
+
+    @cached_property
+    def attached(self):
+        """Index material in insertion order once per open graph."""
+        result = {}
+        for n, item in self.items.items():
+            if item["root"] in self.position:
+                for source in dict.fromkeys((item["parent"], *item["also"])):
+                    if source != n:
+                        result.setdefault(source, []).append(n)
+        return result
 
     def links(self, number):
         parents = self.parents[number]

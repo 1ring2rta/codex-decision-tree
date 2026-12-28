@@ -11,10 +11,13 @@ from graph import label as label
 
 def plain(text, *, keep_tabs=False):
     # Assistant output is untrusted terminal input, including when redisplayed.
+    text = text[:16000]
+    if text.isprintable():
+        return text
     whitespace = "\n\t" if keep_tabs else "\n"
     return "".join(
         ch
-        for ch in text[:16000]
+        for ch in text
         if ch in whitespace or not unicodedata.category(ch).startswith("C")
     )
 

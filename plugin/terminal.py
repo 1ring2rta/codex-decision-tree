@@ -387,7 +387,7 @@ class Terminal:
             self.notice_timer = self.loop.call_later(2.8, self.panel.notice, "")
         focused = self.panel.captured
         mode = self.mouse_mode(
-            focused and (view.bar is not None or bool(view.hits)),
+            focused and view.clickable,
             hover=focused and view.pointing,
         ) + self.graph_cursor(focused)
         menu = self.menu_frame()
@@ -474,7 +474,7 @@ class Terminal:
         if not self.panel.fullscreen:
             # Sync can dismiss actions on a revised or retired card.
             self.repaint()
-        prefix += self.mouse_mode(view.bar is not None, hover=view.pointing)
+        prefix += self.mouse_mode(view.clickable, hover=view.pointing)
         lines = [self.graphics.row(i, line) for i, line in enumerate(lines)]
         diff = "".join(
             line

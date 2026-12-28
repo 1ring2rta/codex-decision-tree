@@ -40,32 +40,17 @@ def connections(view, related):
     # The graph already indexes the live, distinct decision IDs. Keep the
     # lists in place even when there are thousands of downstream cards.
     children = graph.children.get(n, ())
+    origins, derived = graph.lineage(n)
     if n > 0:
         group(left, "Inputs", TEAL, graph.parents[n])
         group(right, "Downstream", PEACH, children)
-        group(
-            left,
-            "Derived from",
-            SKY,
-            visible(p for p in graph.origins[n] if p not in graph.parents[n]),
-        )
+        group(left, "Derived from", SKY, visible(origins))
     else:
         item = items[n]
         group(left, "Attached to", TEAL, visible([item["parent"], *item["also"]]))
-    if derived := graph.derived.get(n):
-        if children:
-            downstream = set(children)
-            derived = [p for p in derived if p not in downstream]
-        group(right, "Derived", SKY, derived)
-    group(right, "Related", PURPLE, related)
-    group(
-        right,
-        "Attached",
-        GOLD,
-        visible(
-            p for p, item in items.items() if item["parent"] == n or n in item["also"]
-        ),
-    )
+    group(right, "Derived", SKY, derived)
+    group(right, "Related", PURPLE, [p for p in related if graph.reference_only(n, p)])
+    group(right, "Attached", GOLD, graph.attached.get(n))
     return left, right
 
 
@@ -158,13 +143,6 @@ class Neighborhood:
             if start <= x < end:
                 return entry
 
-    def hints(self, cols):
-        if cols < 42:
-            return " ←→ ↑↓ Enter  Esc"
-        verb = "Open" if self.side else "Select"
-        move = "←→ Connections   ↑↓ Choose" if cols >= 62 else "←→  ↑↓"
-        return f"  {move}   Enter {verb}   Esc Map"
-
     def column(self, view, side, height, cols, x, y):
         size = self.count[side]
         if not size:
@@ -214,7 +192,9 @@ class Neighborhood:
             # The menu explains where a held card can be edited. A neighbor
             # preview uses the same redacted body as the main graph.
             body = Canvas.body(view, n) if active else menu.text
-            title = f"  {name}   {label(n)}   " if cols >= 36 else f" {label(n)}  "
+            title = f"  {name}   " if cols >= 36 else " "
+            if active or height < 7:
+                title += f"{label(n)}   "
             if cols - len(work) - len(title) < 12:
                 work = ""
             if work:
@@ -266,7 +246,11 @@ class Neighborhood:
                         strips.append(
                             line(color, " ".join(plain(text).splitlines()), cols)
                         )
-            return head + strips + menu.render(room - len(strips), cols)
+            return (
+                head
+                + strips
+                + menu.render(room - len(strips), cols, y=top + len(strips))
+            )
         width = min(67, cols - 34, max(37, (cols * 2) // 5))
         gap = 3
         space = cols - width - 2 * gap
@@ -279,7 +263,7 @@ class Neighborhood:
             left = max(left, min(space, 42))
         right = space - left
         a = self.column(view, -1, room, left, 0, top)
-        b = menu.render(room, width, focused=not self.side)
+        b = menu.render(room, width, focused=not self.side, x=left + gap, y=top)
         c = self.column(view, 1, room, right, cols - right, top)
 
         def divider(side):

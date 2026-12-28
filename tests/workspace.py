@@ -265,7 +265,14 @@ def workspace():
     key("C-u")
     wait_for("› Ask Codex to do anything")
     focus_graph()
-    tui.choose("Work from here")
+    click("Enter Connections")
+    click("Explore project")
+    click("‹ Explore project")
+    scope = "Chat only" if tui.portable else "Working"
+    assert f"{scope} · D07" in screen() and len(requests) == 5
+    click("Work from here")
+    wait_for("/decision Graph")
+    assert tui.cursor()[2] and len(requests) == 5
     graph()
     wait_for("Working · D01")
     send("wait-for-steer")
@@ -339,7 +346,7 @@ def workspace():
     native_prompts()
 
     send("/decisions off")
-    wait_for("gpt-5.4")
+    tui.wait_for_stock(thread)
     assert (thread / "stock").is_file() and not (thread / "enabled").exists()
     type_text("/")
     wait_for("› /model")

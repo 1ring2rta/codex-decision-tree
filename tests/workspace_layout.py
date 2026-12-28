@@ -11,7 +11,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
-from keys import END, HOME
+from keys import END, HOME, UP
 from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
@@ -313,6 +313,225 @@ class WorkspaceLayout(unittest.TestCase):
                 self.ui.key(ENTER)
                 return
         self.fail(f"Missing {prefix}")
+
+    def point(self, title, rows=18, cols=125):
+        for y, line in enumerate(self.screen(rows, cols).splitlines()):
+            if title in line:
+                return sum(map(width, line[: line.index(title)])), y
+        self.fail(f"Missing {title}")
+
+    def test_click_through_connections_and_submenus_without_changing_work(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(2)
+        v.mouse(0, *self.point("Enter Connections"), False)
+        ui.key(RIGHT)
+        self.assertIn("› D03", self.screen(18, 125))
+        x, y = self.point("More actions")
+        v.mouse(0, x, y, False)
+        # A repeat before the new frame must not act on the submenu.
+        v.mouse(0, x, y, False)
+        self.assertIn("‹ More actions", self.screen(18, 125))
+        v.mouse(0, *self.point("‹ More"), False)
+        v.mouse(0, *self.point("Explore project", 14, 55), False)
+        v.mouse(0, *self.point("Esc Back", 14, 55), False)
+        v.mouse(0, *self.point("Esc Map", 12, 79), False)
+        self.assertFalse(v.modal)
+        v.mouse(0, *self.point("Esc Chat"), False)
+        self.assertFalse(ui.focus)
+        self.assertEqual(v.prompt_selection(), (2,))
+        self.assertEqual(self.composer.work, (3, 4))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_numbered_action_click_never_confirms_an_edit_or_acceptance(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        ui.focus = True
+        v.select(2)
+        ui.key(ENTER)
+        seq = b.seq
+        x, y = self.point("Accept locally", 12, 79)
+        for button, released in ((35, False), (0, True), (2, False)):
+            v.mouse(button, x, y, released)
+            self.assertEqual(v.menu.picker.index, 0)
+        for _ in range(2):
+            v.mouse(0, *self.point("Accept locally", 12, 79), False)
+            v.mouse(0, *self.point("Enter Confirm", 12, 79), False)
+            self.assertEqual(b.seq, seq)
+        ui.key(RIGHT)
+        self.assertIn("Enter Open", self.screen(12, 79))
+        ui.key(LEFT)
+        self.assertIn("Enter Confirm", self.screen(12, 79))
+        ui.key(UP)
+        ui.key(DOWN)
+        v.mouse(0, *self.point("Enter Select", 12, 79), False)
+        self.assertIn("Enter Confirm", self.screen(12, 79))
+        self.assertEqual(b.seq, seq)
+        v.mouse(0, *self.point("Edit decision", 12, 79), False)
+        self.assertEqual(ui.editing["id"], 2)
+        ui.key(ESC)
+        ui.key(ENTER)
+        v.mouse(0, *self.point("Accept locally"), False)
+        ui.key(ENTER)
+        self.assertTrue(b.rows[2]["processed"])
+        self.assertFalse(ui.bridge.writer)
+
+    def test_details_reader_and_timeline_offer_only_their_navigation_controls(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(2)
+        v.act("details")
+        v.mouse(0, *self.point("Enter Actions"), False)
+        self.assertTrue(v.menu)
+        ui.key(ESC)
+        x, y = self.point("Esc Back")
+        ui.key(ESC)
+        v.mouse(0, x, y, False)
+        self.assertTrue(ui.focus)
+        self.assertFalse(v.modal)
+        for action, hint in (
+            ("details", "Esc Back"),
+            ("read", "Esc Back"),
+            ("timeline", "Esc Map"),
+        ):
+            v.act(action)
+            text = [ANSI.sub("", row) for row in v.render(26, 119)]
+            self.assertIn(hint, text[-1])
+            v.mouse(0, text[-1].index(hint), len(text) - 1, False)
+            self.assertFalse(v.modal)
+            self.assertTrue(ui.focus)
+        self.assertEqual(v.prompt_selection(), (2,))
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_reader_keeps_back_on_the_visible_row_after_a_resize(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(2)
+        for h, w in ((3, 11), (3, 79), (6, 17)):
+            v.act("read")
+            rows = [ANSI.sub("", line) for line in v.render(h, w)]
+            self.assertIn("D01", rows[1 if h == 3 else 2])
+            v.mouse(0, rows[-1].index("Esc Back"), h - 1, False)
+            self.assertFalse(v.reading)
+            self.assertTrue(ui.focus)
+            self.assertEqual(v.prompt_selection(), (2,))
+
+    def test_full_provenance_remains_in_details_and_link_actions(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Compare branches",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[3],
+                        links=[3, 4, 5],
+                    )
+                ]
+            ),
+            origins=(3, 4),
+        )
+        ui.focus = True
+        v.select(6)
+        text = self.screen(29, 154)
+        self.assertRegex(text, r"Depends on +D03")
+        self.assertRegex(text, r"Derived from +D04")
+        self.assertRegex(text, r"Related +D05")
+        self.assertNotIn("↗", text)
+        ui.key(ENTER)
+        self.assertEqual(v.neighbors.count, {-1: 2, 1: 1})
+        self.choose_action("More actions")
+        self.assertEqual(
+            [
+                name
+                for _, name, _ in v.menu.picker.rows
+                if name.startswith("Remove link")
+            ],
+            ["Remove link to D03", "Remove link to D04", "Remove link to D05"],
+        )
+        ui.key(ESC)
+        ui.key(ESC)
+        v.act("details")
+        full = self.screen(28, 155)
+        self.assertRegex(full, r"Derived from +D03 +D04")
+        self.assertRegex(full, r"Related +D03 +D04 +D05")
+        ui.key(ESC)
+        for node, label in ((3, "Downstream"), (4, "Derived"), (5, "Related")):
+            v.select(node)
+            ui.key(ENTER)
+            self.assertEqual(
+                [
+                    kind
+                    for side in v.neighbors.lanes.values()
+                    for kind, _, ids in side
+                    if 6 in ids
+                ],
+                [label],
+            )
+            ui.key(ESC)
+        self.assertEqual(v.graph.parents[6], [3])
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_attachment_index_survives_hops_and_refreshes_for_a_shared_note(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        ui.focus = True
+        v.select(2)
+        ui.key(ENTER)
+        shared = ui.parts.add(2, b.rows[2], "Compare outcomes", also=[(3, b.rows[3])])
+        self.screen(20, 124)
+        self.assertFalse(v.menu)
+        ui.key(ENTER)
+        self.assertIn("Attached", self.screen(20, 124))
+        self.assertEqual(v.graph.attached, {2: [shared], 3: [shared]})
+        ui.key(ESC)
+        child = ui.parts.add(shared, b.rows[2], "Second value")
+        v.select(shared)
+        ui.key(ENTER)
+        self.assertEqual(v.neighbors.lanes[-1][0][2], (2, 3))
+        self.assertEqual(v.neighbors.lanes[1][0][2], [child])
+        by_parent = v.graph.attached
+        v.open_neighbor(3)
+        self.assertEqual(v.node, 3)
+        self.assertIs(v.graph.attached, by_parent)
+        self.assertIn("Attached", self.screen(20, 124))
+
+    def test_menu_uses_the_visible_row_after_paging_and_rejects_stale_clicks(self):
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Input {i}",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[i - 1] if i > 1 else [],
+                    )
+                    for i in range(1, 16)
+                ]
+            )
+        )
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(15)
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        ui.key(END)
+        x, y = self.point("12. D12", 12, 79)
+        v.mouse(0, x, y, False)
+        self.assertEqual(ui.editing["id"], 12)
+        ui.key(ESC)
+        ui.key(ENTER)
+        x, y = self.point("Edit decision")
+        self.board.change(self.board.rows[15], key_override=True)
+        v.mouse(0, x, y, False)
+        self.assertFalse(ui.editing)
+        self.assertFalse(v.menu)
+        self.assertIn("changed", ui.message)
 
     def test_card_click_previews_and_working_returns_to_the_latest_fork(self):
         self.fork()
@@ -708,6 +927,8 @@ class WorkspaceLayout(unittest.TestCase):
         text = self.screen(12, 79)
         title = text.splitlines()[0]
         self.assertIn("Connections", title)
+        self.assertNotIn("D02", title)
+        self.assertNotIn("Connections", text.splitlines()[-1])
         self.assertIn("Fit a classifier.", title)
         self.assertIn("Working · D03 + D04", title)
         self.assertIn("8. Explore project", text)
@@ -1369,6 +1590,12 @@ class WorkspaceLayout(unittest.TestCase):
         )
         self.assertEqual(detail.count(text), 1)
         self.ui.key(ESC)
+        x, y = self.point("View details", 40, 168)
+        v.mouse(0, x, y, False)
+        self.assertTrue(v.inspect)
+        v.mouse(0, *self.point("Esc Back", 40, 168), False)
+        self.assertFalse(v.inspect)
+        self.assertEqual(self.screen(40, 168), column)
         self.assertEqual((c.work, v.prompt_selection(), b.seq, c.basis), state)
         self.assertFalse(self.ui.bridge.writer)
 
@@ -1579,8 +1806,49 @@ class WorkspaceLayout(unittest.TestCase):
         self.choose_action("Explore project")
         self.assertEqual(
             [cmd for cmd, _, _ in v.menu.picker.rows],
-            ["read", "details", "timeline", "next"],
+            ["read", "details", "timeline"],
         )
+        ui.key(ESC)
+        ui.key(ESC)
+        v.select(-1)
+        ui.key(ENTER)
+        self.choose_action("Explore project")
+        self.assertEqual(
+            [cmd for cmd, _, _ in v.menu.picker.rows],
+            ["read", "details", "timeline", "next", "frontier"],
+        )
+
+    def test_explore_only_offers_jumps_to_another_decision(self):
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(decision="Split by year", reason="Time", impact="Data"),
+                    dict(
+                        decision="Report error",
+                        reason="Why",
+                        impact="Table",
+                        depends_on=[1],
+                        key=True,
+                    ),
+                ]
+            )
+        )
+        ui.focus = True
+        v.select(1)
+        ui.key(ENTER)
+        self.choose_action("Accept locally")
+        for n in (2, 1):
+            v.select(n)
+            ui.key(ENTER)
+            self.assertNotIn("frontier_path", vars(v.graph))
+            self.choose_action("Explore project")
+            actions = [cmd for cmd, _, _ in v.menu.picker.rows]
+            self.assertEqual(
+                actions[3:], [] if n == 2 else ["next", "next_key", "frontier"]
+            )
+            ui.key(ESC)
+            ui.key(ESC)
 
     def test_last_card_can_still_leave_each_open_view(self):
         self.board.record(

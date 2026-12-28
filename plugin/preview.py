@@ -418,26 +418,24 @@ class ContextPreview:
         graph, n = view.graph, view.parts.root(node)
         parents = graph.parents[n]
         children = graph.children.get(n, ())
-        refs = list(dict.fromkeys(graph.references[n] + graph.backlinks.get(n, [])))
         if parents:
             yield TEAL, "Depends on", names(parents, width - 12)
         if children:
             downstream = PEACH if view.canvas.overview and not view.modal else TEAL
             yield downstream, "Feeds", names(children, width - 8)
-        origins = graph.origins.get(node, ())
-        derived = graph.derived.get(node, ())
+        origins, derived = graph.lineage(node)
         if origins:
             yield SKY, "Derived from", names(origins, width - 14)
         if derived:
             yield SKY, "Led to", names(derived, width - 8)
         if n in graph.standalone and not derived and len(graph.timeline) > 1:
             yield DIM, "Standalone decision", ""
-        lineage = set(origins).union(derived)
-        refs = [p for p in refs if p not in lineage]
+        refs = [p for p in graph.related(n) if graph.reference_only(n, p)]
         if refs:
             yield PURPLE, "Related", names(refs, width - 10)
 
-    def render(self, view, height, width, *, workspace=False):
+    def render(self, view, height, width, *, origin=None):
+        workspace = origin is not None
         self.update(view, workspace=workspace)
         out = []
 
@@ -493,7 +491,11 @@ class ContextPreview:
         for style, text in rows:
             line(style, text)
         if short and room > 1:
-            line(DIM, f"  +{len(items)-len(rows)} more · View details")
+            hint = f"  +{len(items)-len(rows)} more · View details"
+            if origin and view.panel.focus and len(hint) <= width:
+                x, y = origin
+                view.controls.append((y + len(out), x + 2, x + len(hint), "details"))
+            line(DIM, hint)
         # Only spend otherwise blank rows. Keep card and history space stable.
         spare = max(0, height - len(out) - history_height - notice_count)
         if show_rules and notice_count:
@@ -547,9 +549,10 @@ class ContextPreview:
         before = names(graph.parents[n], max(4, width // 4))
         after = names(graph.children.get(n, ()), max(4, width // 4))
         route = " → ".join(part for part in (before, label(n), after) if part)
-        if sources := graph.origins.get(view.node):
+        sources, derived = graph.lineage(view.node)
+        if sources:
             route += " · Derived from " + names(sources, max(4, width // 6))
-        if derived := graph.derived.get(view.node):
+        if derived:
             route += " · Led to " + names(derived, max(4, width // 6))
         if n in graph.standalone:
             route += " · Standalone"
@@ -967,7 +970,7 @@ class ContextPreview:
             # user rules or file hints from the independent context column.
             rows = len(drawing) - int(scroll)
             info = (
-                self.render(view, rows, right, workspace=True)
+                self.render(view, rows, right, origin=(width - right, len(out)))
                 if show_context
                 else self.inspect_node(view, rows, right)
             )

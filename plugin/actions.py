@@ -11,7 +11,7 @@ from context_selector import dependency_order
 from graph import is_key
 from keys import ENTER, ESC, Picker
 from neighbors import Neighborhood
-from panel import BOLD, RESET, RULE, fit, pair, prose
+from panel import BOLD, RESET, RULE, cell_width, fit, pair, prose
 from reviews import ReviewPath
 
 
@@ -313,6 +313,8 @@ class Actions:
         row = view.board.rows[view.number]
         self.revision = row["revision"]
         self.parent = None
+        self.controls = view.controls
+        self.confirm = False
         self.neighbors = Neighborhood(view)
         self.title = label(node)
         self.text = (
@@ -599,24 +601,19 @@ class Actions:
                     "Switch between the map and time order.",
                 )
             )
-        if not single and view.panel.candidates:
+        if not single and len(view.panel.candidates) > (node in view.panel.candidates):
             browse.append(
                 ("next", "Next open decision", "Review flagged choices first.")
             )
-        if not single and view.graph.key_path:
+        if not single and len(view.graph.keys) > (node in view.graph.keys):
             browse.append(("next_key", "Next key decision", "Jump to a starred card."))
         if view.trail:
             back = "Return from branch" if view.trail[-1][1] else "Return from link"
             browse.append(("return", back, "Go back to the previous card."))
-        # Every nonempty graph has a frontier. Resolve it only on a jump.
-        if len(view.graph.timeline) > 1 or node < 0:
-            browse.append(
-                (
-                    "frontier",
-                    "Next frontier",
-                    "Jump between branch ends at any depth.",
-                )
-            )
+        # Even a long path can have only one end. Defer the graph walk
+        # until this submenu opens, and never offer a jump back to itself.
+        self.explore = browse
+        self.graph = view.graph
         options.append(
             (
                 browse,
@@ -627,6 +624,12 @@ class Actions:
         self.picker = Picker(options)
 
     def choose(self, key):
+        # A click has the same authority as a number, including on rows
+        # past the ninth. Only a real Enter can confirm a local change.
+        self.confirm = False
+        if isinstance(key, int):
+            self.neighbors.side = 0
+            self.neighbors.hover = None
         selected = self.picker.choose(key)
         if selected == ESC:
             if self.parent is None:
@@ -636,17 +639,30 @@ class Actions:
         elif selected:
             command, name, _ = selected
             if isinstance(command, SUBMENUS):
+                self.neighbors.hits.clear()
                 self.parent = self.title, self.picker
                 if isinstance(command, InputOptions):
                     name += " · " + " + ".join(map(label, (command.tip, *command.also)))
+                if command is self.explore and self.graph.frontier != {
+                    self.neighbors.node
+                }:
+                    command = command + [
+                        (
+                            "frontier",
+                            "Next frontier",
+                            "Jump between branch ends at any depth.",
+                        )
+                    ]
                 self.title, self.picker = name, Picker(command)
             elif key == ENTER or (
                 not isinstance(command, RemoveLink)
                 and command not in {"enable", "accept", "mark", "auto"}
             ):
                 return command
+            else:
+                self.confirm = True
 
-    def render(self, height, width, *, focused=True):
+    def render(self, height, width, *, focused=True, x=0, y=0):
         pad = 2 if width >= 29 else 0
         cols = width - pad * 2
         lines = []
@@ -654,9 +670,16 @@ class Actions:
         def line(style, text):
             lines.append(style + fit(" " * pad + text, width) + RESET)
 
+        def target(text, key):
+            left = x + pad
+            right = min(x + width, left + cell_width(text[:width]))
+            self.controls.append((y + len(lines), left, right, key))
+
         size = len(self.picker.rows)
         if height >= 3:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
+            if self.parent:
+                target(title, ESC)
             if size > height - 1:
                 title = pair(title, f"{self.picker.index + 1}/{size}", cols)
             elif not self.parent and not self.neighbors and height < size + 5:
@@ -679,12 +702,14 @@ class Actions:
             room -= 1
         spaced = room >= 2 * size - 1
         count = min(size, room)
+        first = self.picker.first(count)
         for i, (active, prefix, (action, name, _)) in enumerate(
             self.picker.visible(count)
         ):
             if spaced and i:
                 line("", "")
             caption = prefix + name + (" ›" if isinstance(action, SUBMENUS) else "")
+            target(caption, first + i)
             if not focused and active:
                 caption = " " + caption[1:]
             line(SELECTED if active and focused else TEXT, caption)

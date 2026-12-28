@@ -65,6 +65,7 @@ class Project:
         self.following = None
         self.bar = self.drag = None
         self.hits = []
+        self.controls = []
         self.context_preview = ContextPreview()
         self.menu = None
         self.timeline = self.inspect = self.help = False
@@ -166,6 +167,7 @@ class Project:
         self.select(n)
 
     def select(self, n):
+        self.controls.clear()
         self.canvas.hover = None
         self.preview_revision += 1
         self.browsed = True
@@ -249,6 +251,7 @@ class Project:
         ui = self.panel
         ui.caret = None
         self.hits.clear()
+        self.controls.clear()
         captured = ui.captured
         if not captured:
             self.canvas.hover = None
@@ -275,7 +278,9 @@ class Project:
                 text = self.canvas.body(self, self.node).replace("\n", " ")
                 card = f"{label(self.node)}  {text}"
             if height == 1:
-                card = ("Esc  " if width < 14 else "Esc Chat  ") + card
+                hint = "Esc" if width < 14 else "Esc Chat"
+                self.navigation(hint, height, width)
+                card = hint + "  " + card
             lines[0] = cell(TEAL + BOLD, card, width)
         if height == 1:
             return lines
@@ -298,6 +303,12 @@ class Project:
                         hint += action
             elif self.board.enabled and self.board.can_undo_clear:
                 hint += "   Enter Restore"
+            self.navigation(
+                "  Esc Chat" if ui.message else "  " + hint,
+                height,
+                width,
+                enter=ENTER if self.node else None,
+            )
         elif ui.message:
             hint = ui.message
         else:
@@ -313,6 +324,22 @@ class Project:
         style = REVIEW if ui.message else TEAL + BOLD if ui.captured else DIM
         lines.append(cell(style, "  " + hint, width))
         return lines
+
+    @property
+    def clickable(self):
+        return bool(self.controls or self.bar or self.hits)
+
+    def navigation(self, hint, height, width, *, enter=None):
+        """Only register visible navigation labels. A confirmation still needs Enter."""
+        for label, key in (("Esc", ESC), ("Enter", enter)):
+            if key is None:
+                continue
+            start = hint.find(label)
+            if start >= 0 and start + len(label) <= width:
+                name = hint[start:].partition("  ")[0]
+                self.controls.append(
+                    (height - 1, start, min(start + len(name), width), key)
+                )
 
     @property
     def pointing(self):
@@ -353,6 +380,18 @@ class Project:
         if released:
             self.drag = None
             return
+        if self.panel.dialog or self.panel.editing or self.clear_seq is not None:
+            return
+        if button == 0 and self.panel.focus:
+            for row, left, right, key in self.controls:
+                if row == y and left <= x < right:
+                    if key == "details":
+                        self.controls.clear()
+                        self.act("details")
+                        self.panel.repaint()
+                    else:
+                        self.panel.key(key)
+                    return
         if local := self.neighbors:
             item = local.hit(x, y)
             if button == 35 and item != local.hover:
@@ -420,6 +459,7 @@ class Project:
 
     def key(self, key):
         ui = self.panel
+        self.controls.clear()
         self.drag = None
         self.canvas.hover = None
         if self.clear_seq is not None:
@@ -448,12 +488,22 @@ class Project:
             ui.editor(key)
             return
         menu = self.menu
+        if isinstance(key, int):
+            if not menu:
+                return
+            self.board.refresh()
+            self.parts.refresh(if_changed=True)
         self.sync()
         if menu and not self.menu:
             return
         graph, n = self.graph, self.number
         if self.menu:
-            if local := self.neighbors:
+            if isinstance(key, int):
+                if menu.neighbors.version != ui.graph_seq:
+                    self.menu = None
+                    ui.message = "Card changed. Open its actions again."
+                    return
+            elif local := self.neighbors:
                 if local.move(key):
                     return
                 if key == ENTER and local.current:
@@ -853,6 +903,7 @@ class Project:
             status = (
                 status + position if len(hint + status + position) < width else position
             )
+        self.navigation(hint, height, width, enter=ENTER)
         out.append(cell(ACCENT, pair(hint, status, width), width))
         return out[-height:]
 
@@ -933,26 +984,29 @@ class Project:
             f"{len(self.graph.timeline)} choices  ",
             width,
         )
-        hints = pair(
-            "  ↑↓ Scroll   Esc Back",
-            "More ↓  " if more else "End  ",
-            width,
-        )
+        hint = "  ↑↓ Scroll   Esc Back" if width >= 22 else "↑↓ Esc Back"
+        self.navigation(hint, height, width)
+        hints = pair(hint, "More ↓  " if more else "End  ", width)
+        header = [cell(ACCENT, info, width)]
+        if height >= 4:
+            header.append(cell(RULE, "─" * width, width))
         return (
-            [cell(ACCENT, info, width), cell(RULE, "─" * width, width)]
+            header
             + visible
             + [" " * width] * (self.read_page - len(visible))
             + [cell(TEAL, hints, width)]
-        )[:height]
+        )[-height:]
 
     @staticmethod
     def hints(width, move, action, back):
         hints = f"  {move}    Enter {action}    Esc {back}"
         if len(hints) <= width:
             return hints
-        if width >= len(action) + 17:
-            return f" ↑↓  Enter {action}  Esc"
-        return f"Enter {action}" if width >= len(action) + 6 else "↑↓ Enter Esc"
+        keys = f"Enter {action}  Esc"
+        arrows = move.partition(" ")[0]
+        if len(arrows) + len(keys) + 2 <= width:
+            return f"{arrows}  {keys}"
+        return keys if len(keys) <= width else "Enter  Esc"
 
     def work_caption(self):
         ui = self.panel
@@ -965,15 +1019,21 @@ class Project:
         ui = self.panel
         work = self.work_caption()
         room = max(0, height - 1)
+        verb = "Confirm" if self.menu.confirm else "Select"
+        enter = None if self.menu.confirm else self.menu.picker.index
         if local := self.neighbors:
             body = local.render(self, self.menu, room, width, work)
-            hint = local.hints(width)
+            if local.side:
+                verb, enter = "Open", ENTER
+            hint = self.hints(width, "←→↑↓ Choose", verb, "Map")
         else:
             body = []
             if height >= 6:
                 body.append(cell(ACCENT, pair("  Project graph", work, width), width))
-            body += self.menu.render(room - len(body), width)
-            hint = self.hints(width, "↑↓ Choose", "Select", "Back")
+            body += self.menu.render(room - len(body), width, y=len(body))
+            hint = self.hints(width, "↑↓ Choose", verb, "Back")
+        if not ui.message:
+            self.navigation(hint, height, width, enter=enter)
         footer = (
             cell(REVIEW, "  " + ui.message, width)
             if ui.message
@@ -985,6 +1045,7 @@ class Project:
         ui = self.panel
         ui.caret = None
         self.hits.clear()
+        self.controls.clear()
         self.bar = None
         self.sync()
         if ui.dialog:
@@ -1132,7 +1193,8 @@ class Project:
                 footer.append((ACCENT, f"  Enter {action}   Esc Back"))
             else:
                 move = "↑↓ Move   ←→ Key" if self.timeline else "↑↓←→ Move"
-                footer.append((ACCENT, self.hints(width, move, "Actions", "Chat")))
+                back = "Map" if self.timeline and ui.workspace else "Chat"
+                footer.append((ACCENT, self.hints(width, move, "Actions", back)))
         if (
             ui.board.organize
             and size
@@ -1291,6 +1353,15 @@ class Project:
                 line(RULE, "─" * width)
         if not self.bar:
             self.drag = None
+        if self.timeline and not (
+            ui.editing or self.help or self.clear_seq is not None
+        ):
+            self.navigation(
+                footer[-1][1],
+                len(out) + len(footer),
+                width,
+                enter=ENTER if size else None,
+            )
         for style, text in footer:
             line(style, text)
         return out[:height]

@@ -6,7 +6,7 @@
 
 Start a new project with `bin/codex-decision-tree` or enter `/decisions on` in the regular adapter. Describe the project in the Codex prompt below the graph. Use **↑ / ↓** to recall inputs and **PgUp / PgDn** to scroll the conversation.
 
-Run `/decision` to focus the graph. Use the four arrow keys to preview cards. **Enter** opens the card’s [connections](#connections) and actions. **Esc** returns to chat with the preview still visible above the prompt. Sending an ordinary instruction commits your selection. A Codex approval or question takes priority over the graph until you answer.
+Run `/decision` to focus the graph. Click a card or use the arrows to preview it. Press **Enter** or click **Enter Connections** to see its [neighbors](#connections) and actions. Press **Esc** or click **Esc Chat** on the map to keep the preview for your next instruction. A Codex approval or question takes priority until you answer.
 
 For a large project, choose **Enter → Zoom out**. Read one decision at a time on the right. **Enter → Zoom in** brings back the cards. If you know the number, type `/decision D52` in chat to go straight there.
 
@@ -25,6 +25,8 @@ The main agent records a decision only when you left a choice open and another r
   ─────────────────────────────────────────────
   Chat and /goal follow D01.
 ```
+
+Click a row or type its number. When the footer says **Enter Confirm**, press Enter to apply the change. Click a submenu heading or **Esc Back** to go back.
 
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
 - **More actions → Ask once** saves a question and reply under the card without changing the working position.
@@ -135,7 +137,7 @@ Use the arrows or click a node to select it for your next prompt. In terminals t
 
 The map keeps its layout as you move. If a target is off screen, the view scrolls just far enough to show it. Inputs and work origins sit to the left of their results. A join goes one column beyond its deepest input, so a connection can span several columns. A loop shares one column. Related links appear in the inspector and leave the layout unchanged.
 
-**Enter → Explore project → Next frontier** visits branch ends wherever they appear.
+**Enter → Explore project → Next frontier** visits branch ends wherever they appear. Each **Next** action appears only when it can take you to another card.
 
 Wide maps without a saved working position open at the right edge with no fixed column limit. Scrolling moves the entire map through consecutive columns. The heading `2–4 / 5` means columns 2 through 4 of 5 are visible. The right edge of the screen may show an intermediate step when you scroll back.
 
@@ -151,6 +153,8 @@ Press **Enter** on a card or a symbol. The numbered actions stay in the center. 
 | Derived from | Derived | Work started here. The origin extends the map without adding a prerequisite. |
 | Attached to | Attached | A note or discussion belongs to this card. |
 | | Related | A link for browsing in either direction. It leaves context and review unchanged. |
+
+A direct input takes precedence over a work origin on the same side. **Related** shows additional destinations. **View details** preserves the full list of sources.
 
 Use **← / →** to move between a side and the actions. Press the same outward arrow again to skip to the next group. Use **↑ / ↓** or hover to preview. Press **Enter** on a neighbor or click it to make it the center. The next set of connections opens immediately.
 
@@ -170,7 +174,7 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 
-Use **Enter → Explore project → View details** to see the full list in request order. When space allows, details open above chat. Wide terminals show the card and the list side by side. On narrower screens, scroll down past the card. **Esc** returns to the same position and selection.
+Click **View details** in the focused graph or choose **Enter → Explore project → View details** for the full list in request order. When space allows, details open above chat. Wide terminals show the card and the list side by side. On narrower screens, scroll down past the card. **Esc** returns to the same position and selection.
 
 **Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
 
