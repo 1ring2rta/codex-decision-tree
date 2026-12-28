@@ -16,6 +16,7 @@ from context_pages import (
     CURSORS,
     REPAIR_BYTES,
     merge_inputs,
+    packed,
     preview_inputs,
     review_inputs,
     projected_bytes,
@@ -85,7 +86,7 @@ class SelectionChanged(Exception):
 
 
 def encode(data):
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    return packed(data).encode()
 
 
 def main_thread(fields):

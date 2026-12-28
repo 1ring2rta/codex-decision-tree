@@ -418,15 +418,11 @@ class GraphPreview(unittest.TestCase):
         self.assertNotIn("▶", drawing)
         self.assertIn("From D07", drawing)
         self.assertNotIn("From D03", drawing)
-        for compact in (True, False):
-            v.canvas.compact = compact
-            for columns in (74, 112, 148, 80):
-                self.screen(32, columns)
-                self.assertIs(v.canvas.layout, layout)
-                self.assertEqual(
-                    v.canvas.column_ids, tuple(range(v.canvas.viewport[2]))
-                )
-                self.assertEqual({n for _, n in layout.lines[1][3]}, v.graph.frontier)
+        for columns in (74, 112, 148, 80):
+            self.screen(32, columns)
+            self.assertIs(v.canvas.layout, layout)
+            self.assertEqual(v.canvas.column_ids, tuple(range(v.canvas.viewport[2])))
+            self.assertEqual({n for _, n in layout.lines[1][3]}, v.graph.frontier)
 
     def test_joins_stay_after_the_deepest_dependency_or_work_origin(self):
         b, v = self.board, self.view
@@ -1177,21 +1173,19 @@ class GraphPreview(unittest.TestCase):
         v.select(3)
         self.screen()
         self.assertTrue({1, 2, 3}.issubset(v.canvas.cards))
-        for compact in (True, False):
-            v.canvas.compact = compact
-            for h, w in (
-                (4, 12),
-                (11, 30),
-                (14, 42),
-                (19, 66),
-                (24, 82),
-                (21, 112),
-                (25, 114),
-                (38, 148),
-            ):
-                text = self.screen(h, w)
-                if h >= 14:
-                    self.assertIn("Context", text)
+        for h, w in (
+            (4, 12),
+            (11, 30),
+            (14, 42),
+            (19, 66),
+            (24, 82),
+            (21, 112),
+            (25, 114),
+            (38, 148),
+        ):
+            text = self.screen(h, w)
+            if h >= 14:
+                self.assertIn("Context", text)
         self.ui.key(END)
         self.assertIn("Standalone decision", self.screen())
         self.ui.key(ENTER)
@@ -1213,6 +1207,7 @@ class GraphPreview(unittest.TestCase):
         display = self.screen(25, 80)
         layout, bar = v.canvas.layout, v.bar
         self.assertEqual(layout.width, 10001)
+        self.assertEqual(layout.move(10006, 0, 1), 10006)
         self.assertIn("10000–10001 / 10001", display)
         self.assertTrue(display.splitlines()[bar.row].endswith("━━"))
         self.assertEqual(v.node, 10006)
@@ -1253,6 +1248,20 @@ class GraphPreview(unittest.TestCase):
         self.assertEqual(c.work, work)
         self.assertEqual(seq, b.seq)
         self.assertFalse(self.bridge.writer)
+
+    def test_moving_across_gaps_keeps_the_same_distance_and_id_ties(self):
+        self.screen()
+        layout = self.view.canvas.layout
+        # The nearest column has two equidistant cards. A later column
+        # also ties on distance. Material IDs participate in the same order.
+        layout.pos = {8: (0, 4), 5: (1, 2), -1: (1, 6), 3: (3, 5), 2: (6, 3)}
+        layout.routes.clear()
+        layout.index_positions()
+        self.assertEqual(layout.move(8, 0, 1), -1)
+        self.assertEqual(layout.move(8, 1, -1), 5)
+        self.assertEqual(layout.move(3, 0, 1), 2)
+        self.assertEqual(layout.move(5, 1, 1), -1)
+        self.assertEqual(layout.move(8, 0, -1), 8)
 
     def test_arrow_navigation_resize_and_reopen(self):
         b, v = self.board, self.view

@@ -1,5 +1,6 @@
 """Terminal-independent panel model. Navigation keys never pass through to Codex."""
 
+from functools import lru_cache
 import re
 import unicodedata
 from board import clean, processed
@@ -32,6 +33,7 @@ INPUT = "\033[48;5;237;38;5;255m"
 REVIEW = "\033[1;33m"
 
 
+@lru_cache(maxsize=1024)
 def width(ch):
     if unicodedata.combining(ch):
         return 0
@@ -346,11 +348,11 @@ class Panel:
 
         self.dialog = RepairPreview(self, number)
 
-    def card_status(self, number):
+    def card_status(self, number, *, pending="○"):
         if number in self.held:
             return "–"
         row = self.board.rows[number]
-        return "?" if row.get("needs_review") else "✓" if processed(row) else "○"
+        return "?" if row.get("needs_review") else "✓" if processed(row) else pending
 
     def graph_rows(self):
         for number, prefix in self.graph.visible(self.collapsed):

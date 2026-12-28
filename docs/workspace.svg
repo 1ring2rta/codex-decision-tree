@@ -1,50 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1088 474" width="1088" height="474" role="img" aria-labelledby="title desc">
-<title id="title">Choosing the validation split in Codex Decision Tree</title>
-<desc id="desc">An excerpt from the scripted CLI demo at 104 columns. D01 is selected. Its dependents are D02 and D03. D04 uses all 561 features.</desc>
-<rect width="1088" height="474" rx="14" fill="#101518"/>
+<title id="title">Previewing the validation split in Codex Decision Tree</title>
+<desc id="desc">The four-card CLI demo at 104 columns. D01 is highlighted. D02 and D03 depend on D01. D04 started there. Choosing Working returns to all three results.</desc>
+<rect width="1088" height="474" rx="14" fill="#101317"/>
 <g font-family="DejaVu Sans Mono,Menlo,Consolas,monospace" font-size="16.6" xml:space="preserve">
-<text x="44" y="33" fill="#a0e9dc" font-weight="bold" textLength="130" lengthAdjust="spacingAndGlyphs">Project graph</text>
-<text x="204" y="33" fill="#98a3af" textLength="250" lengthAdjust="spacingAndGlyphs">4 decisions  ·  4 pending</text>
-<text x="794" y="33" fill="#88d4c4" textLength="250" lengthAdjust="spacingAndGlyphs">Working · D02 + D03 + D04</text>
-<text x="24" y="52" fill="#414950" textLength="1030" lengthAdjust="spacingAndGlyphs">───────────────────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="574" y="71" fill="#98b9da" textLength="480" lengthAdjust="spacingAndGlyphs">╭◇ D02 Folds ──────────────────────────────── ○╮</text>
-<text x="574" y="90" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="594" y="90" fill="#d1d7df" textLength="360" lengthAdjust="spacingAndGlyphs">Shuffle windows within each activity</text>
-<text x="1044" y="90" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="574" y="109" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="1044" y="109" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="574" y="128" fill="#98b9da" textLength="480" lengthAdjust="spacingAndGlyphs">╰─ From D01 ───────────────────────────────────╯</text>
-<text x="24" y="166" fill="#a0e9dc" font-weight="bold" textLength="480" lengthAdjust="spacingAndGlyphs">┏★ D01 Validation ━━━━━━━━━━━━━━━━━━━━━━━━━━━ ○┓</text>
-<text x="574" y="166" fill="#98b9da" textLength="480" lengthAdjust="spacingAndGlyphs">╭◇ D03 Metric ─────────────────────────────── ○╮</text>
-<text x="24" y="185" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<rect x="34" y="170" width="460" height="19" fill="#1c2b30"/>
-<text x="44" y="185" fill="#c3eaeb" font-weight="bold" textLength="150" lengthAdjust="spacingAndGlyphs">Split by window</text>
-<text x="494" y="185" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<text x="574" y="185" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="594" y="185" fill="#d1d7df" textLength="200" lengthAdjust="spacingAndGlyphs">Pool window accuracy</text>
-<text x="1044" y="185" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="24" y="204" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<text x="44" y="204" fill="#88d4c4" textLength="360" lengthAdjust="spacingAndGlyphs">Impact The same person can appear in</text>
-<text x="494" y="204" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<text x="574" y="204" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="1044" y="204" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="24" y="223" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<text x="44" y="223" fill="#88d4c4" textLength="240" lengthAdjust="spacingAndGlyphs">training and validation.</text>
-<text x="494" y="223" fill="#a0e9dc" font-weight="bold" textLength="10" lengthAdjust="spacingAndGlyphs">┃</text>
-<text x="574" y="223" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="1044" y="223" fill="#98b9da" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="24" y="242" fill="#a0e9dc" font-weight="bold" textLength="480" lengthAdjust="spacingAndGlyphs">┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛</text>
-<text x="574" y="242" fill="#98b9da" textLength="480" lengthAdjust="spacingAndGlyphs">╰─ From D01 ───────────────────────────────────╯</text>
-<text x="574" y="280" fill="#98a3af" textLength="480" lengthAdjust="spacingAndGlyphs">╭◇ D04 Inputs ─────────────────────────────── ○╮</text>
-<text x="574" y="299" fill="#98a3af" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="594" y="299" fill="#d1d7df" textLength="200" lengthAdjust="spacingAndGlyphs">Use all 561 features</text>
-<text x="1044" y="299" fill="#98a3af" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="574" y="318" fill="#98a3af" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="1044" y="318" fill="#98a3af" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="574" y="337" fill="#98a3af" textLength="480" lengthAdjust="spacingAndGlyphs">╰─ Derived from D01 ───────────────────────────╯</text>
-<text x="24" y="375" fill="#414950" textLength="1030" lengthAdjust="spacingAndGlyphs">───────────────────────────────────────────────────────────────────────────────────────────────────────</text>
-<text x="44" y="394" fill="#88d4c4" textLength="990" lengthAdjust="spacingAndGlyphs">Preview   D01                                                                         − D02 D03 D04</text>
-<text x="44" y="413" fill="#98b9da" textLength="990" lengthAdjust="spacingAndGlyphs">Feeds D02 D03   Led to D02 D03 D04                                         Chat only · Full history</text>
-<text x="44" y="451" fill="#88d4c4" font-weight="bold" textLength="430" lengthAdjust="spacingAndGlyphs">Esc Chat   ↑↓←→ Move   Enter Actions &amp; zoom</text>
+<text x="44" y="33" fill="#29f7ff" font-weight="bold" textLength="130" lengthAdjust="spacingAndGlyphs">Project graph</text>
+<text x="204" y="33" fill="#8a8a8a" textLength="110" lengthAdjust="spacingAndGlyphs">4 decisions</text>
+<text x="774" y="33" fill="#5fd7d7" textLength="270" lengthAdjust="spacingAndGlyphs">↩ Working · D02 + D03 + D04</text>
+<path d="M24 47h1030" stroke="#585858"/>
+<text x="574" y="73" fill="#87afff" textLength="120" lengthAdjust="spacingAndGlyphs">╭◇ D02 Folds</text>
+<text x="574" y="93" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="594" y="93" fill="#eeeeee" textLength="360" lengthAdjust="spacingAndGlyphs">Shuffle windows within each activity</text>
+<text x="574" y="113" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="574" y="133" fill="#8a8a8a" textLength="100" lengthAdjust="spacingAndGlyphs">╰ From D01</text>
+<rect x="24" y="157" width="480" height="20" fill="#5fd7d7"/>
+<text x="24" y="173" fill="#000000" font-weight="bold" textLength="170" lengthAdjust="spacingAndGlyphs">┏★ D01 Validation</text>
+<text x="574" y="173" fill="#87afff" textLength="130" lengthAdjust="spacingAndGlyphs">╭◇ D03 Metric</text>
+<text x="24" y="193" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="44" y="193" fill="#eeeeee" textLength="150" lengthAdjust="spacingAndGlyphs">Split by window</text>
+<text x="574" y="193" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="594" y="193" fill="#eeeeee" textLength="200" lengthAdjust="spacingAndGlyphs">Pool window accuracy</text>
+<text x="24" y="213" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="44" y="213" fill="#eeeeee" textLength="360" lengthAdjust="spacingAndGlyphs">Impact The same person can appear in</text>
+<text x="574" y="213" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="24" y="233" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="44" y="233" fill="#eeeeee" textLength="240" lengthAdjust="spacingAndGlyphs">training and validation.</text>
+<text x="574" y="233" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="24" y="253" fill="#8a8a8a" textLength="10" lengthAdjust="spacingAndGlyphs">╰</text>
+<text x="574" y="253" fill="#8a8a8a" textLength="100" lengthAdjust="spacingAndGlyphs">╰ From D01</text>
+<text x="574" y="293" fill="#8a8a8a" textLength="130" lengthAdjust="spacingAndGlyphs">╭◇ D04 Inputs</text>
+<text x="574" y="313" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="594" y="313" fill="#eeeeee" textLength="200" lengthAdjust="spacingAndGlyphs">Use all 561 features</text>
+<text x="574" y="333" fill="#686868" textLength="10" lengthAdjust="spacingAndGlyphs">│</text>
+<text x="574" y="353" fill="#8a8a8a" textLength="180" lengthAdjust="spacingAndGlyphs">╰ Derived from D01</text>
+<path d="M24 367h1030" stroke="#585858"/>
+<text x="44" y="393" fill="#5fd7d7" textLength="70" lengthAdjust="spacingAndGlyphs">Preview</text>
+<text x="144" y="393" fill="#5fd7d7" textLength="30" lengthAdjust="spacingAndGlyphs">D01</text>
+<text x="904" y="393" fill="#5fd7d7" textLength="70" lengthAdjust="spacingAndGlyphs">Replies</text>
+<text x="994" y="393" fill="#5fd7d7" textLength="40" lengthAdjust="spacingAndGlyphs">1 in</text>
+<text x="44" y="413" fill="#87afff" textLength="130" lengthAdjust="spacingAndGlyphs">Feeds D02 D03</text>
+<text x="204" y="413" fill="#87afff" textLength="180" lengthAdjust="spacingAndGlyphs">Led to D02 D03 D04</text>
+<text x="44" y="453" fill="#5fd7d7" font-weight="bold" textLength="80" lengthAdjust="spacingAndGlyphs">Esc Chat</text>
+<text x="154" y="453" fill="#5fd7d7" font-weight="bold" textLength="90" lengthAdjust="spacingAndGlyphs">↑↓←→ Move</text>
+<text x="274" y="453" fill="#5fd7d7" font-weight="bold" textLength="170" lengthAdjust="spacingAndGlyphs">Enter Connections</text>
 </g>
 </svg>

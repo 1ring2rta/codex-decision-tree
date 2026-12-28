@@ -357,8 +357,9 @@ def cursor_bytes(name):
     return len(f',"{name}":""') + 34  # UUID hex plus the initial :0
 
 
-def packed(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+# Budget checks and delivery share one format. Reuse the encoder across
+# the many small records in a preview without caching the records themselves.
+packed = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 
 def projected_bytes(value):

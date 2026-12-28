@@ -8,9 +8,10 @@ from itertools import islice
 
 from components import label
 from context_selector import dependency_order
-from panel import ACCENT, BOLD, DIM, RESET, REVIEW, cell_width, fit, prose
+from panel import BOLD, DIM, RESET, REVIEW, cell_width, fit, prose
 
 TEAL = "\033[38;5;80m"
+CURSOR = "\033[1;48;5;80;38;5;16m"
 GOLD = "\033[1;38;5;222m"
 PURPLE = "\033[38;5;147m"
 TEXT = "\033[38;5;252m"
@@ -84,9 +85,6 @@ def card_lines(
     status,
     caption,
     text,
-    shade,
-    active,
-    full,
     cols,
     height,
     ref,
@@ -95,67 +93,34 @@ def card_lines(
     parents=(),
     origins=(),
 ):
-    """Always show the choice. Only the border and highlight follow focus."""
-    ink = ACCENT if active else shade
-    body = SELECTED if active else TEXT
+    """Return both headings and one shared body for every highlight color."""
     name = f"{symbol} {label(node)}"
     if height < 3 or cols < 12:
-        if height == 1 or cols < 2:
-            return [body + fit(name + " " + (caption or text), cols)]
-        return [
-            ink + fit(("▸" if active else " ") + name, cols - 1) + status,
-            body + fit(caption or text, cols),
-        ]
+        if height == 1 or cols < 3:
+            head = fit(name + " " + (caption or text), cols)
+            return (head, head), ()
+        head = fit(name, cols - 2) + (status or " ")
+        return (" " + head, "▸" + head), (fit(caption or text, cols),)
 
-    corner, wall, bar, end = ("┏", "┃", "━", "┓") if active else ("╭", "│", "─", "╮")
-    prefix = (corner if full else "╷") + name
+    prefix = name
+    tail = f" {status} " if status else " "
     caption_width = cell_width(caption)
-    if ref and cols - len(prefix) >= 6 + caption_width:
+    if ref and cols - len(prefix) >= 4 + len(tail) + caption_width:
         prefix += " ↗"
-    prefix = fit(prefix, cols - 4).rstrip()
-    room = cols - len(prefix) - 4
-    # A title which misses the top border can use a spare line inside the card.
+    prefix = fit(prefix, cols - 5).rstrip()
+    room = cols - len(prefix) - 2 - len(tail)
     if room < caption_width <= cols - 4 and len(wrapped) < height - 2:
         wrapped = [caption, *wrapped]
         caption = ""
-    head = fit(caption, room).rstrip() if caption and room >= 3 else ""
-    spare = room - cell_width(head)
-    if spare and head:
-        head += " "
-        spare -= 1
-    top = (
-        prefix
-        + " "
-        + head
-        + (bar if full else " ") * spare
-        + " "
-        + status
-        + (end if full else " ")
-    )
-    lines = [ink + top]
-    body_lines = excerpt(wrapped, cols - 4, height - 2)
-    spare = min(2, height - 2 - len(body_lines))
-    consequences = excerpt(impact, cols - 4, spare) if spare else []
+    head = prefix + " " + fit(caption, room) + tail
+    lines = []
+    rows = excerpt(wrapped, cols - 4, height - 2)
+    spare = min(2, height - 2 - len(rows))
+    if spare and impact:
+        rows = rows + excerpt(impact, cols - 4, spare)
     for i in range(height - 2):
-        line_style = body
-        content = ""
-        if i < len(body_lines):
-            content = body_lines[i]
-        elif i - len(body_lines) < len(consequences):
-            content = consequences[i - len(body_lines)]
-            line_style = TEAL if active else DIM
-        lines.append(
-            ink
-            + wall
-            + RESET
-            + line_style
-            + " "
-            + fit(content, cols - 4)
-            + " "
-            + RESET
-            + ink
-            + (wall if full else " ")
-        )
+        value = rows[i] if i < len(rows) else ""
+        lines.append("\033[90m│ " + RESET + fit(value, cols - 4) + "  ")
     # Explicit source IDs also work when a prerequisite is off screen.
     legend = ""
     sources = parents or origins
@@ -169,15 +134,9 @@ def card_lines(
                 break
             text = candidate
         if len(text) <= cols - 6:
-            legend = bar + " " + text + " "
-    bottom = (
-        ("┗" if active else "╰")
-        + legend
-        + bar * (cols - 2 - len(legend))
-        + ("┛" if active else "╯")
-    )
-    lines.append(ink + (bottom if full else "╵" + " " * (cols - 1)))
-    return lines
+            legend = text
+    lines.append(DIM + "╰ " + legend.ljust(cols - 2))
+    return ("╭" + head, "┏" + head), lines
 
 
 class Layout:
@@ -204,7 +163,6 @@ class Layout:
                         source in items and items[source]["root"] in graph.position
                     ):
                         self.connect(source, n, "component")
-        self.sources = {a for a, b, kind in self.edges}
         # Browsing links have no effect on layout or downstream review.
         parents = defaultdict(list)
         outgoing = defaultdict(list)
@@ -333,10 +291,14 @@ class Layout:
                     break
                 yield node
 
+    def nearby(self, axis, line, at):
+        """Return the candidates on either side of a gap in a sorted line."""
+        points = self.lines[axis].get(line, ())
+        i = bisect_left(points, (at,))
+        return points[max(0, i - 1) : i + 1]
+
     def nearest(self, column, y):
-        line = self.lines[1][column]
-        i = bisect_left(line, (y,))
-        return min(line[max(0, i - 1) : i + 1], key=lambda p: abs(p[0] - y))[1]
+        return min(self.nearby(1, column, y), key=lambda p: abs(p[0] - y))[1]
 
     def connect(self, a, b, kind):
         self.edges.append((a, b, kind))
@@ -344,6 +306,9 @@ class Layout:
     def move(self, n, axis, sign):
         coords = self.pos[n]
         x, y = coords[axis], coords[1 - axis]
+        limit = self.height if axis else self.width
+        if not 0 <= x + sign < limit:
+            return n
         if axis == 0:
             # Prefer an adjacent input or result to a shortcut or a parallel branch.
             direct = []
@@ -360,15 +325,18 @@ class Layout:
         # Prefer the actual next card in the same row or column. At a gap,
         # choose the closest card in the requested half plane.
         aligned = self.lines[axis][y]
-
         i = bisect_left(aligned, (x, n)) + sign
         if 0 <= i < len(aligned):
             return aligned[i][1]
+        # A more distant line cannot improve a closer match, even with
+        # zero lateral distance. Include ties so the lower ID still wins.
         best = (float("inf"), n)
-        for other, p in self.pos.items():
-            delta = (p[axis] - x) * sign
-            if delta > 0:
-                best = min(best, (delta + 2 * abs(p[1 - axis] - y), other))
+        for line in range(x + sign, limit if sign > 0 else -1, sign):
+            delta = abs(line - x)
+            if delta > best[0]:
+                break
+            for side, other in self.nearby(1 - axis, line, y):
+                best = min(best, (delta + 2 * abs(side - y), other))
         return best[1]
 
 
@@ -388,7 +356,6 @@ class Canvas:
     def __init__(self):
         self.token = None
         self.origin = (0, 0)
-        self.compact = False
         self.overview = False
         self.pixels = False
         self.display = "No inline image support detected."
@@ -433,7 +400,7 @@ class Canvas:
     def measure(self, view, viewport, h, card, limit=5):
         """Share spare height among the longest rows, never just the active card."""
         _, oy, columns, rows = viewport
-        shape = self.token, h, card, self.compact, limit, columns, rows
+        shape = self.token, h, card, limit, columns, rows
         key = shape, viewport
         if key == self.measure_key:
             return
@@ -445,7 +412,7 @@ class Canvas:
         # On a scrolling surface the height of a row cannot depend on
         # which prose happens to be visible at the moment.
         scrolling = columns < self.layout.width or rows < self.layout.height
-        preferred = 2 if self.compact else limit + 2 if scrolling else 4
+        preferred = limit + 2 if scrolling else 4
         minimum = min((h + 1) // rows - 1, preferred)
         heights = dict.fromkeys(range(oy, oy + rows), minimum)
         desired = heights.copy()
@@ -457,11 +424,7 @@ class Canvas:
                 continue
             i, j = self.layout.pos[node]
             text = self.body(view, node)
-            lines = [] if self.compact else preview(text, max(2, card - 4), limit)
-            extra = 0
-            if not scrolling and node > 0 and lines and node not in view.panel.held:
-                title = view.board.rows[node]["value"].get("title", "")
-                extra = int(card - len(label(node)) - 7 < cell_width(title) <= card - 4)
+            lines = preview(text, max(2, card - 4), limit)
             impact = []
             if (
                 lines
@@ -474,6 +437,12 @@ class Canvas:
                     impact = preview("Impact  " + effect, max(2, card - 4), 2)
             self.cards[node] = i, j, text, lines, impact, {}
             if lines and not scrolling:
+                title = (
+                    view.board.rows[node]["value"].get("title", "")
+                    if node > 0 and node not in view.panel.held
+                    else ""
+                )
+                extra = card - len(label(node)) - 7 < cell_width(title) <= card - 4
                 desired[j] = max(desired[j], 2 + min(limit, len(lines) + extra))
                 consequences[j] = max(
                     consequences[j], 2 + min(limit, len(lines) + min(2, len(impact)))
@@ -494,6 +463,19 @@ class Canvas:
             y += height + gap
         self.measure_key = key
 
+    def card_bounds(self, i, j, height, target):
+        """Extend edge cards into empty space without moving another card."""
+        top, _, bottom = self.bands[j]
+        extra = target - (bottom - top)
+        if extra <= 0:
+            return top, bottom
+        column = self.layout.lines[1][i]
+        above = top if column[0][0] == j else 0
+        below = height - bottom if column[-1][0] == j else 0
+        extra = min(extra, above + below)
+        up = min(above, max(extra - below, extra // 2))
+        return top - up, bottom + extra - up
+
     def prepare(self, view, w, *, workspace=False):
         token = self.layout_key(view)
         if token != self.token:
@@ -509,10 +491,10 @@ class Canvas:
                 return count, min(10, span / (count - 1))
             return min(count, 1 + span // 2), 2
         # Keep several branches side by side, spending spare room on the
-        # choice itself. All cards share a footprint, independent of focus.
-        gap = 5 if self.compact else 6
-        minimum = 16 if self.compact else 23 if w < 93 else 27
-        if workspace and not self.compact:
+        # choice itself. Column widths stay independent of focus.
+        gap = 6
+        minimum = 23 if w < 93 else 27
+        if workspace:
             # Give each choice about 30 cells of prose. Keep two endpoints
             # together on narrower terminals where a single hop still fits.
             minimum = 29 if w >= 64 else 24
@@ -520,7 +502,7 @@ class Canvas:
         layout = self.layout
         columns = min(columns, layout.width)
         # Spend some of the gap on showing the complete path.
-        if not self.compact and layout.width == columns + 1:
+        if layout.width == columns + 1:
             if (w + 4) // layout.width - 4 >= (28 if workspace else 21):
                 gap = 4
                 columns = layout.width
@@ -642,7 +624,7 @@ class Canvas:
             else:
                 ink, dot = TEXT, "●"
             if node == view.node:
-                ink, dot = BOLD + "\033[48;5;80;38;5;16m", "◉"
+                ink, dot = CURSOR, "◉"
             elif node == focus:
                 ink, dot = TEAL + BOLD, "◎"
             elif node in self.review_nodes:
@@ -657,31 +639,30 @@ class Canvas:
         if self.overview:
             return self.symbols(view, h, w, columns, gap)
         layout = self.layout
-        maximum = 22 if self.compact else 76 if workspace else 48
+        maximum = 76 if workspace else 48
         card = min(maximum, (w + gap) // columns - gap)
         if columns > 1:
             gap = max(gap, min(12, (w - columns * card) // (columns - 1)))
         pitch = card + gap
-        rows = min(layout.height, max(1, (h + 1) // (3 if self.compact else 5)))
+        rows = min(layout.height, max(1, (h + 1) // 5))
         n = view.node
 
         ox, oy = self.pan(n, columns, rows)
         self.column_ids = tuple(range(ox, ox + columns))
-        if not self.compact:
-            # A short fork can fit even in a 24-row terminal.
-            # Only use one-line bodies when the whole graph fits that width.
-            extra = min(layout.height, (h + 1) // 4)
-            if extra > rows:
-                if self.short_width != card:
-                    self.short_width = card
-                    self.short = all(
-                        len(text := self.body(view, node)) <= card - 4
-                        and cell_width(text) <= card - 4
-                        for node in layout.nodes
-                    )
-                if self.short:
-                    _, oy = self.pan(n, columns, extra)
-                    rows = extra
+        # A short fork can fit even in a 24-row terminal.
+        # Only use one-line bodies when the whole graph fits that width.
+        extra = min(layout.height, (h + 1) // 4)
+        if extra > rows:
+            if self.short_width != card:
+                self.short_width = card
+                self.short = all(
+                    len(text := self.body(view, node)) <= card - 4
+                    and cell_width(text) <= card - 4
+                    for node in layout.nodes
+                )
+            if self.short:
+                _, oy = self.pan(n, columns, extra)
+                rows = extra
         self.origin = ox, oy
         if workspace and columns == 1 and len(layout.lines[1][ox]) == 1:
             # On a narrow split, give a column's only card all the space.
@@ -702,7 +683,11 @@ class Canvas:
             view.panel.affected(view.number)
             preview = view.panel.preview_set
         for node, (i, j, text, wrapped, impact, painted) in self.cards.items():
-            top, _, bottom = self.bands[j]
+            if workspace:
+                target = 2 + min(8, len(wrapped) + min(2, len(impact)))
+                top, bottom = self.card_bounds(i, j, h, target)
+            else:
+                top, _, bottom = self.bands[j]
             active = n == node
             key = node in view.graph.keys
             if node < 0:
@@ -722,13 +707,9 @@ class Canvas:
                 value = row["value"]
                 caption = value.get("title", "")
                 if not caption or caption == text:
-                    caption = (
-                        value["group"][-1]
-                        if value["group"] and not self.compact
-                        else ""
-                    )
+                    caption = value["group"][-1] if value["group"] else ""
                 symbol = "★" if key else "◇"
-                status = view.panel.card_status(node)
+                status = view.panel.card_status(node, pending="")
                 if node in view.panel.held:
                     caption = ""
                 if node in view.graph.parents.get(n, ()):
@@ -745,21 +726,14 @@ class Canvas:
             ref = node > 0 and (
                 view.graph.references[node] or view.graph.backlinks.get(node)
             )
-            style = symbol, status, shade, active
-            content = painted.get(style)
-            if content is None:
-                content = painted[style] = card_lines(
+            style = symbol, status, bottom - top
+            if style not in painted:
+                painted[style] = card_lines(
                     node,
                     symbol,
-                    status or " ",
+                    status,
                     caption,
                     text,
-                    shade,
-                    active,
-                    key
-                    or active
-                    or node in layout.sources
-                    or (node > 0 and node not in view.graph.standalone),
                     card,
                     bottom - top,
                     ref,
@@ -768,8 +742,12 @@ class Canvas:
                     view.graph.parents.get(node, ()),
                     view.graph.origins.get(node, ()),
                 )
-            for offset, line in enumerate(content):
-                y = top + offset
-                if 0 <= y < h:
-                    grid[y].append((left(i), card, line))
+            heads, body = painted[style]
+            x = left(i)
+            grid[top].append((x, card, (CURSOR if active else shade) + heads[active]))
+            if workspace and view.panel.focus:
+                y = top + self.offset
+                view.hits.append((x, x + card, y, y + 1 + len(body), node))
+            for y, line in enumerate(body, top + 1):
+                grid[y].append((x, card, line))
         return list(render_rows(grid, w, h))

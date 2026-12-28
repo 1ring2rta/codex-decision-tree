@@ -822,7 +822,7 @@ class TestGraph(unittest.TestCase):
         self.assertIn(CHOICE["reason"], "".join(view.render(36, 136)))
         ui.key(ESC)
         self.assertIs(ui.project, view)
-        for key in ("zoom", "zoom", "?", "?", "timeline", "timeline"):
+        for key in ("scale", "scale", "?", "?", "timeline", "timeline"):
             if key == "?":
                 ui.key(key)
             else:
@@ -841,7 +841,7 @@ class TestGraph(unittest.TestCase):
                     plain = re.sub(r"\x1b\[[\d;]*m", "", line)
                     self.assertEqual(sum(map(width, plain)), cols, (key, plain))
 
-    def test_multiple_card_bodies_and_compact_titles(self):
+    def test_multiple_card_bodies_and_zoom_round_trip(self):
         board, ui = self.board, self.ui
         board.record(
             {
@@ -876,13 +876,11 @@ class TestGraph(unittest.TestCase):
         v.select(3)
         self.assertIn("Keep every nested", "".join(v.render(38, 147)))
         self.assertIs(v.canvas.bands, bands)
-        self.choose("zoom")
-        overview = "".join(v.render(38, 147)[2:-3])
-        self.assertIn("Choice A", overview)
-        self.assertIn("Choice B", overview)
-        self.assertIn("Option 7", overview)
-        self.assertIn("Preserve nesting", overview)
-        self.choose("zoom")
+        self.choose("scale")
+        self.assertTrue(v.canvas.overview)
+        self.assertNotIn("Preserve nesting", "".join(v.render(38, 147)))
+        self.choose("scale")
+        self.assertIn("Preserve nesting", "".join(v.render(38, 147)))
         previous = v.number
         long_text = chr(0x4E2D) * 125 + " last"
         board.record(

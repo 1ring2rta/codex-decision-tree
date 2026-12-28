@@ -488,7 +488,11 @@ class Actions:
                 )
             if view.picks:
                 more.append(
-                    ("unpick_all", "Clear selection", "Keep the cards on the map.")
+                    (
+                        "unpick_all",
+                        "Clear selection",
+                        f"Keep only {label(node)} in the preview.",
+                    )
                 )
             if view.panel.composer:
                 more.append(
@@ -530,16 +534,22 @@ class Actions:
                             "Reset your override on this choice.",
                         )
                     )
-            options.append(
-                (
-                    MoreOptions(view, more, self.neighbors.related),
-                    "More actions",
+            hint = (
+                "Save a note or question here."
+                if single
+                else "Ask once, add notes, pick cards."
+            )
+            if view.prompt_selection() and view.panel.workspace:
+                more.append(
                     (
-                        "Save a note or question here."
-                        if single
-                        else "Ask once, add notes, pick cards."
-                    ),
+                        "cancel_preview",
+                        "Cancel preview",
+                        "Return to chat and follow the current work.",
+                    )
                 )
+                hint = "Ask once, add notes or cancel the preview."
+            options.append(
+                (MoreOptions(view, more, self.neighbors.related), "More actions", hint)
             )
         elif not view.board.read_only:
             options.append(
@@ -581,18 +591,6 @@ class Actions:
                 ),
             ),
         ]
-        if (
-            not view.timeline
-            and not view.canvas.overview
-            and (not single or view.canvas.compact)
-        ):
-            browse.append(
-                (
-                    "zoom",
-                    "Show full cards" if view.canvas.compact else "Show compact cards",
-                    "Change how much text each card shows.",
-                )
-            )
         if not single or view.timeline:
             browse.append(
                 (

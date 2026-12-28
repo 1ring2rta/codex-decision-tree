@@ -64,6 +64,7 @@ class Project:
         self.preview_revision = 0
         self.following = None
         self.bar = self.drag = None
+        self.hits = []
         self.context_preview = ContextPreview()
         self.menu = None
         self.timeline = self.inspect = self.help = False
@@ -237,7 +238,8 @@ class Project:
         self.panel.repaint()
 
     def resume_work(self):
-        """A one-off question or correction consumes the cursor preview."""
+        """Leave the working position and any submitted input alone."""
+        self.preview_revision += 1
         self.panel.focus = False
         self.browsed = False
         self.following = None
@@ -246,6 +248,7 @@ class Project:
     def workspace_lines(self, height, width, *, inline=False, split=False):
         ui = self.panel
         ui.caret = None
+        self.hits.clear()
         captured = ui.captured
         if not captured:
             self.canvas.hover = None
@@ -264,6 +267,7 @@ class Project:
         if opening:
             self.browsed = False
         if captured and height <= 2:
+            self.hits.clear()
             # A short split can leave room for a title but no map. Keep
             # both the focused card and the way back to chat visible.
             card = "No active decisions"
@@ -363,18 +367,17 @@ class Project:
                     self.panel.message = "Could not open the card"
                 self.panel.repaint()
             return
-        if (
-            self.menu
-            or self.panel.editing
-            or self.timeline
-            or self.reading
-            or self.inspect
-            or self.help
-            or self.clear_seq is not None
-            or not self.canvas.token
-            or self.canvas.token != (self.board.seq, self.parts.version)
-        ):
+        if self.modal or self.canvas.token != (self.board.seq, self.parts.version):
             return
+        if button == 0 and self.panel.focus:
+            for left, right, top, bottom, node in self.hits:
+                if left <= x < right and top <= y < bottom:
+                    if node is None:
+                        self.act("cancel_preview")
+                    else:
+                        self.select(node)
+                    self.panel.repaint()
+                    return
         if self.pointing:
             point = self.canvas.points.get((x, y - self.canvas.offset))
             if button == 35:
@@ -569,6 +572,10 @@ class Project:
             ui.dialog = Impact(ui, self.board.review_before(n))
         elif action == "enable":
             ui.command("on")
+        elif action == "cancel_preview":
+            self.timeline = self.inspect = False
+            self.drag = self.canvas.hover = None
+            self.resume_work()
         elif action in ("work", "unfocus"):
             ui.composer.use((self.node, *self.picks) if action == "work" else ())
             self.picks.clear()
@@ -595,9 +602,6 @@ class Project:
         elif action == "details":
             self.inspect = not self.inspect
             self.page = 0
-        elif action == "zoom":
-            self.timeline = self.inspect = False
-            self.canvas.compact = not self.canvas.compact
         elif action == "scale":
             self.inspect = False
             self.canvas.zoom()
@@ -980,6 +984,7 @@ class Project:
     def render(self, height, width):
         ui = self.panel
         ui.caret = None
+        self.hits.clear()
         self.bar = None
         self.sync()
         if ui.dialog:
@@ -999,13 +1004,7 @@ class Project:
 
         state = "● ON" if self.board.enabled else "OFF · read-only"
         mode = (
-            "Timeline"
-            if self.timeline
-            else (
-                self.canvas.map_mode
-                if overview
-                else "Compact" if self.canvas.compact else "Map"
-            )
+            "Timeline" if self.timeline else self.canvas.map_mode if overview else "Map"
         )
         heading = f"  Project graph   /   {mode}" if width >= 52 else " Project graph"
         if overview and width < 52:
@@ -1025,7 +1024,7 @@ class Project:
                         if self.timeline
                         else "  ★ Key    + Material    ↳ Discussion"
                     ),
-                    "○ Open   ✓ Processed  ",
+                    ("○ Open" if self.timeline else "? Review") + "   ✓ Processed  ",
                     width,
                 ),
             )
@@ -1090,7 +1089,6 @@ class Project:
                     if (
                         self.number in graph.keys
                         and self.number not in ui.held
-                        and not self.canvas.compact
                         and not self.timeline
                         and row["value"]["impact"]
                     ):
@@ -1197,9 +1195,7 @@ class Project:
             footer = footer[-height:]
         room = height - len(out) - len(footer) - 1
         if not self.help:
-            self.visible_rows = max(
-                1, room // (2 if self.timeline else 3 if self.canvas.compact else 5)
-            )
+            self.visible_rows = max(1, room // (2 if self.timeline else 5))
         if overview and room > 0:
             out.extend(self.context_preview.overview(self, room, width, len(out)))
         elif self.help and room > 0:

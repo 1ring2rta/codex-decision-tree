@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import islice
+from math import ceil
 import sqlite3
 from weakref import ref
 
@@ -623,6 +624,10 @@ class ContextPreview:
         while counts and len("   " + "  ·  ".join(counts)) > available:
             counts.pop(0)
         stats = "   " + "  ·  ".join(counts) if counts else ""
+        if enabled and work and ui.focus and view.prompt_selection():
+            if len(stats) + 2 <= available:
+                work = "↩ " + work
+            view.hits.append((width - len(work) - 1, width - 1, 0, 1, None))
         right = work.rjust(width - len(title) - len(stats) - 1)
         return f"{ACCENT}{title}{RESET}{DIM}{stats}{RESET}{TEAL}{right} {RESET}"
 
@@ -696,12 +701,17 @@ class ContextPreview:
             return min(available, 10)
         if available <= 13:
             return available
-        # Round up in pairs so a new card needn't resize the PTY on every turn.
         view.canvas.prepare(view, width, workspace=True)
-        rows = view.canvas.layout.height
+        layout = view.canvas.layout
+        rows = layout.height
         if rows == 1:
             return 13
-        return min(available, 6 + 12 * ((rows + 1) // 2))
+        # A single wide fork should not fill half the terminal on a long
+        # path. Budget a pair of lanes per card in the average column.
+        # Keep every overview row plus its header, track and controls.
+        pairs = min((rows + 1) // 2, ceil(len(layout.nodes) / layout.width))
+        pairs = max(pairs, ceil((rows - 2) / 12))
+        return min(available, 6 + 12 * pairs)
 
     @staticmethod
     def map_width(width):
@@ -755,7 +765,7 @@ class ContextPreview:
             line(REVIEW, ui.hold_hint(number))
         else:
             line(RULE, "─" * width)
-            if canvas.review and height > len(out):
+            if canvas.overview and canvas.review and height > len(out):
                 path = canvas.review
                 now = len(path.nodes)
                 summary = f"{now} to review · {path.outside} for later"
@@ -841,7 +851,7 @@ class ContextPreview:
             left = self.map_width(width)
             shown, _ = canvas.prepare(view, left)
             total = canvas.layout.width
-            scroll = shown < total and left >= 8 and height >= 5
+            scroll = shown < total and 8 <= left < width and height >= 5
             room = height - len(top) - int(scroll)
             out = top + self.overview(view, room, width, len(top))
             if scroll:
@@ -869,6 +879,13 @@ class ContextPreview:
         if side:
             map_width = width - right - 5
             columns, _ = canvas.prepare(view, map_width, workspace=True)
+        # In full conversation mode an untouched cursor has no request to
+        # project. Keep the geometry and show the card itself in that space.
+        show_context = (
+            enabled
+            and ui.composer
+            and (not ui.composer.full or view.prompt_selection())
+        )
         if view.open_right:
             view.open_right = False
             last = canvas.layout.width - columns
@@ -893,9 +910,7 @@ class ContextPreview:
                 (PURPLE, "◆ Selected   " + names(view.picks, width - 16, " + "))
             )
         if not side:
-            notes.extend(
-                self.workspace_context(view, width - 4, enabled and ui.composer)
-            )
+            notes.extend(self.workspace_context(view, width - 4, show_context))
         if routes := view.routes_by_id.get(view.node):
             titles = "   ".join(name for name, _ in routes[:2])
             if len(routes) > 2:
@@ -903,11 +918,6 @@ class ContextPreview:
             notes.append((SKY, "Alternatives   " + titles))
         if view.board.organize:
             notes.append((DIM, "Main will organize existing choices on the next turn."))
-        if canvas.compact:
-            n = view.node
-            text = canvas.body(view, n)[: width + 1].replace("\n", " ")
-            notes.insert(0, (TEXT, f"{label(n)}   {text}"))
-
         # Reserve one row of cards even when a resize leaves very little room.
         scroll = columns < canvas.layout.width and map_width >= 8 and height >= 5
         top = height >= 13
@@ -919,15 +929,16 @@ class ContextPreview:
             or view.routes_by_id
             or view.board.organize
         )
-        slots = 2 if height <= 12 else 5 if extras or canvas.compact else 3
+        slots = 2 if height <= 12 else 5 if extras else 3
         slots = max(0, min(height // 3, height - 6 - top, slots))
         if side:
-            slots = min(slots, int(bool(extras or canvas.compact)))
+            slots = min(slots, int(bool(extras)))
         elif view.single_card:
             slots = min(slots, len(notes))
         notes = notes[:slots]
         bottom = bool(scroll or slots)
         room = height - 1 - top - bottom - slots
+        canvas.offset = 1 + top
         drawing = canvas.arrange(view, room, map_width, workspace=True)
         start, _, shown, view.visible_rows = canvas.viewport
         out = [title]
@@ -954,7 +965,12 @@ class ContextPreview:
         if side:
             # A receipt or an empty slot under the map must not displace
             # user rules or file hints from the independent context column.
-            info = self.render(view, len(drawing) - int(scroll), right, workspace=True)
+            rows = len(drawing) - int(scroll)
+            info = (
+                self.render(view, rows, right, workspace=True)
+                if show_context
+                else self.inspect_node(view, rows, right)
+            )
             if scroll:
                 info.append(DIM + fit("Columns  " + page, right) + RESET)
             for strip, entry in zip(drawing, info):

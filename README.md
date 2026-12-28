@@ -35,12 +35,13 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | --- | --- |
 | In chat, press ↑ or ↓ | Recall previous inputs in the Codex editor. |
 | In chat, press PgUp or PgDn | Scroll the conversation. On a Mac keyboard, use Fn+↑ or Fn+↓. |
-| Run `/decision` | Focus the upper graph. Use ← → to follow a path and ↑ ↓ to switch branches. |
+| Run `/decision` | Focus the graph. Click a card or use the arrows to preview it. |
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
 | Run `/decision D52+D42` | Open two results together. Choose **Edit a shared input** to change a choice behind both. |
 | In the graph, press Enter | See [connections](docs/guide.md#connections) around the actions. Move left for inputs or right for results and related cards. Press Enter on a card to center it. Esc returns to the map. |
 | Choose **Enter → Zoom out** | See inputs in teal and results in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
-| Press Esc in the graph | Return to the Codex prompt. The preview stays visible above it. |
+| Press Esc in the graph | Return to chat and keep the preview for your next input. |
+| Click **↩ Working** or choose **Enter → More actions → Cancel preview** | Discard the preview and return to all current working branches. |
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
 | Type `/decisions off` | Hand this thread back to the official CLI. Other sessions keep their settings. |
 

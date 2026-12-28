@@ -31,6 +31,16 @@ def back_to_chat():
     assert tui.cursor()[2]
 
 
+def click(text):
+    wait_for(text)
+    y, x = next(
+        (y, line.index(text) + 1)
+        for y, line in enumerate(screen().splitlines(), 1)
+        if text in line
+    )
+    type_text(f"\033[<0;{x};{y}M\033[<0;{x};{y}m")
+
+
 def context(req):
     # The portable adapter sends untrusted additionalContext. The native
     # composer projects the same choices afresh on every model request.
@@ -281,6 +291,16 @@ def workspace():
     send("fork-work-fixture")
     reply(10, "fork-work-fixture", "D08", tool=True, after=("D09", "D10"))
     wait_for("Working · D09 + D10")
+    # A click is a preview. Return to the whole fork before sending the join.
+    focus_graph("Home")
+    wait_for("┏◇ D01")
+    click("Bundle files")
+    wait_for("┏◇ D02")
+    click("Working · D09 + D10")
+    wait_for("/decision Graph")
+    wait_for("┏◇ D09")
+    assert "Next input" not in screen() and tui.cursor()[2]
+    assert len(requests) == 10
     send("join-work-fixture")
     reply(12, "join-work-fixture", "D09", "D10", tool=True, after=("D11",))
     wait_for("Working · D11")

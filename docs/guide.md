@@ -117,7 +117,7 @@ Use `/decisions on` to enable tracking for this thread. When the graph is empty,
 
 You can start midway through a project. For example, you might have asked for equal weight per participant long before enabling the graph. During the first setup, Main can attach that exact instruction to the scoring decision. The adapter checks it against a completed user message in this thread and stores the quote with its original turn. See [how verification works](context-selector.md#user-intent). Clearing the map and turning tracking on again leaves the old quotes out. Use `/decisions undo` to restore a cleared map.
 
-The heavier outline follows your selection. **★** marks a decision that steers the project or constrains many later choices. Cards share screen space for their text. Key cards show the impact when there is room. Select **Explore project → View details** for the full choice, reasoning and consequences.
+The highlighted heading follows your selection. **★** marks a decision that steers the project or constrains many later choices. On a long path, cards can expand into open space above or below them in the same column. Key cards show the impact when there is room. Select **Explore project → View details** for the full choice, reasoning and consequences.
 
 If an early choice keeps getting left out of a long request, open its actions and choose **More actions → Mark as key**. Return to the branch you want to work on and check **Context**. A star gives the choice priority when the branch depends on it. **Remove key mark** clears the star. **Let Main mark key decisions** restores automatic marking.
 
@@ -194,11 +194,15 @@ You can also say “Change D01 to hold out people and check the scoring code.”
 
 A confirmed Codex patch that deletes, renames or replaces a file clears the old hint, even in **Use full conversation**. Shell commands and outside edits can still leave a stale hint. The graph never rolls back your working directory.
 
-Use **Explore project → Read all** to scroll through every choice, note and saved reply together. Return with **Esc** to keep your selection. The same menu offers compact cards, a timeline and navigation to open or key decisions.
+Use **Explore project → Read all** to scroll through every choice, note and saved reply together. Return with **Esc** to keep your selection. The same menu offers a timeline and jumps to open or key decisions.
 
 ### Work from any card
 
-Run `/decision`, arrow to D03 and press **Esc**. **Next input · D03** shows where the next instruction will start. **Working · D03** appears when Codex takes up that instruction. You can also choose **Enter → Work from here** to set the position without sending anything. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card.
+Run `/decision`, click D03 or move to it with the arrows, then press **Esc**. **Next input · D03** shows where the next instruction will start. **Working · D03** appears when Codex takes up that instruction.
+
+To cancel a preview, click **↩ Working** at the top right or choose **Enter → More actions → Cancel preview**. Both return to chat and clear any cards you temporarily selected. If a turn finished while you were exploring, your next input follows the latest working branches. This also works with **Full conversation**. If you already pressed **Esc**, use `/decision` to focus the graph again.
+
+Choose **Enter → Work from here** to set the position without sending anything. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card.
 
 While Codex is working, **Enter** sends a follow-up with the current preview. If a tool is still running, it finishes on the original path. You can browse another card in the meantime. **Tab** leaves the follow-up in Codex's editable queue. It uses the preview shown when Codex sends it.
 
@@ -391,7 +395,7 @@ If you edited an earlier prompt in stock Codex, the graph [checks which turns re
 
 ### Project graph
 
-An empty map usually takes three rows. A single decision takes ten when space permits. **Enter Actions** opens a short menu above chat. Zoom, multi-selection and the timeline appear once you add a second card, note or discussion. **Enter Connections** shows neighbors alongside the menu. Moving the cursor or switching focus keeps the split steady.
+An empty map usually takes three rows. A single decision takes ten when space permits. **Enter Actions** opens a short menu above chat. Zoom, multi-selection and the timeline appear once you add a second card, note or discussion. **Enter Connections** shows neighbors alongside the menu. On tall screens, the average number of cards per column helps size the graph. A single wide fork leaves more room for chat along the rest of the path. Moving the cursor or switching focus keeps the split steady.
 
 The header counts decisions and flags choices that need review or are unavailable. On a narrow screen, a long path shows the selected cards and how many decision texts fit. Press **Enter** for direct connections.
 

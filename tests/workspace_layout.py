@@ -314,6 +314,88 @@ class WorkspaceLayout(unittest.TestCase):
                 return
         self.fail(f"Missing {prefix}")
 
+    def test_card_click_previews_and_working_returns_to_the_latest_fork(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        rows = self.screen(17, 125).splitlines()
+        self.assertFalse(v.hits)
+        ui.focus = True
+        self.assertEqual(rows[:-1], self.screen(17, 125).splitlines()[:-1])
+        y, x = next(
+            (i, row.index("classifier"))
+            for i, row in enumerate(rows)
+            if "classifier" in row
+        )
+        for button, release in ((35, False), (0, True), (2, False)):
+            v.mouse(button, x, y, release)
+            self.assertIsNone(v.prompt_selection())
+        v.mouse(0, x, y, False)
+        self.assertEqual(v.prompt_selection(), (2,))
+        v.act("pick")
+        v.select(1)
+        ui.key(ESC)
+        self.assertIn("Next input · D01 + D02", self.screen(17, 125))
+        self.assertEqual(c.work, (3, 4))
+        ui.focus = True
+        heading = self.screen(17, 125).splitlines()[0]
+        self.assertIn("↩ Working · D03 + D04", heading)
+        # A turn completed between drawing the heading and clicking it.
+        c.use([5, 4, 3])
+        v.mouse(0, heading.index("Working"), 0, False)
+        self.assertFalse(ui.captured)
+        self.assertIsNone(v.prompt_selection())
+        self.assertIn("Working · D05 + D04 + D03", self.screen(17, 125))
+        self.assertEqual(v.node, 5)
+        self.assertEqual(c.work, (5, 4, 3))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_cancel_preview_from_more_actions_leaves_no_temporary_selection(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        self.screen(24, 157)
+        ui.focus = True
+        ui.key(ENTER)
+        self.choose_action("More actions")
+        self.assertNotIn("Cancel preview", self.screen(24, 157))
+        ui.key(ESC)
+        ui.key(ESC)
+        v.select(2)
+        v.act("pick")
+        v.select(5)
+        v.act("details")
+        ui.key(ENTER)
+        self.choose_action("More actions")
+        self.choose_action("Cancel preview")
+        self.assertFalse(ui.captured)
+        self.assertFalse(v.modal)
+        self.assertFalse(v.picks)
+        self.assertIsNone(v.prompt_selection())
+        self.screen(24, 157)
+        self.assertEqual(v.node, 3)
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_overview_working_hit_cannot_survive_a_modal_or_tiny_resize(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        self.screen(18, 110)
+        ui.focus = True
+        v.act("scale")
+        v.select(2)
+        x = self.screen(18, 110).splitlines()[0].index("Working")
+        ui.key(ENTER)
+        self.screen(18, 110)
+        v.mouse(0, x, 0, False)
+        self.assertIsNotNone(v.menu)
+        ui.key(ESC)
+        self.screen(2, 110)
+        v.mouse(0, x, 0, False)
+        self.assertEqual(v.prompt_selection(), (2,))
+        self.screen(18, 110)
+        v.mouse(0, x, 0, False)
+        self.assertFalse(ui.focus)
+        self.assertIsNone(v.prompt_selection())
+        self.assertTrue(v.canvas.overview)
+
     def test_edit_input_keeps_the_target_and_does_not_consume_picks_on_cancel(self):
         self.fork()
         b, ui, v = self.board, self.ui, self.view
@@ -835,7 +917,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.ui.focus = True
         self.screen(16, 71)
         v.act("scale")
-        for h, w in [(3, 1), (5, 12), (9, 32), (12, 79), (20, 148)]:
+        for h, w in [(3, 1), (8, 8), (5, 12), (9, 32), (12, 79), (20, 148)]:
             for n in (1, 16, 30):
                 v.select(n)
                 self.screen(h, w)
@@ -1086,11 +1168,17 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(self.view.canvas.viewport[3], 1)
         self.ui.parts.add(2, self.board.rows[2], chr(0x4E2D) * 80)
         self.view.select(-1)
-        for compact in (False, True):
-            self.view.canvas.compact = compact
-            for rows, cols in ((3, 1), (5, 12), (9, 32), (15, 53), (25, 80), (32, 148)):
-                self.screen(rows, cols)
-                self.assertIn(self.view.node, self.view.canvas.cards)
+        for rows, cols in (
+            (3, 1),
+            (12, 2),
+            (5, 12),
+            (9, 32),
+            (15, 53),
+            (25, 80),
+            (32, 148),
+        ):
+            self.screen(rows, cols)
+            self.assertIn(self.view.node, self.view.canvas.cards)
 
     def test_empty_map_then_scroll_with_keyboard_and_mouse(self):
         self.assertIn("No active decisions", self.screen(10, 38))
@@ -1339,8 +1427,8 @@ class WorkspaceLayout(unittest.TestCase):
         first = self.screen(36, 185)
         with patch("canvas.card_lines", side_effect=AssertionError):
             self.assertEqual(first, self.screen(36, 185))
-        v.select(2)
-        self.screen(36, 185)
+            v.select(2)
+            self.assertIn("┏◇ D02", self.screen(36, 185))
         v.select(3)
         v.picks = {2: None}
         self.assertIn("◆ D02", self.screen(36, 185))
@@ -1487,6 +1575,12 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("Zoom out", self.screen(12, 79))
         self.choose_action("More actions")
         self.assertIn("pick", [cmd for cmd, _, _ in v.menu.picker.rows])
+        ui.key(ESC)
+        self.choose_action("Explore project")
+        self.assertEqual(
+            [cmd for cmd, _, _ in v.menu.picker.rows],
+            ["read", "details", "timeline", "next"],
+        )
 
     def test_last_card_can_still_leave_each_open_view(self):
         self.board.record(
@@ -1501,7 +1595,6 @@ class WorkspaceLayout(unittest.TestCase):
         self.screen(10, 79)
         for command, title in (
             ("scale", "Zoom in"),
-            ("zoom", "Show full cards"),
             ("timeline", "Show map"),
         ):
             v.act(command)
@@ -1509,7 +1602,7 @@ class WorkspaceLayout(unittest.TestCase):
             if command != "scale":
                 self.choose_action("Explore project")
             self.choose_action(title)
-            self.assertFalse(v.timeline or v.canvas.overview or v.canvas.compact)
+            self.assertFalse(v.timeline or v.canvas.overview)
 
     def test_tall_terminal_preserves_chat_space_and_stable_split(self):
         v = self.view
@@ -1548,6 +1641,79 @@ class WorkspaceLayout(unittest.TestCase):
             )
         )
         self.assertEqual(height(v, 110, 245), 55)
+
+    def test_sparse_map_spends_only_its_own_column_space_on_long_cards(self):
+        v, ui = self.view, self.ui
+        text = (
+            "Set exact precision before calculating the validation metric on a sample. "
+            * 2
+        )
+        # Eight branches at the start, followed by a long single lane.
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        title=f"Step {i}",
+                        decision=text + "Finished." if i == 15 else f"Inputs {i}.",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[1] if i > 20 else [i - 1] if i > 1 else [],
+                    )
+                    for i in range(1, 29)
+                ]
+            )
+        )
+        self.composer.use([15])
+        height = v.context_preview.workspace_height
+        self.assertEqual(height(v, 81, 206), 30)
+        self.screen(19, 147)
+        ui.focus = True
+        v.select(14)
+        lines = self.screen(19, 147).splitlines()
+        y = next(i for i, line in enumerate(lines) if "Finished." in line)
+        x = lines[y].index("Finished.")
+        self.assertNotIn("Inputs 14", lines[y])
+        hits = v.hits.copy()
+        v.mouse(0, x, y, False)
+        self.assertEqual(v.node, 15)
+        self.screen(19, 147)
+        self.assertEqual(v.hits, hits)
+        self.assertEqual(height(v, 81, 206), 30)
+        v.act("scale")
+        self.assertEqual(height(v, 81, 206), 30)
+        self.screen(30, 206)
+        self.assertEqual(v.canvas.viewport[3], v.canvas.layout.height)
+        self.assertEqual(self.composer.work, (15,))
+
+    def test_card_hits_require_the_displayed_graph_and_restore_full_chat(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        self.screen(18, 110)
+        ui.focus = True
+        v.act("unfocus")
+        ui.focus = True
+        v.select(1)
+        rows = self.screen(18, 110).splitlines()
+        x = rows[0].index("Full conversation")
+        self.board.change(self.board.rows[2], key_override=True)
+        v.mouse(0, x, 0, False)
+        self.assertEqual(v.prompt_selection(), (1,))
+        self.screen(18, 110)
+        v.mouse(0, x, 0, False)
+        self.assertIsNone(v.prompt_selection())
+        self.assertTrue(c.full)
+        self.assertEqual(c.work, ())
+        self.assertFalse(ui.captured)
+        with patch.object(c, "plan", side_effect=AssertionError):
+            for h, w in ((12, 79), (24, 147)):
+                text = self.screen(h, w)
+                self.assertIn("Full conversation", text)
+                self.assertNotIn("Preview", text)
+                self.assertNotIn("Main input", text)
+        ui.focus = True
+        v.select(3)
+        self.assertIn("Preview", self.screen(24, 147))
+        self.assertTrue(c.full)
 
 
 if __name__ == "__main__":

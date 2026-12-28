@@ -1925,6 +1925,51 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.prompt_selection(), (1,))
         self.assertEqual(self.ui.composer.focus, (1,))
 
+    async def test_cancel_preview_keeps_submitted_input_and_the_next_selection(self):
+        self.fixture()
+        self.submit("Start")
+        self.ack("main")
+        view = self.ui.project
+        self.focus_graph()
+        view.act("cancel_preview")
+        self.assertIsNone(view.prompt_selection())
+        self.assertEqual(self.ui.composer.work, (2,))
+        self.focus_graph()
+        view.select(1)
+        self.deliver("Start")
+        self.assertEqual(self.ui.composer.focus, (1,))
+        self.assertEqual(view.prompt_selection(), (1,))
+
+    async def test_only_the_focused_workspace_takes_card_clicks(self):
+        self.fixture()
+        t, view = self.term, self.ui.project
+        with (
+            patch("terminal.emit"),
+            patch("terminal.termios.tcgetwinsize", return_value=(36, 140)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.assertFalse(t.project_mouse)
+            self.focus_graph()
+            t.draw()
+            self.assertIsNone(view.bar)
+            self.assertEqual(t.project_mouse, b"1002")
+            x, _, y, _, _ = next(hit for hit in view.hits if hit[-1] == 2)
+            click = f"\033[<0;{x+1};{y+1}M"
+            t.handle(click)
+            self.assertEqual(view.prompt_selection(), (2,))
+            t.draw()
+            t.handle("\033[<0;136;1M")
+            t.draw()
+            self.assertIsNone(view.prompt_selection())
+            self.assertFalse(self.ui.captured)
+            self.assertFalse(t.project_mouse)
+            t.handle(click)
+            self.assertIsNone(view.prompt_selection())
+            t.send.assert_not_called()
+            resize.assert_called_once()
+
     async def test_stale_delivery_cannot_override_explicit_full_conversation(self):
         self.fixture()
         self.submit("Start from one")

@@ -387,7 +387,8 @@ class Terminal:
             self.notice_timer = self.loop.call_later(2.8, self.panel.notice, "")
         focused = self.panel.captured
         mode = self.mouse_mode(
-            focused and view.bar is not None, hover=focused and view.pointing
+            focused and (view.bar is not None or bool(view.hits)),
+            hover=focused and view.pointing,
         ) + self.graph_cursor(focused)
         menu = self.menu_frame()
         if changed or mode or menu or pixels:
