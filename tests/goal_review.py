@@ -7,7 +7,7 @@ import sys
 from unittest.mock import patch
 
 import terminal as tui
-from goal_resume import goal_id
+from goal_resume import goal_id, leave_paused
 from harness import RECORDS, IntentProvider, turn
 from long_project import compact, decision
 from reconnect import saved
@@ -134,9 +134,7 @@ def goal_review(resume_with=None):
         tui.switch_installation(resume_with)
     tui.start("resume", thread.name)
     graph()
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused(thread, goal)
     requests = resume(thread, goal, "inspect", "retire", "advance", "finish")
     pending = Provider.packets["inspect"]
     assert pending["work"] == ["D05"]

@@ -400,16 +400,6 @@ The review lists source IDs in `input_change.added_results`, `removed_results` a
 
 When a call also rewrites text on another card, each walk uses its own version of the graph. Both can pass through the other edit. Distance and then edit order decide who reviews a newly flagged shared result. A follow-up review can include `input_change` with up to four `added` and four `removed` IDs. The counts `more_added` and `more_removed` cover any others. If the preview is full, read the pending list by `review_id`. The IDs explain the change. Only current prerequisites supply context.
 
-#### Review this path
-
-On a pending card, `pending_on_path` walks its live dependencies in order of distance. It intersects that walk with the choices still open under the same edit in this checkout. It includes the original change if that still needs confirmation, even when a retired card handed off the review. An input under a different review remains read-only.
-
-In the [terminal test](../tests/focused_review.py), D01 changed the split. The user opens **Review this path** on D07 while working at D06. For this turn the work packet starts at D07 and D01. The edit carries `review_path: 7` and lists D07, D05, D03 and D02. D04 supplies a settled input. D06 and its export rule stay out of the review. File groups still need every owner. The saved position stays at D06.
-
-The preview limits reads and writes for this turn. Use `review_cursor="current"` to recover the scoped ID and read its records with `review_id`. Whole-map reads, detached rules and other reviews remain available outside this turn. Graph edits omit `review_id` on writes. A batch that tries to confirm D06 alongside D02 saves neither. If adopting a replacement report renews the source's review, the new ID keeps the same limit. **Review from D01** opens the full history and remaining work.
-
-In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
-
 | When the metric disappears | What Main sees next |
 |---|---|
 | You already approved the report | A pending marker. The review retains the previous text and `aligned: true` as evidence of that approval. |
@@ -442,6 +432,16 @@ The lookup leaves the working cards alone. A later turn can reopen the review th
 | Remaining fields of one large choice | `{"decisions":[],"record_cursor":"…"}` |
 
 Each list page holds up to 12 records within 8 KiB. If a single record exceeds the budget, its decision and status arrive first. Follow its `record_cursor` until absent. Merge `fields` for that ID and revision, appending slices of a long array in `offset` order until its length reaches `total`. After a graph edit or restart, discard any unfinished record and read again from just before its ID. These reads leave the working selection unchanged.
+
+#### Review this path
+
+On a pending card, `pending_on_path` walks its live dependencies in order of distance. It intersects that walk with the choices still open under the same edit in this checkout. It includes the original change if that still needs confirmation, even when a retired card handed off the review. An input under a different review remains read-only.
+
+In the [terminal test](../tests/focused_review.py), D01 changed the split. The user opens **Review this path** on D07 while working at D06. For this turn the work packet starts at D07 and D01. The edit carries `review_path: 7` and lists D07, D05, D03 and D02. D04 supplies a settled input. D06 and its export rule stay out of the review. File groups still need every owner. The saved position stays at D06.
+
+The preview limits reads and writes for this turn. Use `review_cursor="current"` to recover the scoped ID and read its records with `review_id`. Whole-map reads, detached rules and other reviews remain available outside this turn. Graph edits omit `review_id` on writes. A batch that tries to confirm D06 alongside D02 saves neither. If adopting a replacement report renews the source's review, the new ID keeps the same limit. **Review from D01** opens the full history and remaining work.
+
+In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
 
 ### Inputs from another branch
 

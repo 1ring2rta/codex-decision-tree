@@ -5,6 +5,7 @@ import sys
 from unittest.mock import patch
 
 import terminal as tui
+from goal_resume import leave_paused
 from goal_review import Provider, pause, resume
 from harness import RECORDS, messages, turn
 from long_project import compact, decision
@@ -86,9 +87,7 @@ def run():
     tui.tmux("kill-session", "-t", "test")
     tui.start("resume", thread.name)
     graph()
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused(thread, goal)
     resume(thread, goal, "restored")
     observed("restored")
     attach(packet("reissued.json"), FRESH)
@@ -96,9 +95,7 @@ def run():
     observed("reissued", FRESH)
     tui.send("/decisions off")
     wait_for_stock(thread)
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
+    leave_paused(thread, goal)
     before = len(tui.requests)
     tui.send("Check the ordinary conversation.")
     tui.wait_for(f"Local response {before + 1}")

@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 import sys
+import time
 from unittest.mock import patch
 
 import terminal as tui
@@ -54,6 +55,17 @@ def goal_id(thread, status):
         (row,) = db.execute("SELECT thread_id, goal_id, status FROM thread_goals")
     assert row[0] == thread.name and row[2] == status, row
     return row[1]
+
+
+def leave_paused(thread, goal):
+    # The direct stock handoff can paint the picker before startup has
+    # finished. Wait for the same settled frame as a fresh terminal launch.
+    tui.wait_for("2. Leave paused")
+    time.sleep(0.6)
+    assert "Resume paused goal?" in tui.screen() and not tui.cursor()[2]
+    tui.key("2")
+    tui.wait_for("Goal paused (/goal resume)")
+    assert goal_id(thread, "paused") == goal
 
 
 def pause_and_finish(thread, number, choices):
@@ -125,10 +137,7 @@ def goal_resume(resume_with=None):
     tui.wait_for("Working · D06 + D07")
     # Leave the goal paused so Enter submits a literal slash command instead
     # of accepting the default action in the native resume picker.
-    tui.wait_for("2. Leave paused")
-    tui.key("2")
-    tui.wait_for("Goal paused (/goal resume)")
-    assert goal_id(thread, "paused") == goal
+    leave_paused(thread, goal)
     assert len(tui.requests) == 10
     # Resume directly, without sending a normal turn/start first.
     ResumeProvider.calls = [dict(decisions=[])]
