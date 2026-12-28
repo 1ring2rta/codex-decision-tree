@@ -50,8 +50,28 @@ def connections(view, related):
         group(left, "Attached to", TEAL, visible([item["parent"], *item["also"]]))
     group(right, "Derived", SKY, derived)
     group(right, "Related", PURPLE, [p for p in related if graph.reference_only(n, p)])
-    group(right, "Attached", GOLD, graph.attached.get(n))
+    if items:
+        group(right, "Attached", GOLD, visible(attachments(view)))
     return left, right
+
+
+def attachments(view):
+    """Use the map's routes unless the board changed or a scan is shorter."""
+    canvas, node, items = view.canvas, view.node, view.parts.items
+    if canvas.token == canvas.layout_key(view):
+        layout = canvas.layout
+        routes = layout.routes.get(node, ())
+        if len(routes) < len(items):
+            edges = (layout.edges[i] for i in routes)
+            # Shared links follow primary ones in the layout. Restore insertion
+            # order by material ID (C01 = -1, C02 = -2, ...).
+            return sorted(
+                (b for a, b, kind in edges if a == node and kind == "component"),
+                reverse=True,
+            )
+    return (
+        n for n, item in items.items() if item["parent"] == node or node in item["also"]
+    )
 
 
 def caption(view, node):

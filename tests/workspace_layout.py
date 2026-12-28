@@ -477,7 +477,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.graph.parents[6], [3])
         self.assertEqual(self.composer.work, (3, 4))
 
-    def test_attachment_index_survives_hops_and_refreshes_for_a_shared_note(self):
+    def test_shared_notes_keep_insertion_order_before_and_after_redraw(self):
         self.fork()
         ui, v, b = self.ui, self.view, self.board
         ui.focus = True
@@ -488,18 +488,34 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertFalse(v.menu)
         ui.key(ENTER)
         self.assertIn("Attached", self.screen(20, 124))
-        self.assertEqual(v.graph.attached, {2: [shared], 3: [shared]})
+        self.assertEqual(v.neighbors.lanes[1][-1][2], (shared,))
         ui.key(ESC)
         child = ui.parts.add(shared, b.rows[2], "Second value")
         v.select(shared)
         ui.key(ENTER)
         self.assertEqual(v.neighbors.lanes[-1][0][2], (2, 3))
-        self.assertEqual(v.neighbors.lanes[1][0][2], [child])
-        by_parent = v.graph.attached
+        self.assertEqual(v.neighbors.lanes[1][0][2], (child,))
         v.open_neighbor(3)
         self.assertEqual(v.node, 3)
-        self.assertIs(v.graph.attached, by_parent)
         self.assertIn("Attached", self.screen(20, 124))
+        ui.key(ESC)
+        other = ui.parts.add(3, b.rows[3], "Direct note")
+        for i in range(12):
+            ui.parts.add(5, b.rows[5], f"Unrelated note {i}")
+        ui.key(ENTER)
+        self.assertEqual(v.neighbors.lanes[1][-1][2], (shared, other))
+        ui.key(ESC)
+        self.screen(20, 124)
+
+        class Indexed(dict):
+            def items(self):
+                raise AssertionError("Scanning every note on a drawn map")
+
+        with patch.object(ui.parts, "items", Indexed(ui.parts.items)):
+            ui.key(ENTER)
+            self.assertEqual(v.neighbors.lanes[1][-1][2], (shared, other))
+            v.open_neighbor(shared)
+            self.assertEqual(v.neighbors.lanes[1][0][2], (child,))
 
     def test_menu_uses_the_visible_row_after_paging_and_rejects_stale_clicks(self):
         self.board.record(

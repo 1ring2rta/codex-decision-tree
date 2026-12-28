@@ -304,7 +304,6 @@ def validate(rows):
 class Graph:
     def __init__(self, rows, items=None, *, reviews=None):
         items = items or {}
-        self.items = items
         self.review_sources = reviews.sources if reviews else unfinished_reviews(rows)
         self.parents = {}
         self.children = {}
@@ -400,17 +399,6 @@ class Graph:
             and b not in self.origins[a]
             and a not in self.origins[b]
         )
-
-    @cached_property
-    def attached(self):
-        """Index material in insertion order once per open graph."""
-        result = {}
-        for n, item in self.items.items():
-            if item["root"] in self.position:
-                for source in dict.fromkeys((item["parent"], *item["also"])):
-                    if source != n:
-                        result.setdefault(source, []).append(n)
-        return result
 
     def links(self, number):
         parents = self.parents[number]
