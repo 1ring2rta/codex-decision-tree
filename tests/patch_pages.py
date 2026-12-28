@@ -12,7 +12,7 @@ import implementation as project
 from long_project import compact, decision
 from reconnect import saved
 import terminal as tui
-from workspace import back_to_chat, context, focus_graph, graph
+from workspace import back_to_chat, click, context, focus_graph, graph
 
 
 CHECK = "Check the validation settings."
@@ -208,6 +208,25 @@ def run():
     tui.start("resume", thread.name)
     graph()
     tui.wait_for(f"Working · D{tip:02}")
+    if not files_only:
+        # Going back one decision promotes an older choice onto the first
+        # page. Its membership in the selected path has not changed.
+        sent = len(tui.requests)
+        tui.tmux("resize-window", "-t", "test", "-x", "80", "-y", "24")
+        focus_graph("End", "Left")
+        frame = tui.wait_for("Preview   D51", also=("of 48 decisions", "− D52"))
+        assert "+ D" not in next(
+            line for line in frame.splitlines() if "Preview" in line
+        )
+        click("Preview")
+        tui.wait_for("Preview   − D52", also=("● D51", "↳ D50"))
+        tui.key("Escape")
+        tui.wait_for("Preview   D51", also=("− D52",))
+        tui.key("End")
+        tui.wait_for("Context   D52", also=("of 49 decisions",))
+        back_to_chat()
+        assert len(tui.requests) == sent and saved(thread) == [tip]
+        tui.tmux("resize-window", "-t", "test", "-x", "148", "-y", "38")
     tui.send(CHECK)
     assert DONE.wait(25), "The provider did not verify the current file"
     tui.wait_for("Local response " + str(len(tui.requests)))

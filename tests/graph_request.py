@@ -60,6 +60,33 @@ class Requests(unittest.TestCase):
         self.c.reply = message
         self.c.finish(turn, True)
 
+    def test_preview_and_request_share_sizes_but_never_choices(self):
+        c, b = self.c, self.b
+        _, first, _ = c.context((3,), 128000)
+        first["choices"][0]["depends_on"].clear()
+        with patch("compose.projected_bytes", wraps=projected_bytes) as price:
+            c.use([5])
+            packet = c.project("both", 128000)["context"]
+        measured = [
+            value["id"]
+            for call in price.call_args_list
+            if isinstance(value := call.args[0], dict) and "decision" in value
+        ]
+        self.assertCountEqual(measured, ["D04", "D05"])
+        self.assertEqual(packet["choices"][1]["depends_on"], ["D02"])
+        for item in packet["choices"]:
+            self.assertEqual(c.choice_sizes[int(item["id"][1:])], projected_bytes(item))
+        c.finish("both", True)
+
+        # Key marks change the rendered size without changing reply attribution.
+        b.change(b.rows[2], key_override=True)
+        for window in (8192, 128000):
+            self.assertEqual(c.context((5,), window), Composer(b).context((5,), window))
+        b.correct(b.rows[1], "Use the <person> key. 校验分组。")
+        for work in ((1,), (3,), (3, 4), (5,)):
+            self.assertEqual(c.context(work, 8192), Composer(b).context(work, 8192))
+        self.assertFalse(c.choice_sizes.keys() & {1, 2, 3, 5})
+
     def test_promoting_a_distant_key_reuses_the_cost_of_visible_choices(self):
         parents = {n: (n - 1,) if n > 1 else () for n in range(1, 21)}
         index = DecisionIndex(parents, {})

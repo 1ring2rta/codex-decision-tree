@@ -172,7 +172,9 @@ To remove an unwanted connection, open either card and choose **More actions →
 
 Move the cursor to see **Context** on the right or below the graph on smaller screens. **●** marks selected decisions and **↳** marks their prerequisites. **Feeds** lists direct dependents. **Derived from**, **Led to** and **Related** explain the other connections. Only prerequisites automatically enter the selection.
 
-**Working** identifies the saved position. **Preview** shows which cards your next instruction would use after you navigate, including cards selected to combine. **+** and **−** show which decision IDs would enter or leave the current selection. Browsing makes no model call and leaves the working position unchanged.
+**Working** identifies the saved position. **Preview** shows what your next instruction would use, including any cards selected to combine. Browsing leaves the working position unchanged and makes no model call.
+
+**+** and **−** compare the full paths, including decisions on later pages. Moving back one step on a chain removes one decision, even if an older decision now fits in the first request. A compact preview such as `D51   35/48   − D52` means 35 of 48 decision texts fit and only D52 leaves the path.
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 

@@ -13,6 +13,7 @@ from context_selector import (
     Reply,
     Retirement,
     adjacent_relations,
+    dependency_order,
     dependency_schedule,
     dependents,
     direct_branches,
@@ -40,6 +41,21 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_extending_a_path_leaves_covered_inputs_alone(self):
+        class Parents(dict):
+            def __contains__(self, ref):
+                if ref == "old":
+                    raise AssertionError("Walked the existing path again")
+                return super().__contains__(ref)
+
+        parents = Parents(a=("b", "old"), b=("old", "a"), other=("missing", "b"))
+        initial = {"old"}
+        self.assertEqual(
+            list(dependency_order(parents, ("a", "other"), covered=initial)),
+            ["a", "other", "b"],
+        )
+        self.assertEqual(initial, {"old"})
+
     def test_schedule_stays_on_selected_inputs_even_when_cutting_a_loop(self):
         class Parents(dict):
             def __getitem__(self, n):

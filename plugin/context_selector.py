@@ -191,13 +191,15 @@ def answer_inputs(index, material, tip):
     return inputs
 
 
-def dependency_order(parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref]):
-    """Visit explicit roots first, then prerequisites by distance and edge order."""
+def dependency_order(
+    parents: Mapping[Ref, Sequence[Ref]], roots: Iterable[Ref], *, covered=()
+):
+    """Visit roots then prerequisites, skipping any paths already covered in full."""
     queue = deque(roots)
-    seen = set()
+    seen = set(covered)
     while queue:
         ref = queue.popleft()
-        if ref not in parents or ref in seen:
+        if ref in seen or ref not in parents:
             continue
         seen.add(ref)
         yield ref

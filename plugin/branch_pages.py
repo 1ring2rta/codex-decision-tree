@@ -42,15 +42,14 @@ def origin_preview(board, work, hidden, limit):
     add = tuple(n for n in origins if n not in current)
     if not add or len(work) + len(add) > limit:
         return
-    extra = set(dependency_order(parents, add)) - current
+    extra = set(dependency_order(parents, add, covered=current))
     for n in current | extra:
         row = rows[n]
         if row.get("needs_review") or row.get("result_hold") or row.get("correction"):
             return
-    seen = {path for path, _ in files.groups(current, hidden)}
-    missing = sorted((r for r in shared if r[0] not in seen), key=files.recency.get)
+    paths = files.added_paths(current, extra, hidden)
+    missing = sorted((r for r in shared if r[0] in paths), key=files.recency.get)
     if missing:
-        paths = {path for path, _ in files.groups(current | extra, hidden)} - seen
         return add, len(extra), len(paths), tuple(path for path, _ in missing[:2])
 
 

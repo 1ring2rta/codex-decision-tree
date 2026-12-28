@@ -493,7 +493,18 @@ def add_results(sent, order, results, space):
     return space - room if len(sent) > before else 0
 
 
-def promote_keys(packet, rows, owners, index, selection, charges, available):
+def choice_bytes(n, item, sizes):
+    """Reuse only the size of a full choice in the current graph snapshot."""
+    # Every selection includes all live parents. Status markers, review
+    # evidence and result hints can change with the particular path.
+    if sizes is None or n is None or "status" in item or "result_status" in item:
+        return projected_bytes(item)
+    if n not in sizes:
+        sizes[n] = projected_bytes(item)
+    return sizes[n]
+
+
+def promote_keys(packet, rows, owners, index, selection, charges, available, sizes):
     """Trade distant wording for key choices after reserving all other inputs."""
     visible = dict(zip(charges, packet["choices"], strict=True))
     full = {n for n, item in visible.items() if "decision" in item}
@@ -524,12 +535,12 @@ def promote_keys(packet, rows, owners, index, selection, charges, available):
     if keys.issubset(full):
         return available, visible
 
-    def size(item):
+    def size(item, n=None):
         # Choice, separator and its ID in the dependency schedule.
-        return projected_bytes(item) + len(item["id"]) + 6
+        return choice_bytes(n, item, sizes) + len(item["id"]) + 6
 
     def cost(n):
-        return size(choice(n, rows[n], rows))
+        return size(choice(n, rows[n], rows), n)
 
     shown = {n: value for n, value in charges.items() if n in full}
     markers = {
@@ -561,7 +572,7 @@ def promote_keys(packet, rows, owners, index, selection, charges, available):
             room -= shown[n]
         else:
             chosen[n] = choice(n, rows[n], rows)
-            room -= size(chosen[n])
+            room -= size(chosen[n], n)
     for n, charge in markers.items():
         if n not in chosen and charge <= room:
             chosen[n] = visible[n]
@@ -619,6 +630,7 @@ def packet(
     releases=None,
     results=None,
     index=None,
+    sizes=None,
 ):
     """Spend a bounded UTF-8 budget on actual choices before background material."""
     budget = max(1024, min(16384, (window or 128000) // 12))
@@ -720,7 +732,7 @@ def packet(
             refresh=n in first,
         )
         schedule_size = len(item["id"]) + 5 if selection else 0
-        size = projected_bytes(item) + 1 + schedule_size
+        size = choice_bytes(n, item, sizes) + 1 + schedule_size
         extra = 0
         # A working choice may have hundreds of direct inputs. Price its
         # wording and citations first, then put back the IDs that fit.
@@ -836,7 +848,7 @@ def packet(
         ):
             owners = {items[n]["root"] if n < 0 else n for n in roots}
             available, chosen = promote_keys(
-                result, rows, owners, index, selection, charges, available
+                result, rows, owners, index, selection, charges, available, sizes
             )
             # Keep the decision boundary independent of which replies survived
             # compaction. Only an existing file trail can earn this space.
@@ -2040,6 +2052,7 @@ class Composer:
                 results=self.board.results,
             )
             self.index_seq = token
+            self.choice_sizes = {}
             self.result_changes.clear()
             self.rules_seq = self.rules = None
         return self.index
@@ -2318,6 +2331,7 @@ class Composer:
             releases=self.board.release_notices,
             results=self.board.results,
             index=index,
+            sizes=self.choice_sizes,
         )
         return selection, context, space
 

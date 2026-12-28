@@ -11,6 +11,7 @@ from canvas import GOLD, PEACH, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, pre
 from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
+from context_selector import dependency_order
 from panel import (
     ACCENT,
     BOLD,
@@ -67,6 +68,25 @@ def joined_names(nodes, width):
     return names(nodes, width, "+")
 
 
+def path_change(previous, order):
+    """Compare complete paths once. Keep only the labels needed for display."""
+    if not previous:
+        return "", ""
+    added = [n for n in order if n not in previous]
+    lost = len(previous) + len(added) - len(order)
+    counts = ((len(added), "+", "added"), (lost, "−", "removed"))
+    short = " ".join(f"{sign}{n}" for n, sign, _ in counts if n)
+    if len(added) + lost > BRIEF_CHOICES:
+        return " · ".join(f"{n} {kind}" for n, _, kind in counts if n), short
+    labels = []
+    if added:
+        labels.append("+ " + " ".join(map(label, added)))
+    if lost:
+        current = set(order)
+        labels.append("− " + " ".join(label(n) for n in previous if n not in current))
+    return "   ".join(labels), short
+
+
 def patch_notice(paths):
     """Show only sources actually included in this selection."""
     more = f"  +{len(paths)-1}" if len(paths) > 1 else ""
@@ -90,6 +110,7 @@ class Summary:
     recall: int
     recall_sources: tuple
     order: tuple
+    change: tuple
     review: tuple
     details: tuple
     missing: int
@@ -176,45 +197,31 @@ class ContextPreview:
         if key != self.key:
             self.key = key
             self.cache.clear()
-            self.baseline = ()
+            self.baseline = {}
             self.history_error = False
-            if live:
-                self.baseline = inline_nodes(live.context)
-            elif work and not self.active:
-                _, context, _ = composer.context(
-                    work,
-                    window,
-                    page_replies=self.native
-                    and composer.last_assistant_turns is not None,
+            if work and not self.active:
+                # A comparison needs the roots and edges, never another
+                # budgeted packet, ranking pass or history read.
+                order = (
+                    live.selection.order
+                    if live
+                    else dependency_order(
+                        composer.decision_index().parents, map(view.parts.root, work)
+                    )
                 )
-                self.baseline = inline_nodes(context)
+                self.baseline = dict.fromkeys(order)
         if self.nodes not in self.cache:
             self.cache[self.nodes] = self.summarize(view, window, live)
             if len(self.cache) > 32:
                 self.cache.popitem(last=False)
         self.cache.move_to_end(self.nodes)
         self.summary = self.cache[self.nodes]
-        if self.active:
-            self.baseline = self.summary.order
 
     def difference(self, width):
-        if not self.baseline or self.active:
-            return ""
-        new, old = set(self.summary.order), set(self.baseline)
-        added = [n for n in self.summary.order if n not in old]
-        removed = [n for n in self.baseline if n not in new]
-        if len(added) + len(removed) > 6:
-            return " · ".join(
-                f"{len(nodes)} {kind}"
-                for kind, nodes in (("added", added), ("removed", removed))
-                if nodes
-            )
-        room = (width - 7) // 2 if added and removed else width - 3
-        return "   ".join(
-            sign + " " + names(nodes, room)
-            for sign, nodes in (("+", added), ("−", removed))
-            if nodes
-        )
+        full, short = self.summary.change
+        if len(full) <= width:
+            return full
+        return short if len(short) <= width else ""
 
     def summarize(self, view, window, live):
         if self.active and live:
@@ -242,7 +249,9 @@ class ContextPreview:
         roots = {view.parts.root(n) for n in self.nodes}
         entries, review, details, unavailable = [], [], [], []
         visible = inline_nodes(data)
-        previous = set(self.baseline) if not self.active else set()
+        if self.active:
+            self.baseline = dict.fromkeys(plan.selection.order)
+        previous = self.baseline if not self.active else ()
         selected, blocked, added, rest = [], [], [], []
         blockers = {
             view.parts.root(work): causes
@@ -394,6 +403,7 @@ class ContextPreview:
             len(excerpts),
             tuple(dict.fromkeys(n for cards in excerpts for n in cards)),
             visible,
+            path_change(previous, plan.selection.order),
             tuple(review),
             tuple(details),
             data.get("omitted_count", 0),
@@ -420,6 +430,8 @@ class ContextPreview:
         self.update(view, workspace=view.panel.workspace)
         s = self.summary
         title = "Main input" if self.active else "Preview"
+        if delta := self.difference(width - len(title) - len(s.count) - 5):
+            title += "   " + delta
         yield TEAL, pair(title, s.count, width)
         if len(self.nodes) > 1 or self.nodes != (view.node,):
             yield SKY, joined_names(self.nodes, width)
@@ -471,11 +483,14 @@ class ContextPreview:
 
         if workspace:
             heading = self.heading(view, width, *origin)
-            line(
-                TEAL + BOLD, heading, joined_names(self.nodes, width - len(heading) - 2)
-            )
-            if delta := self.difference(width):
-                line(SKY, delta)
+            choices = joined_names(self.nodes, width - len(heading) - 2)
+            delta = self.difference(width)
+            if delta and len(heading) + len(choices) + len(delta) + 5 <= width:
+                line(TEAL + BOLD, heading + "   " + choices, delta)
+            else:
+                line(TEAL + BOLD, heading, choices)
+                if delta:
+                    line(SKY, delta)
         else:
             line(TEAL + BOLD, "Context", "Working" if self.active else "Preview")
             line(TEXT, names(self.nodes, width, " + "))
@@ -663,57 +678,47 @@ class ContextPreview:
         right = work.rjust(width - len(title) - len(stats) - 1)
         return f"{ACCENT}{title}{RESET}{DIM}{stats}{RESET}{TEAL}{right} {RESET}"
 
-    def join_line(self, width, history):
-        """Fit the selected IDs first. Keep reply counts on the next line if needed."""
+    def header(self, width, joined, brief):
+        """Keep the selection and input count together on narrow maps."""
         s = self.summary
-        total = len(s.items) + s.missing
-        short = f"{s.sent}/{total}" if s.sent < total else str(total)
-        spare = width - len("+".join(map(label, self.nodes)))
-        count = s.count if len(s.count) <= spare else short
+        title = "Context" if self.active else "Preview"
+        history = self.reply_line()
         right = ""
-        if history and len(history) + len(count) + 2 <= spare:
-            right, history = history, ""
-        elif (
-            FILES_AVAILABLE in s.notices
-            and len(FILES_AVAILABLE) + len(short) + 2 <= spare
-        ):
-            right = FILES_AVAILABLE
-            if len(right) + len(count) + 2 > spare:
-                count = short
-        room = width - len(count) - (len(right) + 2 if right else 0)
-        return joined_names(self.nodes, room), count, right, history
+        if brief or joined:
+            room = width - len(title) - 6
+            total = len(s.items) + s.missing
+            short = f"{s.sent}/{total}" if s.sent < total else str(total)
+            minimum = len("+".join(map(label, self.nodes)))
+            if s.change[1] and room >= minimum + len(short) + len(s.change[1]) + 3:
+                room -= len(s.change[1]) + 3
+            spare = room - minimum - len(short) - 2
+            if history and len(history) <= spare:
+                right, history = history, ""
+            elif FILES_AVAILABLE in s.notices and len(FILES_AVAILABLE) <= spare:
+                right = FILES_AVAILABLE
+            if right:
+                room -= len(right) + 2
+            count = s.count if len(s.count) <= room - minimum else short
+            choices = joined_names(self.nodes, room - len(count))
+            title += f"   {choices}   {count}"
+        else:
+            title += "   " + names(s.order, width - len(title) - 3)
+            if history and len(history) + len(title) + 2 <= width:
+                right, history = history, ""
+        spare = width - len(title) - len(right) - (2 if right else 0)
+        if delta := self.difference(spare - 3):
+            title += "   " + delta
+        elif right and right != FILES_AVAILABLE and s.recall_sources and spare >= 7:
+            right += " · " + names(s.recall_sources, spare - 3)
+        return pair(title, right, width), right, history
 
     def workspace_context(self, view, width, enabled):
         """Keep the cursor's proposed context separate from the saved position."""
-        history = ""
         if enabled:
             self.update(view, workspace=True)
-            history = self.reply_line()
-            title = "Context" if self.active else "Preview"
             brief = self.summary.missing or len(self.summary.items) > BRIEF_CHOICES
-            right = ""
-            if brief or view.picks:
-                room = width - len(title) - 6
-                if view.picks:
-                    choices, count, right, history = self.join_line(room, history)
-                else:
-                    count = self.summary.count
-                    choices = joined_names(
-                        self.nodes, max(8, room - len(count) - len(history) - 2)
-                    )
-                summary = f"{title}   {choices}   {count}"
-            else:
-                choices = names(self.summary.order, width - len(title) - 3)
-                summary = f"{title}   {choices}"
-            if not right and history and len(summary) + len(history) + 2 <= width:
-                if sources := self.summary.recall_sources:
-                    room = width - len(history) - len(summary) - 5
-                    if room >= 4:
-                        history += " · " + names(sources, room)
-                right, history = history, ""
-            elif not right and not brief and not history and width >= 48:
-                right = self.difference(width - len(summary) - 1)
-            yield TEAL, pair(summary, right, width)
+            title, shown, history = self.header(width, view.picks, brief)
+            yield TEAL, title
             warnings = []
             if pending := self.summary.review:
                 origins = view.graph.review_sources
@@ -731,7 +736,7 @@ class ContextPreview:
             ink = REVIEW if warnings else SKY
             if history:
                 warnings.append(history)
-            if extra := self.summary.notice_line(warnings, width, "   ", shown=right):
+            if extra := self.summary.notice_line(warnings, width, "   ", shown=shown):
                 yield ink, extra
             if brief:
                 # The card shows the nearest inputs. Enter exposes every

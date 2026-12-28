@@ -133,6 +133,28 @@ class FileProject(unittest.TestCase):
 
 
 class Files(FileProject):
+    def test_added_paths_count_each_filename_once_across_edit_scopes(self):
+        for i, (name, nodes) in enumerate(
+            [
+                ("shared.py", (1,)),
+                ("shared.py", (1, 2)),
+                ("either.py", (2,)),
+                ("either.py", (3,)),
+                ("both.py", (2, 1)),
+                ("elsewhere.py", (2, 4)),
+            ]
+        ):
+            self.save(name, f"edit-{i}", nodes)
+        files = self.board.files
+        for current, extra in [({1}, {2, 3}), ({2}, {1}), ({3}, {1, 2}), (set(), {4})]:
+            for hidden in (set(), {"either.py"}, {"both.py", "shared.py"}):
+                old = {p for p, _ in files.groups(current, hidden)}
+                new = {p for p, _ in files.groups(current | extra, hidden)}
+                self.assertEqual(files.added_paths(current, extra, hidden), new - old)
+        self.assertEqual(
+            files.added_paths({1}, {2, 3}, set()), {"either.py", "both.py"}
+        )
+
     def test_only_paths_stored_and_replayed_within_their_scope(self):
         self.save("src/train.py")
         expected = [dict(path="src/train.py", nodes=["D01"])]

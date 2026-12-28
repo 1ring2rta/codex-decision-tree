@@ -1152,9 +1152,59 @@ class GraphPreview(unittest.TestCase):
         self.assertIn(1, ids)
         self.assertNotIn(6, ids)
         self.assertEqual(preview.summary.order, ids)
-        self.assertEqual(preview.baseline, ids)
+        self.assertEqual(tuple(preview.baseline), c.cache.projection.selection.order)
         self.assertIn("D01  Decision 1", str(preview.summary.items))
         self.assertEqual(preview.summary.missing, packet["omitted_count"])
+
+        # Making an already reachable card the tip can move many entries
+        # between pages. The only change to this path is the loss of D26.
+        self.view.select(25)
+        self.assertIn("− D26", self.screen())
+        self.assertEqual(preview.difference(48), "− D26")
+        self.view.picks = {26: None}
+        self.screen()
+        self.assertFalse(preview.difference(48))
+        self.view.select(6)
+        self.screen()
+        self.assertEqual(preview.difference(48), "+ D06")
+        self.assertIs(packet, c.project("sparse", 32000)["context"])
+
+    def test_preview_uses_the_complete_path_even_without_a_live_request(self):
+        v, c = self.view, self.composer
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Layer {i} " + "x" * 194,
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[3 if i == 7 else i - 1],
+                    )
+                    for i in range(7, 37)
+                ]
+            )
+        )
+        c.use([36])
+        c.last_window = 8192
+        for native in (True, False):
+            self.bridge.native = native
+            v.select(35)
+            with patch.object(c, "context", wraps=c.context) as plan:
+                self.screen()
+                preview = v.context_preview
+                self.assertGreater(preview.summary.missing, 0)
+                self.assertEqual(preview.difference(40), "− D36")
+                self.screen(40, 156)
+                plan.assert_called_once()
+            v.select(3)
+            self.assertIn("30 removed", self.screen())
+            self.assertEqual(preview.difference(5), "−30")
+            v.select(6)
+            self.assertIn("1 added · 33 removed", self.screen())
+            v.select(35)
+            self.assertIn("− D36", self.screen())
+        self.assertFalse(c.native_pages or c.input_pages or self.bridge.writer)
+        self.assertEqual(c.work, (36,))
 
     def test_review_marker_is_not_a_decision_body(self):
         self.board.correct(self.board.rows[1], "A different constraint")

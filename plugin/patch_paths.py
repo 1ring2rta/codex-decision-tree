@@ -545,16 +545,8 @@ class PathIndex:
             seen.add(path)
         return size if seen else 0
 
-    def _active(self, selection, hidden, beyond):
+    def _eligible(self, allowed, hidden, sent=()):
         """Iterate eligible groups once when a caller does not need branch order."""
-        if not self.by_node:
-            return
-        sent = included(beyond) if beyond else ()
-        allowed = {
-            self.names[n]
-            for n in chain(selection.order, selection.material)
-            if n in self.names and n not in selection.review
-        }
         for owner in allowed:
             for ref, _ in self.by_node.get(owner, ()):
                 if (
@@ -564,9 +556,29 @@ class PathIndex:
                 ):
                     yield ref
 
+    def _active(self, selection, hidden, beyond):
+        allowed = {
+            self.names[n]
+            for n in chain(selection.order, selection.material)
+            if n in self.names and n not in selection.review
+        }
+        return self._eligible(allowed, hidden, included(beyond) if beyond else ())
+
+    def added_paths(self, current, extra, hidden):
+        """One pass counts distinct new paths even when a file has several edits."""
+        old = {self.names[n] for n in current if n in self.names}
+        both = old | {self.names[n] for n in extra if n in self.names}
+        seen, added = set(), set()
+        for path, owners in self._eligible(both, hidden):
+            (seen if old.issuperset(owners) else added).add(path)
+        return added - seen
+
     def has_active(self, selection, hidden, *, beyond=None):
         """Check the in-memory index without creating pages for a preview."""
-        return next(self._active(selection, hidden, beyond), None) is not None
+        return (
+            bool(self.by_node)
+            and next(self._active(selection, hidden, beyond), None) is not None
+        )
 
     def near_work(self, refs, distances):
         """Offer distinct paths near work before repeating a shared filename.
