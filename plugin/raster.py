@@ -28,6 +28,7 @@ def cairo():
     bind("status", i, p)
     bind("destroy", None, p)
     bind("set_source_rgb", None, p, d, d, d)
+    bind("set_source_surface", None, p, p, d, d)
     bind("set_line_width", None, p, d)
     bind("set_line_cap", None, p, i)
     bind("set_line_join", None, p, i)
@@ -55,18 +56,23 @@ class Surface:
         if len(self.pixels) != width * height * 4:
             raise ValueError("Mismatched graph background")
 
-    def __enter__(self):
+    def _surface(self):
         from ctypes import c_ubyte
 
-        c = self.c = cairo()
+        c = cairo()
         data = (c_ubyte * len(self.pixels)).from_buffer(self.pixels)
-        surface = self.surface = c.image_surface_create_for_data(
+        surface = c.image_surface_create_for_data(
             data, 0, self.width, self.height, 4 * self.width
         )
         if not surface or c.surface_status(surface):
             if surface:
                 c.surface_destroy(surface)
             raise OSError("Could not allocate graph surface")
+        return surface
+
+    def __enter__(self):
+        c = self.c = cairo()
+        surface = self.surface = self._surface()
         ctx = self.ctx = c.create(surface)
         c.set_line_cap(ctx, 1)
         c.set_line_join(ctx, 1)
@@ -87,6 +93,14 @@ class Surface:
     def background(self, rgb):
         self.ink(rgb)
         self.c.paint(self.ctx)
+
+    def overlay(self, layer):
+        surface = layer._surface()
+        try:
+            self.c.set_source_surface(self.ctx, surface, 0, 0)
+            self.c.paint(self.ctx)
+        finally:
+            self.c.surface_destroy(surface)
 
     def stroke(self, path, rgb, size, dash=None):
         c, ctx = self.c, self.ctx

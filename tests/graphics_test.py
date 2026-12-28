@@ -21,11 +21,11 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
 from graphics import capabilities, cell_size, display_status, explain_display, kitty
 from keys import ENTER, ESC
-from map_view import full_map
 from pixel_map import map_palette, tracks, curve
 from raster import Surface, cairo
 import sixel
 from terminal import Terminal
+from tmux_images import PaneImages, wrap
 
 
 def unpack_png(data):
@@ -247,6 +247,92 @@ class Protocol(unittest.TestCase):
         self.assertLess(down[1][0], a[0])
 
 
+class PaneSettings(unittest.TestCase):
+    client = b"%7|41|135|49|135|48|1|1|0|0|0|bottom|on|off|xterm.js(1)"
+
+    def test_refuse_unknown_or_ambiguous_geometry_before_setting_any_option(self):
+        pane = PaneImages("%7")
+        with patch("tmux_images.tmux") as run:
+            self.assertIsNone(PaneImages("-g").open())
+            run.assert_not_called()
+            for row in (
+                b"",
+                self.client + b"\n" + self.client,
+                self.client.replace(b"%7", b"%8"),
+                self.client.replace(b"|1|1|0|", b"|2|1|0|"),
+                self.client.replace(b"|1|1|0|", b"|1|2|0|"),
+                self.client.replace(b"|1|1|0|", b"|1|1|1|"),
+                self.client.replace(b"|135|48|", b"|134|48|"),
+                self.client.replace(b"bottom", b"top"),
+                self.client.replace(b"xterm.js(1)", b"unknown"),
+            ):
+                run.reset_mock()
+                run.return_value = row
+                self.assertIsNone(pane.open())
+                pane.close()
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[:3], ("list-clients", "-t", "%7"))
+
+    def test_preserve_existing_pane_and_inherited_settings(self):
+        for original, restore in (
+            (b"", ("-pu", "-t", "%7", "allow-passthrough")),
+            (b"off", ("-p", "-t", "%7", "allow-passthrough", "off")),
+        ):
+            pane = PaneImages("%7")
+            on = self.client.replace(b"|off|", b"|on|")
+            with patch(
+                "tmux_images.tmux",
+                side_effect=[self.client, original, b"", on, on, b"on", b""],
+            ) as run:
+                self.assertEqual(pane.open(), (41, 135, 49, 48))
+                self.assertEqual(pane.open(), (41, 135, 49, 48))
+                pane.close()
+                pane.close()
+            writes = [c.args for c in run.call_args_list if c.args[0] == "set-option"]
+            self.assertEqual(
+                writes,
+                [
+                    ("set-option", "-p", "-t", "%7", "allow-passthrough", "on"),
+                    ("set-option", *restore),
+                ],
+            )
+        for value in (b"on", b"all"):
+            with patch(
+                "tmux_images.tmux",
+                return_value=self.client.replace(b"|off|", b"|" + value + b"|"),
+            ) as run:
+                self.assertEqual(pane.open(), (41, 135, 49, 48))
+                pane.close()
+                run.assert_called_once()
+
+    def test_restore_on_race_but_leave_later_user_change_alone(self):
+        for current in (b"on", b"all", b"off", b""):
+            pane = PaneImages("%7")
+            with patch(
+                "tmux_images.tmux",
+                side_effect=[self.client, b"", b"", OSError(), current, b""],
+            ) as run:
+                self.assertIsNone(pane.open())
+                self.assertIsNone(pane.restore)
+                writes = [
+                    c.args for c in run.call_args_list if c.args[0] == "set-option"
+                ]
+                self.assertEqual(len(writes), 1 + (current == b"on"))
+
+    def test_respect_a_manual_disable_until_requested_again(self):
+        pane = PaneImages("%7")
+        on = self.client.replace(b"|off|", b"|on|")
+        with patch("tmux_images.tmux", side_effect=[on, self.client, on]) as run:
+            self.assertIsNotNone(pane.open())
+            self.assertIsNone(pane.open())
+            pane.close()
+            self.assertIsNone(pane.open())
+            self.assertEqual(run.call_count, 2)
+            self.assertIsNotNone(pane.open(retry=True))
+            pane.close()
+            self.assertEqual(run.call_count, 3)
+
+
 class Display(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = TemporaryDirectory()
@@ -312,62 +398,222 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.ui.key(ENTER)
         return self.ui.dialog
 
-    async def test_text_map_explains_tmux_and_saves_only_on_explicit_confirmation(self):
-        self.require_cairo()
-        os.environ.update(TERM="tmux-256color", TERM_PROGRAM="tmux")
-        ui, view = self.ui, self.v
-        before = view.prompt_selection(), ui.composer.work, ui.board.seq
-        self.assertIn(b"Text map", self.draw())
-        expected = full_map(view)
-        view.canvas.hover = 4
-        self.assertEqual(full_map(view), expected)
-        self.assertEqual(view.canvas.hover, 4)
-        dialog = self.open_map()
-        self.assertIn("tmux", dialog.display)
-        self.assertIn("SIXEL", dialog.display)
-        self.assertIn("Enter Save PNG", "".join(view.render(36, 129)))
-        ui.key(ESC)
-        self.draw()
-        self.assertFalse(list(ui.board.path.glob("*.png")))
-        dialog = self.open_map()
-        ui.key(ENTER)
-        self.assertFalse(ui.message, ui.message)
-        saved = dialog.file
-        self.assertEqual(saved.parent, ui.board.path)
-        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(saved.read_bytes(), expected)
-        self.assertEqual(unpack_png(expected)[2], 6)
-        for private in (b"Score", b"Report", b"Source", b"tEXt", b"zTXt", b"iTXt"):
-            self.assertNotIn(private, expected)
-        self.assertIn("PNG saved", "".join(view.render(36, 129)))
-        ui.key(ENTER)
-        self.assertEqual(list(ui.board.path.glob("*.png")), [saved])
-        ui.key(ESC)
-        self.assertEqual(
-            before, (view.prompt_selection(), ui.composer.work, ui.board.seq)
+    def mux(self):
+        os.environ.update(TERM="tmux-256color", TERM_PROGRAM="tmux", TMUX="local")
+        g = self.t.graphics
+        self.enterContext(patch("graphics.tmux_sixel", return_value=None))
+        self.enterContext(patch("graphics.tmux_clients", return_value=[b"title|0|0||"]))
+        self.open = self.enterContext(
+            patch.object(g.pane, "open", return_value=(22, 130, 37, 36))
         )
-        self.assertFalse(ui.bridge.writer)
-        view.select(3)
-        self.assertNotEqual(full_map(view), expected)
+        self.close = self.enterContext(patch.object(g.pane, "close"))
+        self.addCleanup(g.disconnect)
+        self.t.handle("\033[?1;2;4c")
+        self.t.send.reset_mock()
+        return g
 
-    async def test_no_stale_or_partial_file_after_an_update_or_render_failure(self):
+    async def test_live_map_is_local_to_a_focused_overview_and_opt_in(self):
+        self.require_cairo()
+        g = self.mux()
+        v, ui = self.v, self.ui
+        before = v.prompt_selection(), ui.composer.work, ui.board.seq
+        self.assertIn(b"Text map", self.draw())
+        self.assertIn("SIXEL", self.open_map().display)
+        self.assertIn("Enter Allow live map", "".join(v.render(36, 129)))
+        ui.key(ESC)
         self.draw()
+        self.open.assert_not_called()
         self.open_map()
-        self.v.board.change(self.v.board.rows[3], key_override=True)
+        ui.key(ENTER)
+        probe = wrap(b"\033[?2;1;0S")
+        self.assertIn(probe, self.draw())
+        self.assertIsNotNone(g.waiting)
+        self.assertNotIn(probe, self.draw())
+        self.t.keys = "\033[?2;0;10"
+        self.t.consume()
+        self.assertIsNotNone(g.waiting)
+        self.t.keys += "40;592S"
+        self.t.consume()
+        self.t.send.assert_not_called()
+        self.assertIsNone(g.waiting)
+        first = self.draw()
+        self.assertIn(b"Pixel map", first)
+        self.assertIn(b"\033Ptmux;\033\0337", first)
+        self.assertIn(b"1337;File=inline=1", first)
+        self.assertNotIn(probe, self.t.paint)
+        self.open.reset_mock()
+        self.assertEqual(self.draw(), b"")
+        self.open.assert_not_called()
+        original = g.replay
+        v.canvas.hover = 4
+        self.assertIn(b"Hover", self.draw())
+        self.assertNotEqual(g.replay, original)
+        v.canvas.hover = None
+        with patch.object(g.scene, "render", side_effect=AssertionError):
+            self.assertIn(b"1337;File=", self.draw())
+        self.assertEqual(g.replay, original)
+        self.assertEqual(before, (v.prompt_selection(), ui.composer.work, ui.board.seq))
+        self.assertFalse(list(ui.board.path.glob("*.png")))
+        self.assertFalse(ui.bridge.writer)
+        ui.key(ESC)
+        self.assertIn(b"Text map", self.draw())
+        self.assertFalse(g.connection or g.rect or g.replay or g.tiles or g.previous)
+        self.close.assert_called_once()
+        self.open.reset_mock()
+        self.draw()
+        self.open.assert_not_called()
+
+    async def test_live_map_reprobes_new_client_and_allows_return_to_text(self):
+        self.require_cairo()
+        g = self.mux()
+        g.opt_in = True
+        self.draw()
+        self.t.handle("\033[?2;0;1090;592S")
+        self.assertIn(b"Pixel map", self.draw())
+        g.recheck = 0
+        self.open.return_value = (43, 130, 37, 36)
+        data = self.draw()
+        self.assertIn(b"Text map", data)
+        self.assertNotIn(b"1337;File=", data)
+        self.assertIsNotNone(g.waiting)
+        self.t.handle("\033[?2;0;1084;592S")
+        self.assertIn(b"Pixel map", self.draw())
+        dialog = self.open_map()
+        self.assertTrue(dialog.transient)
+        self.draw()
+        self.close.assert_called_once()
         self.ui.key(ENTER)
-        self.assertIn("Map changed", self.ui.message)
+        self.draw()
+        self.assertIn(b"Text map", self.t.paint)
+        self.assertFalse(self.v.canvas.tmux_images)
+        self.assertFalse(g.connection)
+
+    async def test_missing_or_invalid_image_response_releases_pane_until_retry(self):
+        g = self.mux()
+        g.opt_in = True
+        self.draw()
+        self.assertFalse(g.image_reply("\033[1;2S"))
+        self.assertFalse(g.image_reply("\033[?2;0;128;9Sx"))
+        g.no_reply()
+        self.close.assert_called_once()
+        self.t.handle("\033[?2;0;1040;592S")
+        self.t.send.assert_not_called()
+        self.open.reset_mock()
+        for _ in range(3):
+            g.recheck = 0
+            self.assertNotIn(b"tmux;", self.draw())
+        self.open.assert_not_called()
+        self.assertFalse(g.connection or g.rect or g.waiting)
+        self.assertIn("did not confirm", self.open_map().display)
+        self.ui.key(ENTER)
+        self.draw()
+        self.assertIsNotNone(g.waiting)
+        self.t.handle("\033[?2;0;0;999999S")
+        self.assertFalse(g.connection or g.waiting)
+        self.assertEqual(self.close.call_count, 2)
+
+    async def test_pending_probe_is_cancelled_on_menu_resize_and_terminal_exit(self):
+        g = self.mux()
+        g.opt_in = True
+        self.draw()
+        self.assertIsNotNone(g.waiting)
+        self.ui.key(ENTER)
+        self.draw()
+        self.assertFalse(g.connection or g.waiting)
         self.ui.key(ESC)
         self.draw()
+        self.t.master = 1
+        with patch("terminal.termios.tcgetwinsize", return_value=(1, 10)):
+            self.t.draw()
+        self.t.master = None
+        self.assertFalse(g.connection or g.waiting)
+        self.draw()
+        self.t.release_display(inline=False)
+        self.assertFalse(g.connection or g.waiting)
+        self.assertEqual(self.close.call_count, 3)
+
+    async def test_no_image_probe_with_text_override_or_disabled_graph(self):
+        g = self.mux()
+        g.opt_in = True
+        os.environ["CODEX_DECISIONS_GRAPHICS"] = "text"
+        self.draw()
         self.open_map()
-        with patch("map_view.full_map", side_effect=OSError):
-            self.ui.key(ENTER)
-        self.assertIn("libcairo", self.ui.message)
-        with patch("map_view.full_map", return_value=b""), patch(
-            "map_view.NamedTemporaryFile", side_effect=PermissionError
-        ):
-            self.ui.key(ENTER)
-        self.assertIn("Could not save PNG", self.ui.message)
-        self.assertFalse(list(self.ui.board.path.glob("*.png")))
+        self.assertNotIn("Allow live", "".join(self.v.render(36, 129)))
+        self.ui.key(ENTER)
+        os.environ.pop("CODEX_DECISIONS_GRAPHICS")
+        self.v.act("scale")
+        self.draw()
+        self.ui.focus = False
+        self.v.act("scale")
+        self.draw()
+        self.open.assert_not_called()
+        self.close.assert_not_called()
+
+    async def test_large_map_reuses_node_layer_and_restores_a_lost_tmux_frame(self):
+        self.require_cairo()
+        self.wide_text_map()
+        self.v.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Sibling {i}",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[1],
+                    )
+                    for i in range(9)
+                ]
+            )
+        )
+        os.environ.pop("CODEX_DECISIONS_GRAPHICS")
+        g = self.mux()
+        self.open.return_value = (37, 246, 90, 89)
+        g.opt_in = True
+        self.draw(89, 246)
+        self.t.handle("\033[?2;0;2091;1440S")
+        self.draw(89, 246)
+        self.assertEqual(g.device, ("tmux", 8, 16))
+        nodes = g.scene.nodes
+        self.assertIsNotNone(nodes)
+        self.assertGreater(len(g.tiles), 1)
+        self.assertTrue(all(x % 2 == 0 for x, _ in g.tiles))
+        old = g.replay
+        self.v.select(101)
+        g.last_frame = float("inf")
+        move = self.draw(89, 246)
+        self.assertIs(g.scene.nodes, nodes)
+        self.assertLess(move.count(b"1337;File="), len(g.tiles))
+        self.assertNotEqual(g.replay, old)
+        g.last_frame = 0
+        self.assertEqual(self.draw(89, 246), b"")
+        self.v.select(102)
+        with patch.object(g.scene, "render", side_effect=AssertionError):
+            self.assertIn(old, self.draw(89, 246))
+        self.v.board.change(self.v.board.rows[101], key_override=True)
+        self.draw(89, 246)
+        self.assertIsNot(g.scene.nodes, nodes)
+
+    async def test_motion_burst_schedules_one_draw_for_the_last_selection(self):
+        self.require_cairo()
+        t = self.t
+        self.draw()
+        t.master = 1
+        t.next_image = t.loop.time() + 1
+        with patch.object(t.loop, "call_later") as schedule:
+            self.v.select(4)
+            t.repaint()
+            self.v.select(3)
+            t.repaint()
+            schedule.assert_called_once()
+            delay, draw = schedule.call_args.args
+            self.assertGreater(delay, 0)
+            self.assertEqual(draw, t.draw)
+        with patch("terminal.termios.tcgetwinsize", return_value=(36, 130)):
+            draw()
+        t.master = None
+        self.assertEqual(t.graphics.focus[0], 3)
+        self.assertIn(b"Report", t.paint)
+        self.assertFalse(t.pending_draw)
 
     async def test_overview_label_tracks_the_actual_renderer_and_fallback(self):
         self.require_cairo()
@@ -625,20 +871,6 @@ class Display(unittest.IsolatedAsyncioTestCase):
 
     async def test_wide_text_terminal_fits_a_hundred_columns(self):
         self.wide_text_map()
-
-    async def test_export_covers_every_column_independent_of_pan(self):
-        self.require_cairo()
-        self.wide_text_map()
-        view = self.v
-        expected = full_map(view)
-        self.draw(38, 69)
-        self.assertNotIn(1, view.canvas.cards)
-        self.assertIn(102, view.canvas.cards)
-        before = view.canvas.origin, view.canvas.viewport, view.canvas.cards.copy()
-        self.assertEqual(full_map(view), expected)
-        self.assertEqual(
-            before, (view.canvas.origin, view.canvas.viewport, view.canvas.cards)
-        )
 
     async def test_missing_cairo_and_inactive_views_never_emit_images(self):
         self.v.act("scale")

@@ -1,9 +1,12 @@
 """Inline images for the zoomed-out graph. Leave text and input to the PTY."""
 
+import asyncio
 import base64
 import fcntl
+from math import gcd
 import os
 import re
+import socket
 import struct
 import subprocess
 import termios
@@ -12,6 +15,7 @@ import time
 from pixel_map import PixelMap, map_palette, tracks
 from raster import Surface
 import sixel
+from tmux_images import PaneImages, wrap
 
 
 def cell_size(fd):
@@ -135,11 +139,11 @@ def explain_display(display):
     """Get the current client details only when the user opens Pixel map."""
     if display != TMUX_TEXT:
         return display
-    reason = "Inline images need one attached SIXEL client with whole-cell pixel sizes."
+    reason = "Native tmux graphics need one attached SIXEL client with whole-cell pixel sizes."
     try:
         clients = tmux_clients(os.environ.get("TMUX_PANE", ""))
         if len(clients) != 1:
-            reason = f"Attached clients · {len(clients)}. Inline images need a single client."
+            reason = f"Attached clients · {len(clients)}. Attach from one terminal to use images."
         else:
             features, w, h, _, _ = clients[0].split(b"|")
             if b"sixel" not in features.split(b",") or not int(w) or not int(h):
@@ -151,16 +155,18 @@ def explain_display(display):
                 reason = "Could not confirm SIXEL with whole-cell placement through this pane."
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    return (
-        display + "\n" + reason + "\n"
-        "In VS Code, enable terminal.integrated.enableImages and open a new terminal outside tmux."
-    )
+    return display + "\n" + reason
 
 
 def display_status(env, device, attributes):
     """Explain the last negotiation without sending another terminal query."""
     if device:
-        protocol = {"sixel": "SIXEL", "iterm2": "inline PNG", "kitty": "Kitty graphics"}
+        protocol = {
+            "sixel": "SIXEL",
+            "iterm2": "inline PNG",
+            "kitty": "Kitty graphics",
+            "tmux": "VS Code through tmux",
+        }
         return "Pixel map via " + protocol[device[0]] + "."
     option = env.get("CODEX_DECISIONS_GRAPHICS", "auto").lower()
     if option == "text":
@@ -216,7 +222,14 @@ def saved(data):
 class Graphics:
     """Own at most one map. Keep a complete repaint and a small cursor update."""
 
-    def __init__(self):
+    def __init__(self, repaint=None):
+        self.repaint = repaint
+        self.pane = PaneImages(os.environ.get("TMUX_PANE", ""))
+        self.opt_in = os.environ.pop("CODEX_DECISIONS_TMUX_IMAGES", "") == "1"
+        self.connection = self.waiting = self.confirmed = None
+        self.reply_until = 0
+        self.failed = None
+        self.query = b""
         self.attributes = ""
         self.demo = None
         # The isolated demo can ask its parent about the current client,
@@ -227,8 +240,6 @@ class Graphics:
             and re.fullmatch(r"[0-9]{1,7}", fd)
             and int(fd) > 2
         ):
-            import socket
-
             try:
                 link = socket.socket(fileno=int(fd))
                 if link.family == socket.AF_UNIX and link.type == socket.SOCK_SEQPACKET:
@@ -246,18 +257,99 @@ class Graphics:
         self.layout = None
         self.base = self.replay = b""
         self.tiles = {}
+        self.previous = None
+        self.last_frame = 0.0
 
-    def demo_cell(self):
+    def demo_request(self, command, fmt):
         try:
-            self.demo.sendall(b"?")
-            return struct.unpack("!HH", self.demo.recv(4))
+            self.demo.sendall(command)
+            reply = self.demo.recv(16)
+            if reply != b"-":
+                return struct.unpack(fmt, reply)
         except (OSError, struct.error):
+            # The parent holds a duplicate descriptor. Signal EOF even if
+            # we time out while it is enabling passthrough.
+            try:
+                self.demo.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             self.demo.close()
             self.demo = None
-            return None
+
+    def demo_cell(self):
+        return self.demo_request(b"?", "!HH")
 
     def multiplexed(self):
         return self.demo is not None or bool(os.environ.get("TMUX"))
+
+    def pane_images(self, enable, *, retry=False):
+        if self.demo is None:
+            return self.pane.open(retry=retry) if enable else self.pane.close()
+        return self.demo_request(b"!" if retry else b"+" if enable else b"-", "!IIII")
+
+    def disconnect(self):
+        self.query = b""
+        if self.waiting:
+            self.waiting.cancel()
+            self.waiting = None
+        if self.connection is not None:
+            self.pane_images(False)
+            self.connection = None
+            self.checked = None
+
+    def no_reply(self):
+        self.failed = "VS Code did not confirm image support through tmux."
+        self.confirmed = None
+        self.disconnect()
+        self.repaint()
+
+    def image_reply(self, raw):
+        # XTSMGRAPHICS canvas size. It is not an F-key or user input.
+        if not self.waiting and time.monotonic() > self.reply_until:
+            return False
+        match = re.fullmatch(r"\033\[\?2;0;([0-9]{1,6});([0-9]{1,6})S", raw)
+        if not match:
+            return False
+        if self.waiting:
+            self.waiting.cancel()
+            self.waiting = None
+            _, cols, rows, _ = self.connection
+            w, h = map(int, match.groups())
+            if 4 * cols <= w <= 64 * cols and 8 * rows <= h <= 128 * rows:
+                self.confirmed = self.connection, (round(w / cols), round(h / rows)), w
+                self.checked = None
+                self.repaint()
+            else:
+                self.no_reply()
+        return True
+
+    def connect(self, canvas, size, retry):
+        if self.failed:
+            canvas.display = self.failed
+            return
+        client = self.pane_images(True, retry=retry)
+        if not client or (client[3], client[1]) != size:
+            if client:
+                self.pane_images(False)
+            self.disconnect()
+            self.confirmed = None
+            canvas.display = "Live images need one VS Code client, one visible pane and the status bar at the bottom or off."
+            return
+        if self.connection != client:
+            if self.waiting:
+                self.waiting.cancel()
+                self.waiting = None
+            self.connection = client
+        if self.confirmed and self.confirmed[0] == client:
+            self.device = ("tmux", *self.confirmed[1])
+            canvas.display = display_status(os.environ, self.device, self.attributes)
+            return
+        if not self.waiting:
+            # Discard a late answer even if Esc just returned to chat.
+            self.reply_until = time.monotonic() + 4
+            self.query = wrap(b"\033[?2;1;0S")
+            self.waiting = asyncio.get_running_loop().call_later(2, self.no_reply)
+        canvas.display = "Checking VS Code image support through tmux."
 
     def row(self, i, line, *, workspace=False):
         # Rewriting spaces over the bitmap deletes it in some terminals.
@@ -277,13 +369,16 @@ class Graphics:
             position(0, r) + b"\033[0m\033[%dX" % w for r in range(top, top + h)
         )
 
-    def clear(self, size=None):
+    def clear(self, size=None, *, keep_connection=False):
+        if not keep_connection:
+            self.disconnect()
         if not self.rect:
             return b""
         top, w, h = self.rect
         self.rect = self.key = self.focus = self.scene = self.layout = None
         self.base = self.replay = b""
         self.tiles.clear()
+        self.previous = None
         data = b""
         if self.ids:
             data = b"".join(b"\033_Ga=d,d=I,i=%d,q=2;\033\\" % n for n in self.ids)
@@ -295,6 +390,22 @@ class Graphics:
 
     def draw(self, view, size, render, *args, **kwargs):
         canvas = view.canvas
+        if self.opt_in and view.board.enabled and self.multiplexed():
+            canvas.tmux_images = True
+            self.opt_in = False
+        retry = canvas.retry_images
+        if retry:
+            canvas.retry_images = False
+            self.failed = None
+            self.confirmed = self.checked = None
+        canvas.can_passthrough = (
+            self.multiplexed()
+            and os.environ.get("CODEX_DECISIONS_GRAPHICS", "auto").lower() == "auto"
+        )
+        live = canvas.can_passthrough and canvas.tmux_images and view.panel.captured
+        if not live:
+            self.failed = None
+        check = (size, self.attributes, live)
         enabled = (
             canvas.overview
             and not view.modal
@@ -310,10 +421,10 @@ class Graphics:
                     if view.board.enabled
                     else "Inline images require an active graph."
                 )
-        elif self.checked != (size, self.attributes) or (
+        elif self.checked != check or (
             self.multiplexed() and time.monotonic() >= self.recheck
         ):
-            self.checked = size, self.attributes
+            self.checked = check
             self.recheck = time.monotonic() + 1
             # A same-size reattach need not send SIGWINCH. Recheck on
             # subsequent activity, never by polling an idle conversation.
@@ -327,21 +438,32 @@ class Graphics:
                 demo=self.demo_cell if self.demo is not None else None,
             )
             canvas.display = display_status(os.environ, self.device, self.attributes)
+            if live and not self.device and self.repaint:
+                self.connect(canvas, size, retry)
+            elif self.connection:
+                self.disconnect()
         canvas.pixels = bool(enabled and self.device)
+        if not view.modal:
+            canvas.protocol = self.device[0] if canvas.pixels else None
         canvas.geometry = None
         lines = render(*args, **kwargs)
         if not canvas.geometry:
-            return lines, self.clear(size)
+            pending = bool(enabled and self.waiting)
+            probe, self.query = self.query if pending else b"", b""
+            return lines, self.clear(size, keep_connection=pending) + probe
         try:
             return lines, self.update(view)
         except (OSError, ValueError, ImportError, AttributeError, MemoryError):
             # A missing rasterizer, an excessive size or a failed allocation
             # must leave the same interactive map available in text.
             self.device = None
+            canvas.protocol = None
             canvas.display = (
                 "Inline rendering failed. Check that libcairo.so.2 is installed "
                 "on the CLI host or try a smaller terminal."
             )
+            if self.connection:
+                self.failed = canvas.display
             canvas.pixels = False
             canvas.geometry = canvas.measure_key = None
             return render(*args, **kwargs), self.clear(size)
@@ -353,22 +475,24 @@ class Graphics:
         top = canvas.offset
         key = (
             self.device,
+            self.confirmed if protocol == "tmux" else None,
             canvas.layout,
             canvas.measure_key,
             top,
             frozenset(view.picks),
             frozenset(view.panel.held),
         )
-        focus = view.node, canvas.hover or view.node
+        focus = view.node, canvas.hover or view.node, canvas.review_nodes
         if self.key == key and self.focus == focus:
             return b""
         cleanup = b""
         if self.rect and (self.rect != (top, w, h) or self.key[0] != self.device):
-            cleanup = self.clear()
+            cleanup = self.clear(keep_connection=protocol == "tmux")
         if not self.rect:
             cleanup += saved(self.erase(top, w, h))
         changed = key != self.key
         if changed:
+            self.previous = None
             if self.layout is not canvas.layout:
                 self.lanes = tracks(canvas.layout)
                 self.layout = canvas.layout
@@ -396,8 +520,28 @@ class Graphics:
             delta = (self.base if changed else b"") + overlay
             self.replay = saved(self.base + overlay)
         else:
-            delta = self.image_tiles(scene.render(view), protocol)
+            # A quick return (or leaving a hovered node) can reuse the
+            # previous frame. Hold at most one extra frame, never a history.
+            prior = None if changed else (self.focus, self.tiles, self.replay)
+            if self.previous and self.previous[0] == focus:
+                _, tiles, self.replay = self.previous
+                delta = b"".join(
+                    data for k, (raw, data) in tiles.items() if raw != self.tiles[k][0]
+                )
+                self.tiles = tiles
+            else:
+                delta = self.image_tiles(scene.render(view), protocol)
+            self.previous = prior
         self.key, self.focus = key, focus
+        if protocol == "tmux":
+            # tmux can restore the text grid but lose passthrough images on
+            # a window switch, even when it sends no focus event. Start a
+            # new burst with the cached complete map. No idle refresh.
+            now = time.monotonic()
+            resume = now - self.last_frame >= 0.45
+            self.last_frame = now
+            if resume:
+                return cleanup + self.replay
         return cleanup + saved(delta)
 
     def image_tiles(self, image, protocol):
@@ -415,6 +559,13 @@ class Graphics:
             width, height = w, max(5, (h + 7) // 8)
             if h < 16 or image.width * image.height < 400_000:
                 height = h
+            elif protocol == "tmux":
+                # A fractional browser cell can leave a one-pixel gap between
+                # images. Split only at columns with an exact pixel boundary.
+                client, _, pixels = self.confirmed
+                cols = client[1]
+                step = cols // gcd(cols, pixels)
+                width = min(w, ((w + 3 * step - 1) // (3 * step)) * step)
         delta, tiles = [], {}
         for y in range(0, h, height):
             for x in range(0, w, width):
@@ -423,14 +574,25 @@ class Graphics:
                     ph -= ph % 6
                 start = 4 * (y * ch * image.width + x * cw)
                 pitch = 4 * image.width
-                raw = b"".join(
-                    image.pixels[i : i + 4 * pw]
-                    for i in range(start, start + pitch * ph, pitch)
-                )
+                if pw == image.width:
+                    raw = image.pixels[start : start + pitch * ph]
+                else:
+                    raw = b"".join(
+                        image.pixels[i : i + 4 * pw]
+                        for i in range(start, start + pitch * ph, pitch)
+                    )
                 old = self.tiles.get((x, y))
                 if old and old[0] == raw:
                     tiles[x, y] = old
                     continue
+                # Moving on from a highlight often uncovers exactly the
+                # background we sent two frames ago.
+                if self.previous:
+                    prior = self.previous[1].get((x, y))
+                    if prior and prior[0] == raw:
+                        tiles[x, y] = prior
+                        delta.append(prior[1])
+                        continue
                 at = position(x, y + top)
                 tile = Surface(pw, ph, raw)
                 if protocol == "sixel":
@@ -439,6 +601,8 @@ class Graphics:
                     data = at + b" " + at + sixel.encode(tile)
                 else:
                     data = at + iterm(tile.png(map_palette()), pw // cw, ph // ch)
+                    if protocol == "tmux":
+                        data = wrap(saved(data))
                 tiles[x, y] = raw, data
                 delta.append(data)
         self.tiles = tiles

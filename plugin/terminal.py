@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import termios
+import time
 import tty
 
 from bridge import ERRORS
@@ -88,7 +89,7 @@ class Terminal:
         self.size = None
         self.rail = None
         self.paint = b""
-        self.graphics = Graphics()
+        self.graphics = Graphics(self.repaint)
         self.kitty_keys = (
             os.environ.get("TERM") == "xterm-kitty"
             and not os.environ.get("TMUX")
@@ -118,6 +119,7 @@ class Terminal:
         self.lines = []
         self.hint = ""
         self.pending_draw = False
+        self.next_image = 0.0
         self.panel = Panel(self.repaint, graph_native=graph_native)
         self.handoff = None
         self.handoff_timer = None
@@ -125,7 +127,13 @@ class Terminal:
     def repaint(self):
         if self.master is not None and not self.pending_draw:
             self.pending_draw = True
-            self.loop.call_soon(self.draw)
+            # Consume every key, but coalesce rapid motion into the last
+            # selection. No timer runs when the image is stationary.
+            delay = self.next_image - self.loop.time()
+            if self.graphics.rect and delay > 0:
+                self.loop.call_later(delay, self.draw)
+            else:
+                self.loop.call_soon(self.draw)
 
     def redirect_picker(self, thread):
         # No thread is attached yet. Close only the temporary picker.
@@ -186,7 +194,7 @@ class Terminal:
             self.handoff_timer = self.loop.call_later(0.18, self.try_stock)
         height, width = termios.tcgetwinsize(0)
         if height < 3 or width < 12:
-            if self.graphics.rect:
+            if self.graphics.rect or self.graphics.connection:
                 emit(1, self.graphics.clear((height, width)))
                 self.paint = b""
                 self.lines = []
@@ -272,6 +280,16 @@ class Terminal:
         if changed or caret != self.caret or menu:
             self.present((self.frame(changed) if changed else b"") + menu, caret)
 
+    def draw_map(self, *args, **kwargs):
+        start = time.thread_time()
+        lines, pixels = self.graphics.draw(*args, **kwargs)
+        if pixels and self.graphics.rect:
+            # Leave CPU time for Codex and the outer terminal on dense maps.
+            # A slow PTY write does not count against the CPU budget.
+            cost = time.thread_time() - start
+            self.next_image = self.loop.time() + min(0.12, max(0.04, 8 * cost))
+        return lines, pixels
+
     def draw_workspace(self, height, width):
         # Leave enough of the original UI for its menus, tool output and
         # composer. Only the child changes size. Its terminal width is intact.
@@ -292,7 +310,7 @@ class Terminal:
             self.completion = Completion(workspace=True)
             termios.tcsetwinsize(self.master, (child, width))
 
-        lines, pixels = self.graphics.draw(
+        lines, pixels = self.draw_map(
             view,
             (height, width),
             view.workspace_lines,
@@ -394,7 +412,7 @@ class Terminal:
             self.project_lines = []
             prefix += self.graphics.clear((height, width)) + b"\033[2J"
         view = self.panel.project
-        lines, pixels = self.graphics.draw(
+        lines, pixels = self.draw_map(
             view, (height, width), view.render, height, width - 1
         )
         if not self.panel.fullscreen:
@@ -513,7 +531,7 @@ class Terminal:
             return
         self.released = True
         self.graph_keyboard(False)
-        if self.graphics.rect:
+        if self.graphics.rect or self.graphics.connection:
             emit(1, self.graphics.clear())
         self.frame_cursor = None
         if self.graph_cursor_hidden:
@@ -743,6 +761,8 @@ class Terminal:
         self.send(raw)
 
     def handle(self, raw):
+        if raw.endswith("S") and self.graphics.image_reply(raw):
+            return
         if (self.project_mouse or self.viewport.top) and raw.startswith("\033[<"):
             match = MOUSE.fullmatch(raw)
             if match and self.panel.project:
@@ -783,6 +803,8 @@ class Terminal:
                 and self.graphics.checked
             ):
                 self.graphics.checked = None
+                self.graphics.failed = None
+                self.graphics.confirmed = None
                 self.repaint()
             # Codex can restore line editing before the last device query
             # returns. Writing that reply to the PTY prints it over the exit
@@ -1008,6 +1030,8 @@ class Terminal:
                 self.loop.remove_signal_handler(sig)
             os.close(master)
             self.master = None
+            self.graphics.disconnect()
+            self.graphics.pane.close()
             if self.graphics.demo is not None:
                 self.graphics.demo.close()
             try:

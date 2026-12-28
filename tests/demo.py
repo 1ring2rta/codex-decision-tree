@@ -5,9 +5,13 @@ import json
 import os
 from ctypes.util import find_library
 from pathlib import Path
+import pty
 import re
+import select
 import shlex
 import sqlite3
+import subprocess
+import termios
 from tempfile import TemporaryDirectory
 import time
 
@@ -19,9 +23,11 @@ def walkthrough(root, *, large, targeted=False):
     binary = Path(__file__).resolve().parents[1] / "bin/codex-decision-tree"
     project = root / "original"
     project.mkdir()
+    prefix = "env -i "
+    if targeted:
+        # Use only the newly created server's socket and pane.
+        prefix += 'TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" '
     launch = [
-        "env",
-        "-i",
         f"HOME={root}",
         f"CODEX_HOME={root}/unused",
         "OPENAI_API_KEY=unused",
@@ -46,7 +52,7 @@ def walkthrough(root, *, large, targeted=False):
         "38",
         "-c",
         str(project),
-        shlex.join(launch) + "; echo demo-status-$?; sleep 12",
+        prefix + shlex.join(launch) + "; echo demo-status-$?; sleep 12",
     )
     wait_for("Run /decision D01" if large else "Type train and press Enter", 30)
     contents = tmux("capture-pane", "-p", "-S", "-")
@@ -117,6 +123,87 @@ def quick_tour(records):
     assert after[4] == before[4] and after[4]["derived_from"] == [1]
 
 
+def live_images():
+    """Give the real tmux client a remote PTY without pixel metrics."""
+
+    def option():
+        return tmux(
+            "display-message", "-p", "-t", "test", "#{allow-passthrough}"
+        ).strip()
+
+    if (
+        option() != "off"
+        or not find_library("cairo")
+        or not Path("/proc/self").exists()
+    ):
+        key("Escape")
+        return
+
+    master, slave = pty.openpty()
+
+    def receive(pattern):
+        data = bytearray()
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if select.select([master], [], [], 0.06)[0]:
+                data.extend(os.read(master, 65536))
+            elif match := re.search(pattern, data):
+                return match
+        raise AssertionError(f"Missing terminal sequence {pattern!r}")
+
+    try:
+        termios.tcsetwinsize(slave, (39, 148))
+        client = subprocess.Popen(
+            ["tmux", "-S", str(tui.root / "socket"), "attach-session", "-t", "test"],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=dict(
+                HOME=str(tui.root),
+                TERM="xterm-256color",
+                TERM_PROGRAM="vscode",
+                PATH="/usr/bin:/bin",
+                LANG="C.UTF-8",
+            ),
+        )
+        try:
+            query = rb"\033\[\?2;1;0S"
+            image = rb"\033\]1337;File=inline=1;[^\007]+:iVBORw0KGgo[A-Za-z0-9+/=]+\007"
+            assert not re.search(query, receive(b"Allow live map").string)
+            assert option() == "off"
+            key("Enter")
+            data = receive(query).string
+            assert b"1337;File" not in data and option() == "on"
+            os.write(master, b"\033[?2;0;1184;624S")
+            initial = receive(image)[0]
+            wait_for("Pixel map")
+            key("Left")
+            assert receive(image)[0] != initial
+            wait_for("D51")
+            key("Right")
+            assert receive(image)[0] == initial
+            wait_for("Validation accuracy")
+            key("Escape")
+            wait_for("Next input")
+            assert option() == "off"
+        finally:
+            # The text repaint on Esc can fill the remote PTY. Keep reading
+            # until tmux finishes detaching this test client.
+            tmux("detach-client", "-s", "test", check=False)
+            until = time.monotonic() + 5
+            while client.poll() is None and time.monotonic() < until:
+                if select.select([master], [], [], 0.05)[0]:
+                    os.read(master, 65536)
+            if client.poll() is None:
+                client.kill()
+                client.wait()
+                raise AssertionError("Demo client did not detach")
+    finally:
+        os.close(master)
+        os.close(slave)
+    send("/decision D52")
+
+
 def input_tour(records, thread):
     before = records()
     send("/decision D52")
@@ -124,18 +211,11 @@ def input_tour(records, thread):
     tui.choose("Zoom out")
     wait_for("Text map")
     tui.choose("Pixel map")
-    wait_for("Enter Save PNG")
+    wait_for("Esc back")
+    assert "Save PNG" not in screen()
+    live_images()
     assert not list(thread.glob("*.png"))
-    key("Escape")
     wait_for("↑↓←→ Move")
-    if find_library("cairo"):
-        tui.choose("Pixel map")
-        key("Enter")
-        wait_for("PNG saved on the CLI host")
-        (file,) = thread.glob("map-D52-*.png")
-        assert file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-        key("Escape")
-        wait_for("↑↓←→ Move")
     tui.choose("Edit an input", "D01", "Split by person")
     wait_for("Enter review impact")
     key("Enter")

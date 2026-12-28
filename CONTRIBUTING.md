@@ -36,7 +36,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Changing a shared user rule during review | `plugin/intent.py`, `board.py`, `compose.py` | `python3 -IS tests/review_constraint_test.py` and `python3 tests/review_constraint.py bin/codex --graph` |
 | Resuming a review from a downstream card | `plugin/context_selector.py`, `context_pages.py`, `actions.py` | `python3 tests/review_path.py bin/codex` |
 | Editing an input directly from its result | `plugin/actions.py`, `board.py`, `bridge.py`, `impact.py` | `python3 tests/input_edit.py bin/codex --compose` with and without `--portable` |
-| Displaying a map or saving a private PNG | `plugin/graphics.py`, `map_view.py`, `pixel_map.py` | `python3 -IS tests/graphics_test.py` and `python3 tests/demo.py` |
+| Drawing a live map in a terminal or tmux | `plugin/graphics.py`, `map_view.py`, `pixel_map.py`, `tmux_images.py` | `python3 -IS tests/graphics_test.py` and `python3 tests/demo.py` |
 | Reviewing only the pending inputs to one choice | `plugin/reviews.py`, `record_pages.py`, `compose.py` | `python3 tests/focused_review.py bin/codex --compose` with and without `--portable` |
 | Keeping a confirmed report in view across two edits | `plugin/context_selector.py`, `board.py`, `context_pages.py` | `python3 tests/confirmed_report.py bin/codex --compose` with and without `--portable` |
 | Recovering a changed review path after compaction | `plugin/bridge.py`, `compose.py`, `record_pages.py` | `python3 tests/review_refresh.py bin/codex --compose` with and without `--portable` |

@@ -43,7 +43,7 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
 | Type `/decisions off` | Hand this thread back to the official CLI. Other sessions keep their settings. |
 
-After zooming out, look for **Pixel map** or **Text map** at the top. Choose **Enter → [Pixel map](docs/guide.md#terminal-images)** to check terminal support or save the whole graph as a PNG.
+The map updates in place as you move. If you see **Text map** in VS Code with tmux, choose **Enter → [Pixel map](docs/guide.md#terminal-images) → Allow live map** to try inline images in this pane.
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 

@@ -582,6 +582,10 @@ class Canvas:
         self.overview = False
         self.pixels = False
         self.display = "No inline image support detected."
+        self.protocol = None
+        self.can_passthrough = False
+        self.tmux_images = False
+        self.retry_images = False
         self.geometry = None
         self.review_key = self.review = None
         self.review_nodes = frozenset()

@@ -158,9 +158,13 @@ class Replay(BaseHTTPRequestHandler):
 
 @contextmanager
 def display(env):
-    # Keep the demo isolated. The adapter can request a fresh cell size
-    # after a tmux reattach, but cannot send any commands to the server.
-    for key in ("TERM_PROGRAM", "LC_TERMINAL", "CODEX_DECISIONS_GRAPHICS"):
+    # The isolated demo never receives a tmux socket or a command channel.
+    for key in (
+        "TERM_PROGRAM",
+        "LC_TERMINAL",
+        "CODEX_DECISIONS_GRAPHICS",
+        "CODEX_DECISIONS_TMUX_IMAGES",
+    ):
         if value := os.environ.get(key):
             env[key] = value
     if not os.environ.get("TMUX"):
@@ -172,8 +176,10 @@ def display(env):
         return
     sys.path.insert(0, str(ROOT / "plugin"))
     from graphics import tmux_sixel
+    from tmux_images import PaneImages
 
     pane = os.environ.get("TMUX_PANE", "")
+    images = PaneImages(pane)
     try:
         parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
     except OSError:
@@ -183,16 +189,33 @@ def display(env):
     def reply():
         with parent:
             try:
-                while parent.recv(1) == b"?":
-                    size = tmux_sixel(pane) or (0, 0)
-                    parent.sendall(struct.pack("!HH", *size))
+                while command := parent.recv(1):
+                    if command == b"?":
+                        size = tmux_sixel(pane) or (0, 0)
+                        parent.sendall(struct.pack("!HH", *size))
+                    elif command in (b"+", b"!"):
+                        client = images.open(retry=command == b"!")
+                        parent.sendall(
+                            struct.pack("!IIII", *client) if client else b"-"
+                        )
+                    elif command == b"-":
+                        images.close()
+                        parent.sendall(b"-")
+                    else:
+                        break
             except (OSError, struct.error):
                 pass
+            finally:
+                images.close()
 
-    with child:
-        Thread(target=reply, daemon=True).start()
-        env["CODEX_DECISIONS_DISPLAY_FD"] = str(child.fileno())
-        yield (child.fileno(),)
+    worker = Thread(target=reply, daemon=True)
+    worker.start()
+    try:
+        with child:
+            env["CODEX_DECISIONS_DISPLAY_FD"] = str(child.fileno())
+            yield (child.fileno(),)
+    finally:
+        worker.join(timeout=1)
 
 
 def run():

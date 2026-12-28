@@ -376,7 +376,7 @@ class Actions:
                     (
                         "pixels",
                         "Pixel map",
-                        "Check terminal support or save the whole map as a PNG.",
+                        "Show a live graph in this terminal or check image support.",
                     )
                 )
         if enabled and node > 0 and not held and (inputs := InputOptions(view)):

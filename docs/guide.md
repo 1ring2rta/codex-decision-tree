@@ -129,7 +129,7 @@ If an early choice keeps getting left out of a long request, open its actions an
 
 With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to trace its direct inputs in teal and downstream decisions in orange. Dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
 
-The header says **Pixel map** or **Text map**. In either view, **Enter → Pixel map** explains what the terminal supports and offers a [local PNG](#terminal-images).
+The header says **Pixel map** or **Text map**. Choose **Enter → [Pixel map](#terminal-images)** to check support or enable live images in a VS Code terminal running tmux.
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
@@ -421,11 +421,13 @@ Use a local interactive session. Piped commands, `exec`, `agents`, explicit remo
 
 ### Terminal images
 
-Open `/decision` and choose **Enter → Zoom out**. The header names the active renderer. **Enter → Pixel map** shows the protocol or explains why the text map is active. **Enter → Save PNG** writes one private file on the machine running Codex and shows its path. Open it in your editor. **Esc** returns to the map.
+Open `/decision` and choose **Enter → Zoom out**. Look for **Pixel map** at the top. The graph follows the arrows and pointer in the terminal. The inspector and chat use the terminal font. The map reuses its layout, combines rapid movements and stops drawing when the view is still.
 
-The image includes the entire layout and highlights the selected node, even if the pointer is hovering over another card. It contains no decision text or chat. The file lives alongside the thread’s local graph. A demo’s temporary directory disappears when you exit, so copy out any images you want to keep.
+**VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Text map**, choose **Enter → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
 
-Only the left side of the zoomed-out map uses pixels. The inspector and chat stay in the terminal font. The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). The adapter reads terminal replies that Codex already receives. It leaves terminal and tmux settings alone.
+This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Pixel map → Use text** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
+
+The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Pixel map** shows the active protocol or explains why the map uses text.
 
 | Connection | How the overview is drawn |
 | --- | --- |
@@ -433,7 +435,7 @@ Only the left side of the zoomed-out map uses pixels. The inspector and chat sta
 | Kitty or Ghostty | The [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) places a separate selection layer over the fixed map. |
 | iTerm2 or WezTerm | The adapter sends [inline PNGs](https://iterm2.com/documentation-images.html) in bands so an arrow key can update only the bands that changed. |
 | A terminal advertising SIXEL | The map uses SIXEL when the host also supplies cell dimensions. |
-| tmux | The pane and its single attached client must both support SIXEL. The adapter checks the client window size for whole-cell placement. Missing or fractional dimensions and multiple clients select the text map. Passthrough stays untouched. |
+| tmux | Native SIXEL needs one compatible client and whole-cell pixel dimensions. It leaves passthrough unchanged. The VS Code option above also works when tmux reports a cell size of 0×0 or fractional pixel widths. |
 | Other terminals, missing Cairo or oversized images | A text map keeps the same navigation, colors and inspector. **◉** marks your selection. **○** marks a note or discussion. |
 
 To compare the two views in VS Code, try `bin/codex-decision-tree --demo map` outside tmux. Then run `CODEX_DECISIONS_GRAPHICS=text bin/codex-decision-tree --demo map` to force text for that run. In each demo, open `/decision D52` and choose **Enter → Zoom out**. Both demos use temporary projects.

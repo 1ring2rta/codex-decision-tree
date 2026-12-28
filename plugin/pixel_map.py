@@ -144,6 +144,7 @@ class PixelMap:
                 for node in (a, b):
                     self.edges[node].append((a, b, path, lineage))
         self.base = base.pixels
+        self.nodes = None
 
     def dash(self, lineage):
         if lineage:
@@ -185,7 +186,7 @@ class PixelMap:
         focus = view.canvas.hover or view.node
         if layer == "base":
             focus = None
-        s, r = self.scale, self.radius
+        s = self.scale
         accents = {}
         if box is None:
             surface = Surface(*self.size, self.base)
@@ -209,33 +210,46 @@ class PixelMap:
             if focus is not None:
                 accents.update(dict.fromkeys(view.canvas.review_nodes, INCOMING))
 
-            for node, (x, y) in self.points.items():
-                active = node == focus
-                selected = focus is not None and node == view.node
-                if box is not None and not (active or selected or node in accents):
-                    continue
-                key = node in view.graph.keys
-                if node in view.picks:
-                    ink = PICK
-                elif node < 0:
-                    ink = ORIGIN
-                elif node in view.panel.held:
-                    ink = WIRE
-                elif view.board.rows[node].get("needs_review"):
-                    ink = REVIEW
-                else:
-                    ink = KEY if key else TEXT
-                if active or selected or node in accents:
-                    ring = SELECTED if active else accents.get(node, PICK)
-                    radius = r * (2.05 if active else 1.65)
-                    image.dot(x, y, radius + s, PAPER)
-                    image.dot(x, y, radius, ring)
-                    image.dot(x, y, radius - 1.65 * s, PAPER)
-                else:
-                    image.dot(x, y, r * 1.45, PAPER, key)
-                if focus is not None and node in view.canvas.review_nodes:
-                    ink = INCOMING
-                image.dot(
-                    x, y, r * (1.3 if key else 1), SELECTED if active else ink, key
-                )
+            # The dots cover any crossing wires. Cache them as a transparent
+            # layer and repaint only selected nodes and their neighbors.
+            cached = layer == "full" and box is None and len(self.points) >= 32
+            if cached:
+                if self.nodes is None:
+                    with Surface(*self.size) as dots:
+                        self.draw_nodes(view, dots, None, {})
+                    self.nodes = dots
+                image.overlay(self.nodes)
+            self.draw_nodes(
+                view, image, focus, accents, highlights_only=cached or box is not None
+            )
         return image
+
+    def draw_nodes(self, view, image, focus, accents, *, highlights_only=False):
+        s, r = self.scale, self.radius
+        for node, (x, y) in self.points.items():
+            active = node == focus
+            selected = focus is not None and node == view.node
+            if highlights_only and not (active or selected or node in accents):
+                continue
+            key = node in view.graph.keys
+            if node in view.picks:
+                ink = PICK
+            elif node < 0:
+                ink = ORIGIN
+            elif node in view.panel.held:
+                ink = WIRE
+            elif view.board.rows[node].get("needs_review"):
+                ink = REVIEW
+            else:
+                ink = KEY if key else TEXT
+            if active or selected or node in accents:
+                ring = SELECTED if active else accents.get(node, PICK)
+                radius = r * (2.05 if active else 1.65)
+                image.dot(x, y, radius + s, PAPER)
+                image.dot(x, y, radius, ring)
+                image.dot(x, y, radius - 1.65 * s, PAPER)
+            else:
+                image.dot(x, y, r * 1.45, PAPER, key)
+            if focus is not None and node in view.canvas.review_nodes:
+                ink = INCOMING
+            image.dot(x, y, r * (1.3 if key else 1), SELECTED if active else ink, key)
