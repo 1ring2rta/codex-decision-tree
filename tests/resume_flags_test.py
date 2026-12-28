@@ -1,5 +1,6 @@
 """Resume flag parsing, foreground-only delivery, verification and handoff."""
 
+import asyncio
 import json
 from pathlib import Path
 import sys
@@ -13,7 +14,152 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 
 from bridge import Bridge, encode
 from main import arguments, native_args
-from resume_flags import ResumeError, plan
+from resume_flags import ResumeError, StartupAccount, plan
+
+
+class StartupRead(unittest.IsolatedAsyncioTestCase):
+    timeout = dict(code=-32603, message="workspace routing discovery timed out")
+    request = encode(dict(id=1, method="account/read", params={}))
+    error = encode(dict(id=1, error=timeout))
+    success = encode(dict(id=1, result={}))
+
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.home = Path(root.name)
+        self.uid = str(uuid4())
+        self.directory = self.home / "decisions" / self.uid
+        self.directory.mkdir(parents=True)
+        self.flag = self.directory / "enabled"
+        self.flag.touch()
+        self.args = ["resume", self.uid]
+
+    def test_exact_enabled_resume_only(self):
+        for args in (
+            [],
+            ["resume"],
+            ["resume", "--last"],
+            ["resume", "label"],
+            ["resume", self.uid.replace("-", "")],
+            ["resume", str(uuid4())],
+            ["fork", self.uid],
+            [*self.args, "prompt"],
+            [*self.args, "-a", "never"],
+            ["-s", "read-only", *self.args],
+        ):
+            self.assertIsNone(StartupAccount.for_resume(self.home, args))
+        self.assertIsNotNone(
+            StartupAccount.for_resume(self.home, ["resume", self.uid.upper()])
+        )
+        self.flag.unlink()
+        self.assertIsNone(StartupAccount.for_resume(self.home, self.args))
+        self.flag.touch()
+        (self.directory / "stock").touch()
+        self.assertIsNone(StartupAccount.for_resume(self.home, self.args))
+
+    async def relay(self, sent, responses, *, enabled=True, broken=False):
+        """Use the actual bidirectional relay and compare complete wire bytes."""
+        bridge = Bridge(self.home, Mock(workspace=False, project=None))
+        stream = asyncio.StreamReader()
+        writer = Mock(drain=AsyncMock())
+        if broken:
+            writer.drain.side_effect = [None, BrokenPipeError()]
+
+        async def outbound():
+            for item in sent:
+                yield item
+            if not enabled:
+                self.flag.unlink()
+            for item in responses:
+                stream.feed_data(item + b"\n")
+            stream.feed_eof()
+            await asyncio.Event().wait()
+
+        client = AsyncMock()
+        client.__aiter__.side_effect = outbound
+        startup = StartupAccount.for_resume(self.home, self.args)
+        await asyncio.wait_for(
+            bridge.relay(client, Mock(stdin=writer, stdout=stream), startup=startup), 2
+        )
+        self.assertIsNone(bridge.writer)
+        return (
+            [call.args[0] for call in writer.write.call_args_list],
+            [call.args[0] for call in client.send.await_args_list],
+        )
+
+    async def unchanged(self, sent, replies, **kw):
+        expected = ([x + b"\n" for x in sent], [x + b"\n" for x in replies])
+        self.assertEqual(await self.relay(sent, replies, **kw), expected)
+
+    async def test_same_request_bytes_and_id_once(self):
+        notice = encode(dict(method="account/updated", params={}))
+        for key, params in ((1, {}), ("account", dict(refreshToken=False))):
+            for last in ("result", "error"):
+                first = json.dumps(
+                    dict(id=key, method="account/read", params=params)
+                ).encode()
+                error = encode(dict(id=key, error=self.timeout))
+                final = error if last == "error" else encode(dict(id=key, result={}))
+                sent = [
+                    encode(dict(method="initialize", id=0, params={})),
+                    encode(dict(method="initialized")),
+                    first,
+                ]
+                writes, replies = await self.relay(sent, [notice, error, final])
+                self.assertEqual(writes, [x + b"\n" for x in sent + [first]])
+                self.assertEqual(replies, [notice + b"\n", final + b"\n"])
+
+    async def test_unrelated_errors_and_ambiguous_responses_pass_through(self):
+        for reply in (
+            self.success,
+            encode(dict(id="1", error=self.timeout)),
+            encode(dict(id=True, error=self.timeout)),
+            encode(dict(id=2, error=self.timeout)),
+            encode(dict(id=1, error={**self.timeout, "code": -32602})),
+            encode(dict(id=1, error={**self.timeout, "code": -32603.0})),
+            encode(dict(id=1, error={**self.timeout, "message": "Request timed out"})),
+            encode(dict(id=1, error={**self.timeout, "data": {"other": True}})),
+            encode(dict(id=1, result={}, error=self.timeout)),
+            encode(dict(id=1, method="app/request", params={})),
+            self.error.replace(b'"id":1', b'"id":2,"id":1'),
+        ):
+            await self.unchanged([self.request], [reply, self.error])
+
+    async def test_a_refresh_or_unknown_request_never_gets_repeated(self):
+        for params in (
+            None,
+            [],
+            dict(refreshToken=True),
+            dict(refreshToken=0),
+            dict(unexpected=False),
+        ):
+            raw = encode(dict(id=1, method="account/read", params=params))
+            await self.unchanged([raw], [self.error])
+        for raw in (
+            encode(dict(id=True, method="account/read", params={})),
+            encode(dict(id=1, method="account/read")),
+            encode(dict(id=1, method="account/read", params={}, result={})),
+            self.request.replace(b"{}", b'{"refreshToken":true,"refreshToken":false}'),
+        ):
+            await self.unchanged([raw], [self.error])
+
+    async def test_any_intervening_operation_disarms_the_read(self):
+        for method in (
+            "thread/read",
+            "model/list",
+            "account/read",
+            "account/login/start",
+        ):
+            other = encode(dict(id=2, method=method, params={}))
+            await self.unchanged([self.request, other], [self.error])
+            await self.unchanged([other, self.request], [self.error])
+        await self.unchanged([self.request], [self.error], enabled=False)
+
+    async def test_connection_ending_cannot_reopen_or_swallow_an_error(self):
+        await self.unchanged([self.request], [])
+        writes, replies = await self.relay([self.request], [self.error], broken=True)
+        self.assertEqual(writes, [self.request + b"\n"] * 2)
+        self.assertEqual(replies, [self.error + b"\n"])
 
 
 class LocalResume(unittest.IsolatedAsyncioTestCase):

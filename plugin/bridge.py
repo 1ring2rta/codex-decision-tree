@@ -1716,15 +1716,18 @@ class Bridge:
             raise ValueError("Send failed. Check the thread.") from exc
         return before
 
-    async def relay(self, ws, app):
+    async def relay(self, ws, app, *, startup=None):
         if self.writer is not None:
             await ws.close()
             return
         self.writer = app.stdin
 
         async def upstream():
+            nonlocal startup
             async for data in ws:
                 raw = data.encode() if isinstance(data, str) else data
+                if startup and not startup.observe(raw):
+                    startup = None
                 try:
                     raw = await self.from_client(raw)
                 except ResumeError as exc:
@@ -1756,7 +1759,22 @@ class Bridge:
                 await app.stdin.drain()
 
         async def downstream():
+            nonlocal startup
             async for raw in app.stdout:
+                if startup and startup.request is not None:
+                    retry = startup.response(raw)
+                    if retry is not None:
+                        read, startup = startup.request, None
+                        if retry:
+                            # The host completed this ID with an explicit error.
+                            # Only repeat the original, non-refreshing read.
+                            try:
+                                app.stdin.write(read + b"\n")
+                                await app.stdin.drain()
+                            except (BrokenPipeError, ConnectionResetError):
+                                await ws.send(raw, text=True)
+                                return
+                            continue
                 try:
                     if not self.server(raw):
                         continue

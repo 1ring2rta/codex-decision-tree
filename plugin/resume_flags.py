@@ -150,6 +150,92 @@ def thread_id(value):
 
 
 @dataclass
+class StartupAccount:
+    """Watch only the first read before a known graph is opened."""
+
+    directory: Path
+    request: bytes | None = None
+    key: str | int | None = None
+
+    @classmethod
+    def for_resume(cls, home, args):
+        if len(args) != 2 or args[0] != "resume":
+            return None
+        uid = thread_id(args[1])
+        if not uid or uid != args[1].lower():
+            return None
+        startup = cls(home / "decisions" / uid)
+        return startup if startup.enabled() else None
+
+    def enabled(self):
+        try:
+            return (self.directory / "enabled").is_file() and not (
+                self.directory / "stock"
+            ).exists()
+        except OSError:
+            return False
+
+    @staticmethod
+    def packet(raw):
+        # Leave ambiguous messages, including repeated fields, with Codex.
+        def unique(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("Duplicate field")
+            return fields
+
+        try:
+            data = json.loads(raw, object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            return {}
+        if isinstance(data, dict) and data.pop("jsonrpc", "2.0") == "2.0":
+            return data
+        return {}
+
+    def observe(self, raw):
+        """Any intervening request closes the startup window."""
+        if self.request is not None:
+            return False
+        msg = self.packet(raw)
+        if msg.get("method") in ("initialize", "initialized"):
+            return True
+        params = msg.get("params")
+        if (
+            msg.get("method") != "account/read"
+            or type(msg.get("id")) not in (str, int)
+            or set(msg) != {"method", "params", "id"}
+            or not (
+                params == {}
+                or isinstance(params, dict)
+                and set(params) == {"refreshToken"}
+                and params["refreshToken"] is False
+            )
+        ):
+            return False
+        self.request, self.key = raw, msg["id"]
+        return True
+
+    def response(self, raw):
+        """Notifications may pass. A reply or server request spends the one chance."""
+        msg = self.packet(raw)
+        if "method" in msg and "id" not in msg and set(msg) <= {"method", "params"}:
+            return None
+        return (
+            type(msg.get("id")) is type(self.key)
+            and isinstance(msg.get("error"), dict)
+            and type(msg["error"].get("code")) is int
+            and msg
+            == dict(
+                id=self.key,
+                error=dict(
+                    code=-32603, message="workspace routing discovery timed out"
+                ),
+            )
+            and self.enabled()
+        )
+
+
+@dataclass
 class ResumeFlags:
     args: list
     fields: dict

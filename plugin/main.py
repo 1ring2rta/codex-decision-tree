@@ -177,9 +177,16 @@ async def run(exe, args, trial=None, resume=None, address=""):
         # A stdio App Server accepts only one initialize over its lifetime.
         # Wait for the old connection to release the bridge before reusing it.
         connection = asyncio.Lock()
+        startup = (
+            None
+            if trial or resume
+            else resume_flags.StartupAccount.for_resume(home, args)
+        )
 
         async def serve_client(ws):
+            nonlocal startup
             async with connection:
+                first, startup = startup, None
                 app = await asyncio.create_subprocess_exec(
                     process,
                     "app-server",
@@ -194,7 +201,7 @@ async def run(exe, args, trial=None, resume=None, address=""):
                     limit=128 * 1024 * 1024,
                 )
                 try:
-                    await bridge.relay(ws, app)
+                    await bridge.relay(ws, app, startup=first)
                 finally:
                     app.stdin.close()
                     try:

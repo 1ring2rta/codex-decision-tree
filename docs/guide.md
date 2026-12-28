@@ -82,6 +82,8 @@ Use `bin/codex-decision-tree` to launch directly into a new graph. With `bin/cod
 - **Disable the module** with `touch dist/disabled`. Remove that flag to re-enable it.
 - **Uninstall** by removing the checkout's `bin` directory from your PATH and deleting the checkout. Existing decision history remains in your Codex home.
 
+When `bin/codex resume THREAD_ID` opens an enabled graph by UUID, Codex may report a workspace routing timeout before it opens the thread. The adapter retries that initial `account/read` once on the same connection, with token refresh off. A second failure or any other error goes straight to Codex. The retry never repeats a thread open, a prompt or a command. The same rule covers `--at` previews. Pickers, extra launch arguments and disabled graphs keep their usual startup behavior.
+
 ### Optional native composition
 
 Install the launcher first. Run `scripts/build-composer.sh --check` to see the selected Codex installation and whether native composition is available. This check runs locally.

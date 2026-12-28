@@ -38,6 +38,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Reviewing only the pending inputs to one choice | `plugin/reviews.py`, `record_pages.py`, `compose.py` | `python3 tests/focused_review.py bin/codex --compose` with and without `--portable` |
 | Keeping a confirmed report in view across two edits | `plugin/context_selector.py`, `board.py`, `context_pages.py` | `python3 tests/confirmed_report.py bin/codex --compose` with and without `--portable` |
 | Recovering a changed review path after compaction | `plugin/bridge.py`, `compose.py`, `record_pages.py` | `python3 tests/review_refresh.py bin/codex --compose` with and without `--portable` |
+| A workspace routing timeout on startup | `plugin/resume_flags.py`, `main.py`, `bridge.py` | `python3 tests/resume_flags_test.py` and `python3 tests/resume_timeout.py bin/codex --portable` |
 | Retiring a metric before or after local approval | `plugin/reviews.py`, `board.py`, `graph.py` | `python3 tests/review_handoff.py bin/codex` and again with `--approved` |
 | Scoped quotations | `plugin/intent.py`, `context_selector.py` | `python3 -IS tests/intent_review.py` |
 | Recovering one rule across independent reports | `plugin/intent.py`, `context_selector.py`, `context_pages.py` | `python3 -IS tests/shared_intent.py` and `python3 tests/shared_recovery.py bin/codex` |
