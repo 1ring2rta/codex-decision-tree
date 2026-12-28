@@ -125,7 +125,16 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(c.project_only(128000), initial)
         self.view.ask_clear()
         self.view.key("y")
+        self.assertEqual(self.ui.message, "Map cleared")
+        self.assertTrue(b.can_undo_clear)
         withdraw(2)
+        self.assertFalse(b.can_undo_clear)
+        self.ui.message = ""
+        self.ui.focus = True
+        self.assertNotIn("Restore", self.screen(4, 79))
+        self.assertNotIn("Restore", "".join(self.view.render(25, 148)))
+        self.ui.key(ENTER)
+        self.assertFalse(self.ui.focus)
         with self.assertRaisesRegex(ValueError, "freshly cleared"):
             self.view.undo()
         self.assertEqual(c.project_only(128000)["released_intent"]["id"], "I02")
@@ -1110,10 +1119,126 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertIn(v.node, v.canvas.cards)
         self.assertEqual(self.composer.work, ())
 
+    def test_empty_workspace_reserves_only_visible_rows(self):
+        v, ui, b = self.view, self.ui, self.board
+        height = v.context_preview.workspace_height
+        b.organize = True
+        self.assertEqual(height(v, 24, 79), 3)
+        self.assertNotIn("earlier choices", self.screen(3, 79))
+        ui.bridge.has_history = True
+        for width in (38, 79, 147):
+            h = height(v, 24, width)
+            self.assertLessEqual(h, 5)
+            text = self.screen(h, width)
+            self.assertIn("No active decisions", text)
+            self.assertIn("earlier choices", " ".join(text.split()))
+            self.assertTrue(all(row.strip() for row in text.splitlines()))
+            ui.focus = True
+            self.assertEqual(height(v, 24, width), h)
+            self.assertIn("Esc Chat", self.screen(h, width))
+            ui.key(ESC)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_compact_reply_counts_keep_omissions_and_recall(self):
+        self.fork()
+        c, v = self.composer, self.view
+        for node in (3, 5):
+            c.use([node])
+            c.project(str(node), 128000, 1)
+            c.reply = "Private answer"
+            c.finish(str(node), True)
+        c.use([3, 5])
+        c.project("both", 128000, 1)
+        text = self.screen(12, 96)
+        self.assertIn("Replies ≈ 2 keep", text)
+        self.assertNotIn("0 omit", text)
+        self.assertNotIn("0 recall", text)
+        v.select(3)
+        text = self.screen(12, 96)
+        self.assertIn("1 keep   1 omit", text)
+        self.assertNotIn("Private answer", text)
+        self.assertEqual(c.work, (3, 5))
+
+    def test_empty_workspace_shows_restore_and_read_only_reason(self):
+        v, ui, b = self.view, self.ui, self.board
+        height = v.context_preview.workspace_height
+        self.fork()
+        v.sync()
+        v.act("scale")
+        ui.command("clear")
+        ui.key("y")
+        ui.message = ""
+        ui.focus = True
+        text = self.screen(height(v, 24, 79), 79)
+        self.assertIn("/decisions undo", text)
+        self.assertIn("Enter Restore", text)
+        self.assertNotIn("Nodes only", text)
+        ui.key(ENTER)
+        v.sync()
+        self.assertEqual(len(v.graph.timeline), 5)
+        ui.command("clear")
+        ui.key("y")
+        b.read_only = "Cannot verify MCP settings. Resume to retry."
+        text = self.screen(height(v, 24, 38), 38)
+        self.assertIn(b.read_only, " ".join(text.split()))
+        self.assertNotIn("Restore", text)
+
+    def test_connections_hint_is_the_same_on_cards_and_maps(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        for _ in range(2):
+            hint = self.screen(12, 79).splitlines()[-1]
+            self.assertIn("Enter Connections", hint)
+            self.assertNotIn("Pixel map", hint)
+            ui.key(ENTER)
+            self.assertIn("Connections", self.screen(12, 79).splitlines()[0])
+            ui.key(ESC)
+            v.act("scale")
+
+    def test_isolated_card_offers_actions_until_an_attachment_connects_it(self):
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Separate tests.",
+                        reason="Why",
+                        impact="Reproducibility",
+                    )
+                ]
+            )
+        )
+        ui.focus = True
+        height = v.context_preview.workspace_height
+        self.assertEqual(height(v, 24, 79), 10)
+        screen = self.screen(10, 79)
+        self.assertIn("Enter Actions", screen)
+        self.assertNotIn("Move", screen)
+        self.assertNotIn("Standalone decision", screen)
+        self.assertNotIn("1 decision", screen)
+        ui.key(ENTER)
+        menu = self.screen(10, 79)
+        self.assertNotIn("Connections", menu)
+        self.assertIn("D01   Actions   Separate tests.", menu.splitlines()[1])
+        self.assertIn("6. Explore project", menu)
+        self.assertIn("Chat and /goal follow D01.", menu)
+        v.menu.text = "按参与者划分\n" * 20
+        narrow = self.screen(10, 67)
+        self.assertIn("按参与者划分", narrow.splitlines()[1])
+        self.assertTrue(narrow.splitlines()[1].rstrip().endswith("…"))
+        ui.key(ESC)
+        ui.parts.add(1, b.rows[1], "Keep the first set.")
+        self.assertEqual(height(v, 24, 79), 12)
+        self.assertIn("↑↓←→ Move", self.screen(12, 79))
+        self.assertIn("Enter Connections", self.screen(12, 79))
+        ui.key(ENTER)
+        self.assertIn("Attached", self.screen(12, 79))
+
     def test_tall_terminal_preserves_chat_space_and_stable_split(self):
         v = self.view
         height = v.context_preview.workspace_height
-        self.assertEqual(height(v, 110, 245), 7)
+        self.assertEqual(height(v, 110, 245), 3)
         self.fork()
         self.assertEqual(height(v, 24, 79), 12)
         self.assertEqual(height(v, 38, 147), 18)

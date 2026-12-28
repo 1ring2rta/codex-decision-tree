@@ -4,7 +4,7 @@ import asyncio
 import os
 import shlex
 import shutil
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager, suppress
 import sqlite3
 from pathlib import Path
 import sys
@@ -63,6 +63,7 @@ def native_args(args, thread, picker=False):
     """Keep launch options but never replay a prompt, fork, image or picker."""
     options = []
     positionals = []
+    last = False
     take = None
     for index, arg in enumerate(args):
         if take:
@@ -79,11 +80,9 @@ def native_args(args, thread, picker=False):
         elif arg.startswith(("--image=", "-i")):
             if picker:
                 options.append(arg)
-        elif arg in (
-            "--last",
-            "--all",
-            "--include-non-interactive",
-        ):
+        elif arg == "--last":
+            last = True
+        elif arg in ("--all", "--include-non-interactive"):
             continue
         elif arg in (
             "-c",
@@ -112,7 +111,7 @@ def native_args(args, thread, picker=False):
         # No turn has been submitted yet. Preserve an initial prompt exactly once.
         if positionals[:1] == ["resume"]:
             positionals = positionals[1:]
-        if positionals and "--last" not in args:
+        if positionals and not last:
             positionals = positionals[1:]
         return (
             options + ["resume", thread] + (["--", *positionals] if positionals else [])
@@ -122,6 +121,67 @@ def native_args(args, thread, picker=False):
     if "--no-daemon" not in options:
         options.append("--no-daemon")
     return options + (["resume", thread] if thread else [])
+
+
+async def stop_app(app, *, unused=False):
+    app.stdin.close()
+    try:
+        await asyncio.wait_for(app.wait(), 0.25)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            # Only an unclaimed server is guaranteed to have no session to save.
+            if unused:
+                app.kill()
+            else:
+                app.terminate()
+        await app.wait()
+
+
+@asynccontextmanager
+async def app_servers(term, command, env):
+    """Overlap the first server's launch with the TUI's terminal queries."""
+    pending = None
+
+    def start():
+        return asyncio.create_subprocess_exec(
+            *command,
+            env=env,
+            stdin=-1,
+            stdout=-1,
+            stderr=-3,
+            start_new_session=True,
+            limit=128 * 1024 * 1024,
+        )
+
+    def prepare():
+        nonlocal pending
+        pending = asyncio.create_task(start())
+
+    async def connect():
+        nonlocal pending
+        # A client may connect before switching modes, or never switch.
+        # Only a real connection can write initialize or any other request.
+        term.on_interactive = None
+        if pending:
+            # Keep ownership until the socket actually claims the process.
+            try:
+                app = await asyncio.shield(pending)
+            except OSError:
+                app = None
+            pending = None
+            if app is not None and app.returncode is None:
+                return app
+        return await start()
+
+    term.on_interactive = prepare
+    try:
+        yield connect
+    finally:
+        term.on_interactive = None
+        if pending:
+            # The TUI exited before connecting. No request has been sent.
+            with suppress(OSError):
+                await stop_app(await pending, unused=True)
 
 
 async def run(exe, args, trial=None, resume=None, address=""):
@@ -187,44 +247,28 @@ async def run(exe, args, trial=None, resume=None, address=""):
             nonlocal startup
             async with connection:
                 first, startup = startup, None
-                app = await asyncio.create_subprocess_exec(
-                    process,
-                    "app-server",
-                    "--listen",
-                    "stdio://",
-                    *server,
-                    env=env,
-                    stdin=-1,
-                    stdout=-1,
-                    stderr=-3,
-                    start_new_session=True,
-                    limit=128 * 1024 * 1024,
-                )
+                app = await connect()
                 try:
                     await bridge.relay(ws, app, startup=first)
                 finally:
-                    app.stdin.close()
-                    try:
-                        await asyncio.wait_for(app.wait(), 0.25)
-                    except TimeoutError:
-                        if app.returncode is None:
-                            app.terminate()
-                        await app.wait()
+                    await stop_app(app)
 
-        async with await asyncio.start_unix_server(
-            bridge.tool, tool_path, limit=512 * 1024
-        ), await asyncio.start_unix_server(
+        server_command = [process, "app-server", "--listen", "stdio://", *server]
+        async with (
+            app_servers(term, server_command, env) as connect,
+            await asyncio.start_unix_server(bridge.tool, tool_path, limit=512 * 1024),
             # Up to 4096 portable receipts and 4096 assistant turn IDs.
-            bridge.projection,
-            projection_path,
-            limit=384 * 1024,
-        ), unix_serve(
-            serve_client,
-            path,
-            close_timeout=0.15,
-            ping_interval=None,
-            compression=None,
-            max_size=128 * 1024 * 1024,
+            await asyncio.start_unix_server(
+                bridge.projection, projection_path, limit=384 * 1024
+            ),
+            unix_serve(
+                serve_client,
+                path,
+                close_timeout=0.15,
+                ping_interval=None,
+                compression=None,
+                max_size=128 * 1024 * 1024,
+            ),
         ):
             result = await term.run([exe, "--remote", "unix://" + path, *client])
             return result, term.handoff

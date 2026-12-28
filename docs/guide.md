@@ -367,7 +367,7 @@ Enter commands in an empty chat composer. The ordinary `bin/codex` launcher leav
 | `/decisions` | Alias for `/decision`. With tracking dormant, either command opens the read-only map. |
 | `/decisions off` | Return this conversation to the official CLI. Other conversations keep their own settings. |
 | `/decisions clear` | Clear decisions, requirements and withdrawal notices in this thread, even before the first card. Select **Clear this chat’s map** and press **Enter** to confirm. **Esc** cancels. |
-| `/decisions undo` | Restore the last clear before a new decision is added. |
+| `/decisions undo` | Restore the map before adding any new decisions, project requirements or withdrawals. The working selection stays empty. |
 
 Clearing hides the current decisions and their attached components and preserves the tracking setting. It leaves chat and other threads alone. Old events remain in the local SQLite log and new IDs continue increasing. Clearing does not request reconstruction. Explicitly enable tracking again if you want the main agent to organize prior choices.
 
@@ -385,6 +385,8 @@ If you edited an earlier prompt in stock Codex, the graph [checks which turns re
 
 ### Project graph
 
+An empty map usually takes three rows. A single decision takes ten when space permits. With multiple cards, moving the cursor or switching focus keeps the split steady. **Enter Actions** opens the menu on a lone card. **Enter Connections** shows its neighbors alongside the menu. Short menus open above chat when they fit.
+
 With the graph above chat, **↑ / ↓** recall inputs in the Codex editor. **PgUp / PgDn** scroll the conversation. On a Mac keyboard, use **Fn+↑ / Fn+↓**. When Codex shows **Back to bottom**, press **Esc** to return to the latest reply. With `--no-alt-screen`, use **Ctrl+T** to open the Codex transcript, then page through it. Press **Ctrl+T** again to close it.
 
 Chat keeps its native keys even on an empty prompt. Run `/decision` to move focus to the graph. The text cursor disappears and the graph shows **Esc Chat**. Use **↑ ↓ ← →** to move, **Home / End** to jump to the earliest or latest decision and **Enter** to open [connections](#connections) and actions. **Ctrl+T** opens or closes the list of decisions, notes and replies. **?** shows help. In the timeline, **↑ / ↓** follow time and **← / →** move between key decisions.
@@ -401,7 +403,7 @@ Move above the first row or press **Home** to reach sidebar options. Use **← /
 
 ## How it works
 
-- The launcher runs the stock TUI and starts a private local [Codex App Server](https://developers.openai.com/codex/app-server/) for each connection. The startup session picker and the selected chat each initialize their own server. The adapter forwards their traffic over a Unix socket and reserves terminal space with a pseudoterminal. Only use this module if you trust it with the contents of your session.
+- The launcher runs the stock TUI and starts a private local [Codex App Server](https://developers.openai.com/codex/app-server/) for each connection. Once the TUI enters interactive mode, the first server can start during terminal setup. It receives no requests until the TUI connects and exits with the TUI if unused. The picker and the selected chat each get a separate server. The adapter uses a Unix socket and a pseudoterminal. Only use this module if you trust it with the contents of your session.
 - The launcher draws one selectable row at the bottom of the slash menu. The built-in commands keep their default selection. The extra row is available only when the adapter is running. The full command works independently of menu rendering.
 - The main agent gets a small instruction through `additionalContext` and calls a local MCP tool named `record_decision`. It can choose nested groups. It decides whether there are other reasonable approaches without having to list them. The module uses no monitoring agent or semantic parser. Recording depends on the model following the instructions.
 - The launcher registers the MCP tool when it opens a main conversation. That lets you turn tracking on mid-chat. It skips temporary title requests, side conversations and background TUI tasks. The tool checks the thread ID supplied by Codex and rejects calls for other threads or disabled boards. The private server exits at handoff. Use `CODEX_STOCK_ONLY=1` to skip the entire adapter.
@@ -595,4 +597,4 @@ python3 tests/rewind.py bin/codex --resume-with "$other"
 
 These tests inspect model requests for the goal, user rules, review scope, recovered working cards and [rewound prompts](context-selector.md#editing-a-previous-prompt). To start in portable mode, replace `--compose` with `--portable` for continuity and add `--portable` for goal review, reconnect and rewind.
 
-The performance probe compares stock, tracking off and tracking on at 148 × 38. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The graph uses changed rows for navigation. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The private backend also receives the path to its local composition socket.
+The performance probe compares stock Codex, the dormant adapter and active tracking at 148 × 38. The dormant adapter still handles slash commands. After `/decisions off`, stock Codex handles the session. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The graph uses changed rows for navigation. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The private backend also receives the path to its local composition socket.

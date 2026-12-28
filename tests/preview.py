@@ -847,6 +847,10 @@ class GraphPreview(unittest.TestCase):
             self.view.act("pick")
             self.view.select(3)
             self.assertIn("2 keep   0 omit   2 recall", self.screen())
+            self.assertEqual(
+                self.view.context_preview.history_line(compact=True),
+                "2 keep   2 recall",
+            )
             self.assertEqual(self.view.context_preview.summary.order, (3, 6, 1, 2))
             read.assert_not_called()
             self.assertEqual(c.focus, (3,))

@@ -16,7 +16,7 @@ def graph():
 def focus_graph(*keys, command="/decision"):
     count = len(requests)
     send(command)
-    wait_for("↑↓←→ Move")
+    wait_for("Esc Chat")
     graph()
     assert not tui.cursor()[2] and "Ask Codex to do anything" in screen()
     assert len(requests) == count

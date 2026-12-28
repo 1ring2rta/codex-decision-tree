@@ -8,7 +8,36 @@ from canvas import GOLD, PEACH, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, pre
 from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
-from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, pair, prose
+from panel import (
+    ACCENT,
+    BOLD,
+    DIM,
+    RESET,
+    REVIEW,
+    RULE,
+    fit,
+    pair,
+    prose,
+    width as cells,
+)
+
+
+def empty_rows(view, width):
+    """Keep the composer in view until there are cards to show."""
+    board = view.board
+    title = "No active decisions"
+    if board.read_only:
+        hint = board.read_only
+    elif board.can_undo_clear:
+        hint = "Restore with /decisions undo"
+    elif board.organize and view.panel.bridge.has_history:
+        hint = "Send a message to check for earlier choices."
+    else:
+        return [title]
+    row = title + "   ·   " + hint
+    if sum(map(cells, row)) <= width - 4:
+        return [row]
+    return [title, *prose(hint, width - 4)][:5]
 
 
 def names(nodes, width, separator=" ", *, format_id=label):
@@ -317,16 +346,19 @@ class ContextPreview:
             sent,
         )
 
-    def history_line(self):
+    def history_line(self, *, compact=False):
         if not self.native:
             return "Chat only · Full history"
         if self.history_error:
             return "History unavailable"
         if not self.summary.total:
             return "No indexed replies"
-        text = f"{self.summary.total-self.summary.omit} keep   {self.summary.omit} omit"
-        if self.epoch is not None:
-            text += f"   {self.summary.recall} recall"
+        s = self.summary
+        text = f"{s.total-s.omit} keep"
+        if not compact or s.omit:
+            text += f"   {s.omit} omit"
+        if self.epoch is not None and (not compact or s.recall):
+            text += f"   {s.recall} recall"
         return text.replace("   ", " ") if len(text) > 34 else text
 
     def relations(self, view, width, node=None):
@@ -346,7 +378,7 @@ class ContextPreview:
             yield SKY, "Derived from", names(origins, width - 14)
         if derived:
             yield SKY, "Led to", names(derived, width - 8)
-        if n in graph.standalone and not derived:
+        if n in graph.standalone and not derived and len(graph.timeline) > 1:
             yield DIM, "Standalone decision", ""
         lineage = set(origins).union(derived)
         refs = [p for p in refs if p not in lineage]
@@ -499,7 +531,7 @@ class ContextPreview:
     def workspace_title(view, width, enabled):
         ui = view.panel
         title = "  Project graph" if width >= 36 else "Project graph"
-        if view.canvas.overview:
+        if view.canvas.overview and view.graph.timeline:
             mode = view.canvas.map_mode
             title = title + "   " + mode if width >= 48 else mode
         if width <= len(title):
@@ -507,7 +539,8 @@ class ContextPreview:
         size = len(view.graph.timeline)
         counts = []
         if size:
-            counts.append(f"{size} decision" + ("" if size == 1 else "s"))
+            if size > 1:
+                counts.append(f"{size} decisions")
             if view.canvas.overview and view.graph.keys:
                 counts.append(f"{len(view.graph.keys)} key")
             elif not view.canvas.overview and ui.candidates:
@@ -540,7 +573,7 @@ class ContextPreview:
         if enabled:
             self.update(view, workspace=True)
             if self.native and self.summary.total:
-                history = "Replies ≈ " + self.history_line()
+                history = "Replies ≈ " + self.history_line(compact=True)
             elif not self.native or self.history_error:
                 history = self.history_line()
             title = "Context" if self.active else "Preview"
@@ -588,7 +621,9 @@ class ContextPreview:
         view.sync()
         available = max(1, height - max(10, height // 2))
         if not view.graph.timeline:
-            return min(available, 7)
+            return min(available, 2 + len(empty_rows(view, width)))
+        if view.single_card:
+            return min(available, 10)
         if available <= 13:
             return available
         # Round up in pairs so a new card needn't resize the PTY on every turn.
@@ -723,22 +758,11 @@ class ContextPreview:
         def line(style, text):
             return style + fit("  " + text, width) + RESET
 
-        blank = " " * width
         if not view.graph.timeline:
             view.drag = None
             view.visible_rows = 1
-            if view.board.read_only:
-                message = view.board.read_only
-            elif not enabled:
-                message = "Turn on tracking to see decisions in this thread."
-            elif view.board.undo_cutoff is not None:
-                message = "Restore the cleared graph or start fresh in chat."
-            else:
-                message = "As you work, choices Main makes for you will appear here."
-            body = [line(BOLD, "No active decisions")]
-            body.extend(line(DIM, s) for s in prose(message, width - 4))
-            top = max(0, (height - 1 - len(body)) // 2)
-            return ([title] + [blank] * top + body + [blank] * height)[:height]
+            body = [line(DIM, s) for s in empty_rows(view, width)]
+            return ([title] + body + [" " * width] * height)[:height]
 
         if canvas.overview:
             top = [title]
@@ -829,6 +853,8 @@ class ContextPreview:
         slots = max(0, min(height // 3, height - 6 - top, slots))
         if side:
             slots = min(slots, int(bool(extras or canvas.compact)))
+        elif view.single_card:
+            slots = min(slots, len(notes))
         notes = notes[:slots]
         bottom = bool(scroll or slots)
         room = height - 1 - top - bottom - slots

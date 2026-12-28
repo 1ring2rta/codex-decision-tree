@@ -79,6 +79,7 @@ class Terminal:
     def __init__(self, *, graph_native=False):
         self.loop = asyncio.get_running_loop()
         self.done = self.loop.create_future()
+        self.on_interactive = None
         self.master = None
         self.queue = bytearray()
         self.decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
@@ -245,8 +246,7 @@ class Terminal:
                 and not self.panel.dialog
                 and not self.project_size
                 and width >= 67
-                and height >= 23  # A 24-row terminal with a tmux status line.
-                and self.viewport.top >= 12
+                and self.viewport.top >= 10
             )
             if not inline_menu:
                 self.draw_project(height, width)
@@ -569,6 +569,9 @@ class Terminal:
                 if alt:
                     self.child_alt = match[2] == b"h"
                 emit(1, match[0])
+                if self.on_interactive and match[2] == b"h":
+                    ready, self.on_interactive = self.on_interactive, None
+                    ready()
                 offset = match.end()
             data = data[offset:]
         if data:

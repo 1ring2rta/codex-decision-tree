@@ -12,7 +12,7 @@ import termios
 import tty
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 BASE = Path(__file__).resolve().parents[1]
@@ -69,6 +69,13 @@ class TestBoard(unittest.TestCase):
             native_args(["resume", "--last"], board.thread, picker=True),
             ["resume", board.thread],
         )
+        for selector, prompt in (("project-name", "--last"), ("--last", board.thread)):
+            self.assertEqual(
+                native_args(
+                    ["resume", selector, "--", prompt], board.thread, picker=True
+                ),
+                ["resume", board.thread, "--", prompt],
+            )
         self.assertEqual(
             native_args(
                 ["-c", "x=true", "resume", "project-name", "initial message"],
@@ -1345,6 +1352,112 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(
             graph.priorities({1: False, 1500: True, 40: True}), [40, 1500, 1]
         )
+
+
+class TestAppStartup(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from main import app_servers
+
+        self.open = app_servers
+        self.term = Terminal()
+        self.enterContext(patch("terminal.emit"))
+
+    async def test_wait_for_interactive_output_once_even_when_split(self):
+        for mode in (b"\033[?2004h", b"\033[?1049h"):
+            for split in range(len(mode) + 1):
+                term = Terminal()
+                start = term.on_interactive = Mock()
+                term.child_output(b"error: invalid config\r\n\033[?25h\033[6n")
+                term.child_output(mode[:split])
+                if split < len(mode):
+                    start.assert_not_called()
+                term.child_output(mode[split:] + b"\033[?2004h\033[?1049h")
+                start.assert_called_once_with()
+
+    async def test_no_process_for_argument_errors_or_terminal_failures(self):
+        with patch("asyncio.create_subprocess_exec") as start:
+            async with self.open(self.term, ["codex"], {}):
+                self.term.child_output(b"invalid argument\r\n\033[?2004l")
+            start.assert_not_called()
+            self.assertIsNone(self.term.on_interactive)
+
+    async def test_first_socket_claims_prepared_server_and_picker_gets_its_own(self):
+        command = ["codex", "app-server", "--listen", "stdio://", "-c", 'x="y"']
+        env = {"CODEX_DECISIONS_SOCKET": "/private/context.sock"}
+        first, second = Mock(returncode=None), Mock(returncode=None)
+        with patch(
+            "asyncio.create_subprocess_exec", side_effect=[first, second]
+        ) as run:
+            async with self.open(self.term, command, env) as connect:
+                self.term.child_output(b"\033[?2004h")
+                await asyncio.sleep(0)
+                run.assert_awaited_once()
+                self.assertEqual(run.await_args.args, tuple(command))
+                self.assertIs(run.await_args.kwargs["env"], env)
+                first.stdin.write.assert_not_called()
+                self.assertIs(await connect(), first)
+                self.term.child_output(b"\033[?1049h")
+                self.assertIs(await connect(), second)
+            self.assertEqual(run.await_count, 2)
+            # Cleanup of a claimed process belongs to the WebSocket handler.
+            first.stdin.close.assert_not_called()
+            second.stdin.close.assert_not_called()
+
+    async def test_client_without_mode_signal_uses_one_server_per_socket(self):
+        with patch("asyncio.create_subprocess_exec") as start:
+            async with self.open(self.term, ["codex"], {}) as connect:
+                await connect()
+                self.term.child_output(b"\033[?2004h")
+                await connect()
+            self.assertEqual(start.await_count, 2)
+
+    async def test_failed_prepare_still_allows_normal_connection(self):
+        app = Mock(returncode=None)
+        for failure in (OSError(), Mock(returncode=1)):
+            with patch(
+                "asyncio.create_subprocess_exec", side_effect=[failure, app]
+            ) as start:
+                async with self.open(self.term, ["codex"], {}) as connect:
+                    self.term.child_output(b"\033[?2004h")
+                    self.assertIs(await connect(), app)
+                self.assertEqual(start.await_count, 2)
+                app.stdin.write.assert_not_called()
+
+    async def test_exit_during_start_closes_unclaimed_server_without_sending(self):
+        with TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "stdin"
+            program = (
+                "import sys,pathlib; "
+                "pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())"
+            )
+            command = [sys.executable, "-IS", "-c", program, str(receipt)]
+            with self.assertRaisesRegex(RuntimeError, "terminal closed"):
+                async with self.open(self.term, command, {}):
+                    self.term.child_output(b"\033[?2004h")
+                    raise RuntimeError("terminal closed")
+            self.assertEqual(receipt.read_bytes(), b"")
+            self.assertIsNone(self.term.on_interactive)
+
+    async def test_cancelled_client_during_launch_cannot_orphan_the_server(self):
+        ready = asyncio.Event()
+        app = Mock(returncode=None)
+
+        async def launch(*args, **kwargs):
+            await ready.wait()
+            return app
+
+        app.wait = AsyncMock(return_value=0)
+        with patch("asyncio.create_subprocess_exec", launch):
+            async with self.open(self.term, ["codex"], {}) as connect:
+                self.term.child_output(b"\033[?2004h")
+                client = asyncio.create_task(connect())
+                await asyncio.sleep(0)
+                client.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await client
+                ready.set()
+            app.stdin.close.assert_called_once_with()
+            app.stdin.write.assert_not_called()
 
 
 class TestPaint(unittest.IsolatedAsyncioTestCase):

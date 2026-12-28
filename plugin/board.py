@@ -295,6 +295,10 @@ class Board:
         return not (self.rows or self.intents or self.intent_releases)
 
     @property
+    def can_undo_clear(self):
+        return self.undo_cutoff is not None and self.empty
+
+    @property
     def input_version(self):
         """Non-decision inputs can change without an event on the decision."""
         return self.intent_version, self.result_version
@@ -825,7 +829,7 @@ class Board:
             raise ValueError("No clear to undo")
         with self.write(setup=True) as db:
             self.load(db)
-            if not self.empty or self.undo_cutoff is None:
+            if not self.can_undo_clear:
                 raise ValueError("Undo requires a freshly cleared board")
             self.append(db, dict(id=0, cutoff=self.undo_cutoff, high_id=self.high_id))
 

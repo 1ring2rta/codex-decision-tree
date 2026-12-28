@@ -74,6 +74,15 @@ def main():
         check("stock", "resume", one, home=store)
         check("stock", "--no-daemon", "resume", one, home=store)
         check("stock", "-m", "test", "resume", one, "Continue draft", home=store)
+        check("stock", "resume", "--", one.upper(), "--last", home=store)
+        check("stock", "resume", one, "--", "--last", home=store)
+        check("plugin", "resume", "--last", one, home=store)
+        check("plugin", "resume", "--last", "--", one, home=store)
+        check("plugin", "resume", one, "--last", home=store)
+        check("plugin", "resume", "fork", one, home=store)
+        check("plugin", "fork", "resume", one, home=store)
+        check("plugin", "--", "resume", one, home=store)
+        check("plugin", "resume", "--", two, one, home=store)
         check("plugin", "resume", two, home=store)
         for thread, host in [(one, "stock"), (two, "plugin")]:
             check(

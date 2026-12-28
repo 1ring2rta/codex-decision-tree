@@ -2048,12 +2048,40 @@ class Input(unittest.IsolatedAsyncioTestCase):
         t.handle(ESC)
         t.send.assert_called_with(ESC)
 
+    async def test_short_action_menu_keeps_the_composer_and_viewport(self):
+        self.open()
+        t = self.term
+        self.ui.board.record(
+            dict(
+                decisions=[dict(decision="Short title", reason="Why", impact="Effect")]
+            )
+        )
+        self.ui.composer.use([1])
+        with (
+            patch("terminal.emit"),
+            patch("terminal.termios.tcgetwinsize", return_value=(22, 68)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "draw_project") as full,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.focus_graph()
+            for key in (ENTER, DOWN, ESC, ESC):
+                t.handle(key)
+                t.draw()
+                self.assertEqual(t.viewport.top, 10)
+            resize.assert_called_once_with(10, (12, 68))
+            full.assert_not_called()
+            t.send.assert_not_called()
+            self.assertFalse(self.ui.captured)
+
     async def test_menu_completion_and_cursor_follow_explicit_focus(self):
         self.fixture()
         t = self.term
-        with patch("terminal.emit") as emit, patch(
-            "terminal.termios.tcsetwinsize"
-        ) as resize:
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcsetwinsize") as resize,
+        ):
             t.draw_workspace(38, 148)
             t.keys = "/"
             t.consume()
@@ -2095,9 +2123,10 @@ class Input(unittest.IsolatedAsyncioTestCase):
         t.released = True
         for query in (b"\033[c", b"\033[0c", b"\033[>c"):
             for cut in range(len(query) + 1):
-                with self.subTest(query=query, cut=cut), patch(
-                    "terminal.emit"
-                ) as output:
+                with (
+                    self.subTest(query=query, cut=cut),
+                    patch("terminal.emit") as output,
+                ):
                     t.child_output(query[:cut])
                     t.child_output(query[cut:])
                     self.assertEqual(

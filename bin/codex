@@ -40,26 +40,28 @@ if [[ ${CODEX_STOCK_ONLY:-0} == 1 || ! -t 0 || ! -t 1 || -e $base/dist/disabled 
 # Look at the first positional argument, respecting values of global options.
 # Do not consume, reorder or reinterpret arguments forwarded to the stock CLI.
 skip=0
-positional=0
-resume=0
+expect=command
 resume_id=
 home=${CODEX_HOME:-$HOME/.codex}
 for arg in "$@"; do
   if (( skip )); then skip=0; continue; fi
+  if [[ $expect == literal ]]; then resume_id=$arg; break; fi
   case "$arg" in
-    --) break ;;
+    --) [[ $expect == thread ]] || break; expect=literal ;;
+    # With --last even a UUID is the initial prompt.
+    --last) expect=done; resume_id= ;;
     --worktree|--add-dir|--add-dir=*|--remote|--remote=*|--remote-auth-token-env|--remote-auth-token-env=*|--cloud|--env|--env=*|-V|--version|-h|--help)
       builtin_cli "$@" ;;
     -c|--config|--enable|--disable|-m|--model|-i|--image|-C|--cd|-p|--profile|-a|--ask-for-approval|-s|--sandbox|--local-provider)
       skip=1 ;;
     -*) continue ;;
-    resume) if (( ! positional )); then resume=1; fi; continue ;;
-    fork) continue ;;
+    resume) if [[ $expect == command ]]; then expect=thread; else expect=done; fi ;;
     agents|exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|app-server-daemon|remote-control|completion|update|doctor|sandbox|debug|queue|archive|delete|migrate-rollouts|migrate-nfs-db|unarchive|exec-server|features|help|apply|cloud|protocol|stdio-to-uds|command-runner|windows-sandbox-setup)
-      if (( ! positional )); then builtin_cli "$@"; fi ;;
+      if [[ $expect == command ]]; then builtin_cli "$@"; fi
+      expect=done ;;
     *)
-      if (( resume && ! positional )); then resume_id="$arg"; fi
-      positional=1 ;;
+      if [[ $expect == thread ]]; then resume_id=$arg; fi
+      expect=done ;;
   esac
 done
 

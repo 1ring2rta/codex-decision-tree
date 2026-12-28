@@ -171,6 +171,10 @@ class Project:
         self.page = 0
 
     @property
+    def single_card(self):
+        return len(self.graph.timeline) == 1 and not self.parts.items
+
+    @property
     def modal(self):
         return bool(
             self.panel.editing
@@ -265,12 +269,15 @@ class Project:
             if ui.message:
                 hint += "   " + ui.message
             elif self.node:
-                hint += "   ↑↓←→ Move   Enter Actions"
-                if self.canvas.overview and width >= 54:
-                    hint += " · Pixel map"
-                elif width >= 48:
-                    hint += " & zoom"
-            elif self.board.enabled and self.board.undo_cutoff is not None:
+                if not self.single_card:
+                    hint += "   ↑↓←→ Move"
+                hint += "   Enter"
+                if height > 2:
+                    linked = self.canvas.layout.routes.get(self.node)
+                    action = " Connections" if linked else " Actions"
+                    if len(hint + action) + 2 <= width:
+                        hint += action
+            elif self.board.enabled and self.board.can_undo_clear:
                 hint += "   Enter Restore"
         elif ui.message:
             hint = ui.message
@@ -415,7 +422,7 @@ class Project:
                     ui.composer.full = False
                 self.trail.clear()
                 self.start = 0
-                ui.message = "Cleared this thread"
+                ui.message = "Map cleared"
             else:
                 ui.message = "Clear cancelled"
             return
@@ -464,7 +471,7 @@ class Project:
             if not self.board.enabled:
                 ui.command("on")
                 return
-            if self.board.undo_cutoff is not None:
+            if self.board.can_undo_clear:
                 self.undo()
                 return
             key = ESC
@@ -1067,7 +1074,7 @@ class Project:
                     if not self.board.enabled
                     else (
                         "Restore decisions"
-                        if self.board.undo_cutoff is not None
+                        if self.board.can_undo_clear
                         else "Go to chat"
                     )
                 )
@@ -1249,7 +1256,7 @@ class Project:
                 prompt = self.board.read_only
             elif not self.board.enabled:
                 prompt = "Track choices that shape your project. Turning this on sends no message."
-            elif self.board.undo_cutoff is not None:
+            elif self.board.can_undo_clear:
                 prompt = "Restore the cleared map or return to chat to start fresh."
             else:
                 prompt = "Tell Main your goal in chat. Choices Main makes on your behalf will appear here."

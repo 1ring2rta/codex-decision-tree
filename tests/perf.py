@@ -132,5 +132,5 @@ trust_level="trusted"
 if __name__ == "__main__":
     stock = str(pathlib.Path(sys.argv[1]).absolute())
     plugin = str(pathlib.Path(sys.argv[2]).absolute())
-    for kind in ("stock", "off", "on"):
+    for kind in ("stock", "dormant", "on"):
         run(stock if kind == "stock" else plugin, kind, stock)

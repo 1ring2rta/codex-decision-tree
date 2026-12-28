@@ -638,6 +638,8 @@ class Actions:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
             if size > height - 1:
                 title = pair(title, f"{self.picker.index + 1}/{size}", cols)
+            elif not self.parent and not self.neighbors and height < size + 5:
+                title += "   " + " ".join(self.text[:width].split())
             line(TEAL + BOLD, title)
         if height >= size + 5 and (not self.neighbors or self.parent):
             for s in excerpt(preview(self.text, cols), cols, 2):
@@ -650,6 +652,10 @@ class Actions:
             hint_rows = min(3, room - 4)
         if hint_rows:
             room -= hint_rows + 1
+        elif room == size + 1:
+            # A short split can show the action's effect without a divider.
+            hint_rows = 1
+            room -= 1
         spaced = room >= 2 * size - 1
         count = min(size, room)
         for i, (active, prefix, (action, name, _)) in enumerate(
@@ -662,7 +668,8 @@ class Actions:
                 caption = " " + caption[1:]
             line(SELECTED if active and focused else TEXT, caption)
         if hint_rows and focused:
-            line(RULE, "─" * cols)
+            if len(lines) + hint_rows < height:
+                line(RULE, "─" * cols)
             note = self.picker.rows[self.picker.index][2]
             for s in excerpt(list(prose(note, cols)), cols, hint_rows):
                 line(TEAL, s)

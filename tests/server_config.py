@@ -103,7 +103,7 @@ def server_config():
     assert tui.cursor()[2]
     tui.send("/decision")
     tui.wait_for("Esc Chat")
-    tui.wait_for("↑↓←→ Move")
+    tui.wait_for("Enter Actions")
     tui.wait_for("Use CSV only")
     tui.key("Enter")
     tui.wait_for("Explore project")
