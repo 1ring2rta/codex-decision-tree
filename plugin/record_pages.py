@@ -11,7 +11,7 @@ from context_pages import (
     review_window,
     tool_bytes as size,
 )
-from graph import is_key, label, processed, related_links
+from graph import LiveParents, is_key, label, processed, related_links
 
 
 PAGE_BYTES = 8192
@@ -212,12 +212,13 @@ class RecordPages:
             return self
         if self.path is not path:
             self.path = path
+            members = path.members(LiveParents(self.stored))
             self.scoped = RecordPages(
                 self.rows,
                 self.losses,
                 stored=self.stored,
                 repair=self.repair,
-                ids={path.source, *path.nodes}.intersection(self.rows),
+                ids={path.source, *members}.intersection(self.rows),
             )
         return self.scoped
 

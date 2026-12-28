@@ -441,6 +441,8 @@ In the [terminal test](../tests/focused_review.py), D01 changed the split. The u
 
 The preview limits reads and writes for this turn. Use `review_cursor="current"` to recover the scoped ID and read its records with `review_id`. Whole-map reads, detached rules and other reviews remain available outside this turn. Graph edits omit `review_id` on writes. A batch that tries to confirm D06 alongside D02 saves neither. If adopting a replacement report renews the source's review, the new ID keeps the same limit. **Review from D01** opens the full history and remaining work.
 
+Main can confirm D07 first. Its rules still name D07 and its current inputs. If D07 switches to using only D04, the next lookup drops D05, D03 and D02. Any choices still pending there stay in the full review. The same limit applies to later writes and replacement report lookups. The original edit stays available if it still needs confirmation.
+
 In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
 
 ### Inputs from another branch

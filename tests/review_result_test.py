@@ -530,6 +530,27 @@ class ReviewReports(ReviewProject):
         self.assertEqual(self.board.review_losses[sibling], [3])
         self.assertEqual(self.c.work, (self.other,))
 
+    def test_disconnected_input_loses_its_replacement_lookup_mid_review(self):
+        from focused_review_test import launch
+
+        self.accept()
+        self.cite()
+        chart = self.add_choice("Chart", 4, 3)
+        sibling = self.add_choice("Appendix", 1)
+        receipt = self.open_review()
+        self.finish()
+        self.accept(text="Updated household counts")
+        path = self.board.path_review(1, chart)
+        self.assertEqual(path.nodes, (chart, 4, 2))
+        launch(self, path)
+        self.call(dict(self.keep(chart), depends_on=[3]))
+        self.c.project("review", 128000)
+        self.assertEqual(self.call(review_id=receipt)["total"], 0)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.lookup(receipt)
+        self.assertEqual(set(self.board.local_pending(1)), {2, 4, sibling})
+        self.assertEqual(self.board.review_losses[4], [3])
+
     def test_lookup_does_not_credit_a_sibling_or_a_second_review(self):
         self.accept()
         self.cite()

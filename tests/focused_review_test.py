@@ -285,6 +285,54 @@ class Focused(ReviewProject):
         self.assertEqual(seen, sorted(path.nodes))
         self.assertEqual(self.c.work, (6,))
 
+    def test_confirming_the_tip_keeps_the_owners_of_its_current_rules(self):
+        self.seed(dict(quote="Label each series.", nodes=[3, 4, 5]))
+        path, (_, _, before) = self.open_path()
+        self.call(self.keep(4))
+        after = self.c.project("review", 128000)["context"]
+        self.assertEqual(after["user_intent"], before["user_intent"])
+        (rule,) = after["user_intent"]
+        self.assertEqual(rule["nodes"], ["D03", "D04"])
+        self.assertEqual(rule["other_node_count"], 1)
+        self.call(self.keep(2))
+        self.assertEqual(self.call(review_id=path.receipt)["total"], 1)
+
+    def test_relinking_the_tip_leaves_disconnected_choices_in_the_full_review(self):
+        self.save("baseline.py", "score", [2])
+        self.c.use((6,))
+        path, _ = self.open_path()
+        cursor = self.call(review_id=path.receipt)["patch_cursor"]
+        self.call(self.keep(4, depends_on=[3]))
+        self.c.project("review", 128000)
+        (opened,) = self.call(review_cursor="current")["open_reviews"]
+        self.assertEqual(opened["review_count"], 1)
+        remaining = self.call(review_id=path.receipt)
+        self.assertEqual([r["id"] for r in remaining["records"]], [1])
+        self.assertNotIn("patch_cursor", remaining)
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=cursor)
+        seq = self.board.seq
+        update = dict(id=1, revision=2, decision="Use household folds")
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(update, self.keep(2))
+        self.assertEqual(self.board.seq, seq)
+        self.call(update)
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        full = self.board.record(dict(decisions=[], review_id=path.receipt))
+        self.assertEqual([r["id"] for r in full["records"]], [2, 5])
+        self.assertEqual(self.c.work, (6,))
+
+    def test_retiring_the_tip_keeps_only_the_unconfirmed_edit(self):
+        path, _ = self.open_path()
+        self.call(dict(id=4, revision=2, review="retire"))
+        self.c.project("review", 128000)
+        remaining = self.call(review_id=path.receipt)
+        self.assertEqual([r["id"] for r in remaining["records"]], [1])
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(2))
+        self.assertEqual(self.board.local_pending(1), [2, 5])
+
     def test_report_reply_never_belongs_to_the_shared_source_or_a_sibling(self):
         self.begin("edit", (6,))
         self.change()

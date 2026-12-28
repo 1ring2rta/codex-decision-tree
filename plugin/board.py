@@ -999,14 +999,17 @@ class Board:
                 return page.read_results
             # A navigation change can rotate every cursor. Intersect what
             # Main read with what this receipt would still return today.
-            pending = path.pending(self) if path else self.local_pending(source)
-            inputs = review_prerequisites(LiveParents(self.rows), (source, *pending))
+            parents = LiveParents(self.rows)
+            pending = (
+                path.pending(self, parents) if path else self.local_pending(source)
+            )
+            inputs = review_prerequisites(parents, (source, *pending))
             return page.matching_results(
                 self, cited_reports(self, source, pending, inputs)
             )
         return {}
 
-    def replacement_result(self, review, request, reads):
+    def replacement_result(self, review, request, reads, *, path=None):
         """Read one current report without adding it to the review's shared inputs."""
         if (
             not isinstance(request, dict)
@@ -1019,6 +1022,8 @@ class Board:
         number, revision, source = request["id"], request["revision"], request["source"]
         self.refresh()
         self.check_review(self.rows, review)
+        if path and number not in path.members(LiveParents(self.rows)):
+            raise ValueError("Read replacement results only for this review path")
         receipt = review[1]
         row = self.rows.get(number, {})
         if not self.reviews.includes(row, receipt) or not row.get("needs_review"):
@@ -1187,7 +1192,7 @@ class Board:
                     "Use decisions=[], the active review_id and replacement_result alone"
                 )
             return self.replacement_result(
-                review, args["replacement_result"], replacement_reads
+                review, args["replacement_result"], replacement_reads, path=review_path
             )
         if "candidate_page" in args:
             if (
@@ -1559,7 +1564,8 @@ class Board:
                 # Follow that change only for the choices in this preview.
                 source = review_path.source
                 current = set(groups.get(source, ()))
-                visible = [n for n in review_path.nodes if n in current]
+                members = review_path.members(LiveParents(rows))
+                visible = [n for n in members if n in current]
                 if omitted := len(groups) - bool(visible):
                     result["omitted_review_count"] = omitted
                 groups = {source: visible} if visible else {}

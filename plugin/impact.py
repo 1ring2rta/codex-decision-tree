@@ -2,7 +2,7 @@
 
 from itertools import islice
 
-from graph import Graph, tag
+from graph import Graph, LiveParents, tag
 from components import plain
 from context_pages import RECORD_LIMIT
 from keys import ENTER, ESC, scroll
@@ -188,7 +188,8 @@ class Impact(Page):
 
     def pending(self, ui):
         if self.path:
-            return [ui.board.rows[n] for n in self.path.pending(ui.board)]
+            pending = self.path.pending(ui.board, LiveParents(ui.board.rows))
+            return [ui.board.rows[n] for n in pending]
         owner = self.before[0].get("review_owner")
         for_review = []
         for old in self.before:

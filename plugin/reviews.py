@@ -24,10 +24,15 @@ class ReviewPath:
     def distances(self):
         return dict(zip(self.nodes, self.depths))
 
-    def pending(self, board):
+    def members(self, parents):
+        """Keep the original edit but drop inputs disconnected since preview."""
+        live = set(dependency_order(parents, (self.tip,)))
+        return (n for n in self.nodes if n == self.source or n in live)
+
+    def pending(self, board, parents):
         return tuple(
             n
-            for n in self.nodes
+            for n in self.members(parents)
             if board.reviews.includes(board.rows.get(n, {}), self.receipt)
             and not board.selection_rows[n].get("result_hold")
         )
@@ -59,7 +64,7 @@ class ReviewPath:
 
     def check_changes(self, board, changes, parents):
         """Check all writes against the live receipt under the board lock."""
-        allowed = set(self.pending(board))
+        allowed = set(self.pending(board, parents))
         inputs = None
         for n, _, value in changes:
             if n not in allowed:

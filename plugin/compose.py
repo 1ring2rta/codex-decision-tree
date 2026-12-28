@@ -2112,13 +2112,13 @@ class Composer:
                 pass  # A replacement review cannot expand the earlier request.
             else:
                 source = self.review[0]
-                extra = merge_inputs(board.rows[source], board.rows)
-                pending = (
-                    self.review_path.pending(board)
-                    if self.review_path
-                    else board.local_pending(source)
-                )
-                roots = (source, *extra, *pending)
+                if self.review_path:
+                    # Confirming the tip does not remove it or its live inputs
+                    # from the next model request in the same review.
+                    roots = (source, self.review_path.tip)
+                else:
+                    extra = merge_inputs(board.rows[source], board.rows)
+                    roots = (source, *extra, *board.local_pending(source))
         return frozenset(dependency_order(LiveParents(board.rows), roots))
 
     def review_list(self, packet, receipt, *, after=0, budget=REVIEW_BYTES):
@@ -2184,7 +2184,7 @@ class Composer:
         choices = "decision_cursor" not in pages
         if files or rules or choices:
             pending = (
-                self.review_path.pending(board)
+                self.review_path.pending(board, LiveParents(board.rows))
                 if self.review_path
                 else board.local_pending(source)
             )
