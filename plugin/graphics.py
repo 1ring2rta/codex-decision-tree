@@ -257,7 +257,7 @@ class Graphics:
         self.ids = None
         self.rect = self.key = self.focus = self.scene = None
         self.layout = None
-        self.base = self.replay = b""
+        self.base = self.frame = b""
         self.tiles = {}
         self.previous = None
         self.last_frame = 0.0
@@ -477,22 +477,33 @@ class Graphics:
             position(0, r) + b"\033[0m\033[%dX" % w for r in range(top, top + h)
         )
 
-    def clear(self, size=None, *, keep_connection=False):
+    @property
+    def replay(self):
+        """PTY clears must never paint over a menu or the details reader."""
+        return self.frame if self.rect else b""
+
+    def clear(self, size=None, *, keep_connection=False, keep_map=False):
+        # A menu can cover the current map. Drop all motion state and
+        # remove the image from the terminal, including both Kitty layers.
         self.cancel_motion()
-        self.cursor = None
+        self.last_move = self.last_frame = 0.0
+        self.previous = None
         if not keep_connection:
             self.disconnect()
-        if not self.rect:
+        rect, self.rect = self.rect, None
+        ids = self.ids
+        if not keep_map or self.cursor:
+            self.ids = self.key = self.focus = self.scene = self.layout = None
+            self.lanes = None
+            self.base = self.frame = b""
+            self.tiles.clear()
+        self.cursor = None
+        if not rect:
             return b""
-        top, w, h = self.rect
-        self.rect = self.key = self.focus = self.scene = self.layout = None
-        self.base = self.replay = b""
-        self.tiles.clear()
-        self.previous = None
+        top, w, h = rect
         data = b""
-        if self.ids:
-            data = b"".join(b"\033_Ga=d,d=I,i=%d,q=2;\033\\" % n for n in self.ids)
-            self.ids = None
+        if ids:
+            data = b"".join(b"\033_Ga=d,d=I,i=%d,q=2;\033\\" % n for n in ids)
         if size:
             h = min(h, size[0] - top)
             w = min(w, size[1])
@@ -563,7 +574,13 @@ class Graphics:
         if not canvas.geometry:
             pending = bool(enabled and self.waiting)
             probe, self.query = self.query if pending else b"", b""
-            return lines, self.clear(size, keep_connection=pending or covered) + probe
+            return (
+                lines,
+                self.clear(
+                    size, keep_connection=pending or covered, keep_map=view.covers_map
+                )
+                + probe,
+            )
         try:
             return lines, self.update(view)
         except (OSError, ValueError, ImportError, AttributeError, MemoryError):
@@ -602,11 +619,20 @@ class Graphics:
             canvas.review_trace,
         )
         changed = key != self.key
+        # A covered map has no visible rectangle. Validate the client,
+        # viewport and graph before reusing any cached pixels.
+        reveal = self.rect is None and not changed
+        if self.rect is None and self.key is not None and changed:
+            self.clear(keep_connection=True)
         # Long edges can touch nearly every image tile. Keep their geometry
         # in the base layer and highlight them once when the cursor stops.
         quick = protocol == "tmux" and self.moving(focus, changed)
         focus += (quick,)
         if not changed and self.focus == focus:
+            if reveal:
+                self.rect = top, w, h
+                self.last_frame = time.monotonic()
+                return saved(self.erase(top, w, h)) + self.replay
             if protocol == "tmux" and not self.last_frame:
                 self.last_frame = time.monotonic()
                 return self.replay
@@ -632,7 +658,7 @@ class Graphics:
         if self.cursor and not quick:
             # Restore the small moving markers before applying a regular
             # tile delta. A marker can sit outside all the changed tiles.
-            _, self.replay, restore = self.cursor
+            _, self.frame, restore = self.cursor
             cleanup += saved(restore)
             self.cursor = None
             self.previous = None
@@ -652,13 +678,13 @@ class Graphics:
             ink = scene.render(view, box=box).png()
             overlay = position(x, y + top) + kitty(ink, self.ids[1], width, height, 2)
             delta = (self.base if changed else b"") + overlay
-            self.replay = saved(self.base + overlay)
+            self.frame = saved(self.base + overlay)
         else:
             # A quick return (or leaving a hovered node) can reuse the
             # previous frame. Hold at most one extra frame, never a history.
             prior = None if changed else (self.focus, self.tiles, self.replay)
             if self.previous and self.previous[0] == focus:
-                _, tiles, self.replay = self.previous
+                _, tiles, self.frame = self.previous
                 delta = b"".join(
                     data for k, (raw, data) in tiles.items() if raw != self.tiles[k][0]
                 )
@@ -676,7 +702,9 @@ class Graphics:
             self.last_frame = now
             if resume:
                 return cleanup + self.replay
-        return cleanup + saved(delta)
+        # Changing the selection inside Connections can reuse the layout,
+        # but the terminal needs every tile on the way back.
+        return cleanup + (self.replay if reveal else saved(delta))
 
     def move_cursor(self, view):
         """Keep the graph on screen. Transfer only the old and new marker cells."""
@@ -707,7 +735,7 @@ class Graphics:
                 )
         self.cursor = base, neutral, b"".join(restore)
         overlay = b"".join(ink)
-        self.replay = neutral + saved(overlay)
+        self.frame = neutral + saved(overlay)
         return delta + overlay
 
     def image_tiles(self, image, protocol):
@@ -764,5 +792,5 @@ class Graphics:
                 tiles[x, y] = raw, data
                 delta.append(data)
         self.tiles = tiles
-        self.replay = saved(b"".join(data for _, data in tiles.values()))
+        self.frame = saved(b"".join(data for _, data in tiles.values()))
         return b"".join(delta)

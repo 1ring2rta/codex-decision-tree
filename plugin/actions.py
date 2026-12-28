@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import chain, islice
 
 from branch_pages import branches, describe
 from canvas import SELECTED, TEAL, TEXT, preview, excerpt
 from components import label, plain
+from compose import MAX_WORK
 from context_pages import revision
 from context_selector import dependency_order
 from graph import is_key
@@ -230,25 +232,41 @@ class InputTarget:
 class InputOptions:
     """Show key decisions first. Leave the cursor and saved work at their cards."""
 
-    def __init__(self, view, *, also=()):
+    @classmethod
+    def action(cls, view, *, also=()):
+        # Two candidates establish that a picker is useful. Leave the
+        # rest of a long path untouched until the picker actually opens.
+        inputs = view.board.editable_inputs(view.node, also=also)
+        first = tuple(islice(inputs, 2))
+        if not first:
+            return
+        tip = view.node
+        hint = (
+            f"Review the paths to these {len(also)+1} results together."
+            if also
+            else f"Review only the path to {label(tip)}."
+        )
+        if len(first) == 1:
+            node = first[0]
+            target = InputTarget(node, tip, revision(view.board), also)
+            if also:
+                return target, f"Edit shared input {label(node)}", hint
+            scope = f" for {label(tip)}" if view.review_picks else ""
+            return target, f"Edit input {label(node)}{scope}", hint
+        name = "Edit a shared input" if also else "Edit an input"
+        return cls(view, also, chain(first, inputs)), name, hint
+
+    def __init__(self, view, also, inputs):
         self.rows = view.board.rows
         self.version = revision(view.board)
         self.tip = view.node
         self.also = also
         self.keys = view.graph.keys
-        self.inputs = view.board.editable_inputs(self.tip, also=also)
-        self.first = next(self.inputs, None)
-
-    def __bool__(self):
-        return self.first is not None
+        self.inputs = inputs
 
     @cached_property
     def nodes(self):
-        # Opening Connections needs only one editable input. Enumerate and
-        # sort the rest when the user actually opens the input picker.
-        if self.first is None:
-            return []
-        return sorted((self.first, *self.inputs), key=lambda n: (n not in self.keys, n))
+        return sorted(self.inputs, key=lambda n: (n not in self.keys, n))
 
     def __len__(self):
         return len(self.nodes)
@@ -389,14 +407,8 @@ class Actions:
             if not held and (also := view.review_picks):
                 if reviews and (joined := path_option(view.board, node, also=also)):
                     options.append(joined)
-                if shared := InputOptions(view, also=also):
-                    options.append(
-                        (
-                            shared,
-                            "Edit a shared input",
-                            f"Change one prerequisite and review the paths to these {count} results together.",
-                        )
-                    )
+                if shared := InputOptions.action(view, also=also):
+                    options.append(shared)
             focused = (
                 path_option(view.board, node)
                 if reviews and node > 0 and not held
@@ -434,17 +446,11 @@ class Actions:
                             "Mark as Processed. No message.",
                         )
                     )
-        # A map can shrink while it is open. Keep the way back from any
-        # existing view, even when just one card survives.
-        if (
-            not view.timeline
-            and not view.inspect
-            and (not single or view.canvas.overview)
-        ):
+        if zoom := view.zoom_label:
             options.append(
                 (
                     "scale",
-                    "Zoom in" if view.canvas.overview else "Zoom out",
+                    zoom,
                     (
                         "Show cards around this node."
                         if view.canvas.overview
@@ -460,14 +466,8 @@ class Actions:
                         "Check inline image support.",
                     )
                 )
-        if enabled and node > 0 and not held and (inputs := InputOptions(view)):
-            options.append(
-                (
-                    inputs,
-                    "Edit an input",
-                    f"Edit an input on the path to {label(node)}.",
-                )
-            )
+        if enabled and node > 0 and not held and (inputs := InputOptions.action(view)):
+            options.append(inputs)
         if enabled:
             more = [
                 (
@@ -476,15 +476,21 @@ class Actions:
                     "Save a note or file path locally. Nothing is sent.",
                 ),
             ]
-            if not single or view.picks:
+            # Removing the only pick is already covered by Clear selection.
+            if node in view.picks:
+                if len(view.picks) > 1:
+                    more.append(
+                        (
+                            "pick",
+                            "Remove from selection",
+                            f"Stop carrying {label(node)} when you move.",
+                        )
+                    )
+            elif not single and len(view.picks) < MAX_WORK - 1:
                 more.append(
                     (
                         "pick",
-                        (
-                            "Remove from selection"
-                            if node in view.picks
-                            else "Select to combine"
-                        ),
+                        "Select to combine",
                         "Include these cards together when you continue.",
                     )
                 )

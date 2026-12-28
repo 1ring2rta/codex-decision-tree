@@ -190,6 +190,14 @@ class Project:
         )
 
     @property
+    def covers_map(self):
+        return (
+            self.canvas.overview
+            and self.panel.captured
+            and bool(self.menu or self.showing_details)
+        )
+
+    @property
     def modal(self):
         return bool(
             self.panel.editing
@@ -309,6 +317,17 @@ class Project:
                 width,
                 enter=ENTER if self.node else None,
             )
+            # Keep the word Zoom in the same cells in both views.
+            start = width - len("Zoom out") - 2
+            if (
+                self.node
+                and not ui.message
+                and height > 2
+                and start >= len(hint) + 6
+                and (zoom := self.zoom_label)
+            ):
+                hint = hint.ljust(start - 2) + zoom
+                self.controls.append((height - 1, start, start + len(zoom), "scale"))
         elif ui.message:
             hint = ui.message
         else:
@@ -326,6 +345,15 @@ class Project:
         return lines
 
     @property
+    def zoom_label(self):
+        if self.timeline or self.inspect:
+            return None
+        # Keep the way back even if a map shrinks to a single card.
+        if self.canvas.overview:
+            return "Zoom in"
+        return None if self.single_card else "Zoom out"
+
+    @property
     def clickable(self):
         return bool(self.controls or self.bar or self.hits)
 
@@ -340,6 +368,13 @@ class Project:
                 self.controls.append(
                     (height - 1, start, min(start + len(name), width), key)
                 )
+
+    @property
+    def map_current(self):
+        return not self.modal and self.canvas.token == (
+            self.board.seq,
+            self.parts.version,
+        )
 
     @property
     def pointing(self):
@@ -385,9 +420,12 @@ class Project:
         if button == 0 and self.panel.focus:
             for row, left, right, key in self.controls:
                 if row == y and left <= x < right:
-                    if key == "details":
+                    if key in ("details", "scale", "pixels"):
                         self.controls.clear()
-                        self.act("details")
+                        if not self.map_current:
+                            return
+                        self.canvas.hover = None
+                        self.act(key)
                         self.panel.repaint()
                     else:
                         self.panel.key(key)
@@ -406,7 +444,7 @@ class Project:
                     self.panel.message = "Could not open the card"
                 self.panel.repaint()
             return
-        if self.modal or self.canvas.token != (self.board.seq, self.parts.version):
+        if not self.map_current:
             return
         if button == 0 and self.panel.focus:
             for left, right, top, bottom, node in self.hits:
@@ -667,7 +705,7 @@ class Project:
             self.preview_revision += 1
             if self.node in self.picks:
                 del self.picks[self.node]
-            elif len(self.picks) >= 7:
+            elif len(self.picks) >= MAX_WORK - 1:
                 ui.message = "Up to seven selected cards plus the current card"
             else:
                 self.picks[self.node] = None

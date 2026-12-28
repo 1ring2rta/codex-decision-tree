@@ -596,12 +596,14 @@ class ContextPreview:
         return lines
 
     @staticmethod
-    def workspace_title(view, width, enabled):
+    def workspace_title(view, width, enabled, *, interactive):
         ui = view.panel
         title = "  Project graph" if width >= 36 else "Project graph"
         if view.canvas.overview and view.graph.timeline:
             mode = view.canvas.map_mode
             title = title + "   " + mode if width >= 48 else mode
+            if interactive and enabled and width >= len(title):
+                view.controls.append((0, len(title) - len(mode), len(title), "pixels"))
         if width <= len(title):
             return ACCENT + fit(title, width) + RESET
         size = len(view.graph.timeline)
@@ -627,7 +629,7 @@ class ContextPreview:
         while counts and len("   " + "  ·  ".join(counts)) > available:
             counts.pop(0)
         stats = "   " + "  ·  ".join(counts) if counts else ""
-        if enabled and work and ui.focus and view.prompt_selection():
+        if enabled and work and interactive and view.prompt_selection():
             if len(stats) + 2 <= available:
                 work = "↩ " + work
             view.hits.append((width - len(work) - 1, width - 1, 0, 1, None))
@@ -823,6 +825,31 @@ class ContextPreview:
             for i, (a, b) in enumerate(zip(drawing, details))
         ]
 
+    def workspace_notes(self, view, width, enabled, side, show_context):
+        ui = view.panel
+        if enabled and (source := view.graph.review_sources.get(view.number)):
+            origin = view.board.rows[source]
+            value = origin["value"]
+            caption = value.get("title") or value["decision"]
+            if source in ui.held:
+                caption = "Original working directory"
+            elif origin.get("needs_review"):
+                caption = "Also awaiting review"
+            yield REVIEW, f"Review from {label(source)}   " + caption
+        if view.node > 0 and (receipt := ui.review_status(view.node)):
+            yield TEAL, "Review   " + receipt
+        if view.picks:
+            yield PURPLE, "◆ Selected   " + names(view.picks, width - 16, " + ")
+        if not side:
+            yield from self.workspace_context(view, width - 4, show_context)
+        if routes := view.routes_by_id.get(view.node):
+            titles = "   ".join(name for name, _ in routes[:2])
+            if len(routes) > 2:
+                titles += f"   +{len(routes)-2}"
+            yield SKY, "Alternatives   " + titles
+        if view.board.organize:
+            yield DIM, "Main will organize existing choices on the next turn."
+
     def workspace(self, view, height, width, *, split=False):
         """Render just the browsing surface, above the native composer."""
         ui, canvas = view.panel, view.canvas
@@ -834,7 +861,9 @@ class ContextPreview:
             canvas.points = {}
         if height < 1 or width < 1:
             return [""] * max(0, height)
-        title = self.workspace_title(view, width, enabled)
+        title = self.workspace_title(
+            view, width, enabled, interactive=height > 1 and ui.focus and ui.captured
+        )
         if height == 1:
             return [title]
 
@@ -896,31 +925,6 @@ class ContextPreview:
                 canvas.slide(view, last, columns, opening=True)
                 columns, _ = canvas.prepare(view, map_width, workspace=True)
 
-        notes = []
-        if enabled and (source := view.graph.review_sources.get(view.number)):
-            origin = view.board.rows[source]
-            value = origin["value"]
-            caption = value.get("title") or value["decision"]
-            if source in ui.held:
-                caption = "Original working directory"
-            elif origin.get("needs_review"):
-                caption = "Also awaiting review"
-            notes.append((REVIEW, f"Review from {label(source)}   " + caption))
-        if view.node > 0 and (receipt := ui.review_status(view.node)):
-            notes.append((TEAL, "Review   " + receipt))
-        if view.picks:
-            notes.append(
-                (PURPLE, "◆ Selected   " + names(view.picks, width - 16, " + "))
-            )
-        if not side:
-            notes.extend(self.workspace_context(view, width - 4, show_context))
-        if routes := view.routes_by_id.get(view.node):
-            titles = "   ".join(name for name, _ in routes[:2])
-            if len(routes) > 2:
-                titles += f"   +{len(routes)-2}"
-            notes.append((SKY, "Alternatives   " + titles))
-        if view.board.organize:
-            notes.append((DIM, "Main will organize existing choices on the next turn."))
         # Reserve one row of cards even when a resize leaves very little room.
         scroll = columns < canvas.layout.width and map_width >= 8 and height >= 5
         top = height >= 13
@@ -936,9 +940,12 @@ class ContextPreview:
         slots = max(0, min(height // 3, height - 6 - top, slots))
         if side:
             slots = min(slots, int(bool(extras)))
-        elif view.single_card:
+        # A short split can leave no visible context line. Don't plan a
+        # model request just to discard it behind the selection or review.
+        rows = self.workspace_notes(view, width, enabled, side, show_context)
+        notes = list(islice(rows, slots))
+        if view.single_card and not side:
             slots = min(slots, len(notes))
-        notes = notes[:slots]
         bottom = bool(scroll or slots)
         room = height - 1 - top - bottom - slots
         canvas.offset = 1 + top

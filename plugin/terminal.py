@@ -216,7 +216,7 @@ class Terminal:
             self.handoff_timer = self.loop.call_later(0.18, self.try_stock)
         height, width = termios.tcgetwinsize(0)
         if height < 3 or width < 12:
-            if self.graphics.rect or self.graphics.connection:
+            if self.graphics.scene or self.graphics.connection:
                 emit(1, self.graphics.clear((height, width)))
                 self.paint = b""
                 self.lines = []
@@ -347,10 +347,13 @@ class Terminal:
         self.overlay = False
         self.hint = ""
         if self.size != size or self.viewport.top != top:
-            self.present(
-                self.graphics.clear((height, width)) + self.viewport.resize(top, child),
-                b"",
+            # Returning from a full-screen menu can require a child resize
+            # even though the map has exactly the same dimensions.
+            clear = self.graphics.clear(
+                (height, width),
+                keep_map=view.canvas.overview and not self.graphics.rect,
             )
+            self.present(clear + self.viewport.resize(top, child), b"")
             self.lines = []
             self.size = size
             self.completion = Completion(workspace=True)
@@ -444,9 +447,11 @@ class Terminal:
         if self.notice_timer:
             self.notice_timer.cancel()
             self.notice_timer = None
+        view = self.panel.project
         prefix = b""
+        if self.project_size != (height, width):
+            prefix = self.graphics.clear((height, width), keep_map=view.covers_map)
         if self.project_size is None:
-            prefix += self.graphics.clear((height, width))
             self.paint = b""
             self.graph_cursor_hidden = False
             # Save the normal terminal including scrollback. A child using
@@ -466,8 +471,7 @@ class Terminal:
                 termios.tcsetwinsize(self.master, (rows, self.size[1]))
             self.project_size = height, width
             self.project_lines = []
-            prefix += self.graphics.clear((height, width)) + b"\033[2J"
-        view = self.panel.project
+            prefix += b"\033[2J"
         lines, pixels = self.draw_map(
             view, (height, width), view.render, height, width - 1
         )
@@ -491,7 +495,9 @@ class Terminal:
     def close_project(self):
         emit(
             1,
-            self.graphics.clear()
+            self.graphics.clear(
+                keep_map=self.panel.workspace and not self.graphics.rect
+            )
             + self.mouse_mode(False)
             + b"\033[0m\033[?25h"
             + (b"\033[?1049l" if self.own_alt else b"\033[2J"),
@@ -590,7 +596,7 @@ class Terminal:
             return
         self.released = True
         self.graph_keyboard(False)
-        if self.graphics.rect or self.graphics.connection:
+        if self.graphics.scene or self.graphics.connection:
             emit(1, self.graphics.clear())
         self.frame_cursor = None
         if self.graph_cursor_hidden:
@@ -1101,7 +1107,7 @@ class Terminal:
             try:
                 self.graph_keyboard(False)
                 if self.child_alt:
-                    if self.graphics.rect:
+                    if self.graphics.scene:
                         emit(1, self.graphics.clear())
                     if self.viewport.top:
                         emit(1, self.viewport.release(inline=False))

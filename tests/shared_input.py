@@ -107,7 +107,7 @@ def run():
         if p != settings
     ]
     focus_graph(command="/decision D02+D03")
-    tui.choose("Edit a shared input", "D01")
+    tui.choose("Edit shared input D01")
     start = len(tui.requests)
     tui.send(project.EDIT)
     tui.wait_for("2 to review · 1 left for later")

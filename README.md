@@ -39,13 +39,13 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
 | Run `/decision D52+D42` | Open two results together. Choose **Edit a shared input** to change a choice behind both. |
 | Press Enter or click **Enter Connections** | See [inputs on the left and results on the right](docs/guide.md#connections). Click a neighbor to center it, or choose a numbered action. **Esc Map** takes you back. |
-| Choose **Enter → Zoom out** | See inputs in teal and results in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
+| Click **Zoom out** or choose **Enter → Zoom out** | Hover to inspect, click to select. Teal marks inputs and orange marks results. **Zoom in** restores cards. |
 | Press Esc in the graph | Return to chat and keep the preview for your next input. |
 | Click **↩ Working** or choose **Enter → More actions → Cancel preview** | Discard the preview and return to all current working branches. |
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
 | Type `/decisions off` | Hand this thread back to the official CLI. Other sessions keep their settings. |
 
-The map updates in place. **Nodes only** keeps the same positions and inspector. In VS Code with tmux, choose **Enter → [Pixel map](docs/guide.md#terminal-images) → Allow live map** to try inline connections.
+Click **Nodes only** or **Pixel map** in the header to check [image support](docs/guide.md#terminal-images). In VS Code with tmux, choose **Allow live map** to try inline connections.
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 

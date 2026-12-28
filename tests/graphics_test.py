@@ -712,6 +712,115 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.draw(89, 246)
         self.assertIsNot(g.scene.nodes, nodes)
 
+    async def test_connections_cover_one_frame_and_release_tmux_before_reuse(self):
+        g = self.large_live_map()
+        scene, frame = g.scene, g.replay
+        self.open.reset_mock()
+        self.close.reset_mock()
+        self.ui.key(ENTER)
+        self.assertIn(b"Connections", self.draw(89, 246))
+        self.close.assert_called_once()
+        self.assertFalse(g.connection or g.rect or g.replay or g.previous)
+        self.assertIs(g.scene, scene)
+        self.assertNotIn(b"1337;File=", self.t.paint)
+        self.emit.reset_mock()
+        self.t.child_output(b"\033[2J")
+        self.assertNotIn(b"1337;File=", self.emit.call_args.args[1])
+        with (
+            patch("graphics.PixelMap", side_effect=AssertionError),
+            patch.object(scene, "render", side_effect=AssertionError),
+        ):
+            self.ui.key(ESC)
+            self.assertIn(frame, self.draw(89, 246))
+            self.open.assert_called_once()
+            self.assertEqual(self.draw(89, 246), b"")
+            self.v.act("details")
+            self.draw(89, 246)
+            self.assertFalse(g.rect or g.replay or g.connection)
+            self.ui.key(ESC)
+            self.assertIn(frame, self.draw(89, 246))
+        self.v.act("scale")
+        self.draw(89, 246)
+        self.assertFalse(g.frame or g.scene or g.tiles or g.layout or g.lanes)
+
+    async def test_change_client_while_covered_requires_a_new_confirmation(self):
+        g = self.large_live_map()
+        old = g.scene
+        self.ui.key(ENTER)
+        self.draw(89, 246)
+        self.open.return_value = (74, 246, 90, 89)
+        self.ui.key(ESC)
+        pending = self.draw(89, 246)
+        self.assertIn(b"[?2;1;0S", pending)
+        self.assertNotIn(b"1337;File=", pending)
+        self.assertFalse(g.scene or g.frame)
+        self.t.handle("\033[?2;0;2091;1440S")
+        self.assertIn(b"1337;File=", self.draw(89, 246))
+        self.assertIsNot(g.scene, old)
+
+    async def test_hop_inside_connections_restores_every_tile_for_the_new_focus(self):
+        g, v = self.large_live_map(), self.v
+        self.assertGreater(len(g.tiles), 1)
+        scene, original = g.scene, g.replay
+        self.ui.key(ENTER)
+        self.draw(89, 246)
+        v.open_neighbor(101)
+        self.draw(89, 246)
+        self.ui.key(ESC)
+        data = self.draw(89, 246)
+        self.assertEqual(g.focus[:2], (101, 101))
+        self.assertIs(g.scene, scene)
+        self.assertNotEqual(original, g.replay)
+        self.assertIn(g.replay, data)
+        returned = self.t.paint
+        g.clear()
+        self.draw(89, 246)
+        self.assertEqual(self.t.paint, returned)
+
+    async def test_revision_and_resize_while_reading_drop_the_previous_kitty_layers(
+        self,
+    ):
+        self.require_cairo()
+        g = self.t.graphics
+        self.draw()
+        for resize in (False, True):
+            scene = g.scene
+            self.v.act("details")
+            self.assertEqual(self.draw().count(b"a=d,d=I,"), 2)
+            self.assertNotIn(b"\033_G", self.t.paint)
+            if not resize:
+                self.v.board.change(self.v.board.rows[1], key_override=True)
+            self.ui.key(ESC)
+            data = self.draw(36, 144 if resize else 130)
+            self.assertIsNot(g.scene, scene)
+            self.assertEqual(len(kitty_images(data)), 2)
+        self.ui.key(ENTER)
+        self.draw(36, 144)
+        self.assertTrue(g.frame)
+        self.t.release_display(inline=True)
+        self.assertFalse(g.scene or g.frame or g.ids or g.layout)
+
+    async def test_cached_map_survives_full_screen_menu_in_a_short_terminal(self):
+        self.require_cairo()
+        t, g = self.t, self.t.graphics
+        with (
+            patch.object(t, "master", 1),
+            patch("terminal.termios.tcgetwinsize", return_value=(18, 90)),
+            patch.object(t, "repaint"),
+        ):
+            t.draw()
+            frame = g.replay
+            self.assertTrue(frame)
+            t.handle(ENTER)
+            t.draw()
+            self.assertTrue(t.project_size)
+            self.assertFalse(g.rect or g.replay)
+            t.handle(ESC)
+            with patch("graphics.PixelMap", side_effect=AssertionError):
+                t.draw()
+            self.assertIsNone(t.project_size)
+            self.assertEqual(frame, g.replay)
+
     async def test_switch_returns_the_cached_bitmap_once_after_checking_the_client(
         self,
     ):
@@ -784,7 +893,11 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.draw(89, 246)
         self.assertTrue(timer.cancelled())
         self.assertIsNone(g.cursor)
-        self.assertFalse(g.replay)
+        self.assertFalse(g.replay or g.frame or g.scene)
+        self.ui.key(ESC)
+        self.assertIn(b"1337;File=", self.draw(89, 246))
+        self.assertEqual(g.focus[:2], (100, 100))
+        self.assertEqual(g.image_tiles(g.scene.render(self.v), "tmux"), b"")
 
     async def test_connections_leave_the_chat_and_its_window_size_in_place(self):
         t = self.t

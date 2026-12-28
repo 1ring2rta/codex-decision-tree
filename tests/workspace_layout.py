@@ -664,6 +664,67 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIsNone(ui.edit_tip)
         self.assertEqual(ui.target, 3)
 
+    def test_more_offers_only_distinct_possible_selection_changes(self):
+        self.fork()
+        v = self.view
+        self.ui.focus = True
+        v.select(2)
+
+        def actions(picks):
+            v.picks = dict.fromkeys(picks)
+            self.ui.key(ENTER)
+            self.choose_action("More actions")
+            found = [
+                title
+                for action, title, _ in v.menu.picker.rows
+                if action in ("pick", "unpick_all")
+            ]
+            self.ui.key(ESC)
+            self.ui.key(ESC)
+            return found
+
+        self.assertEqual(actions((2,)), ["Clear selection"])
+        self.assertEqual(actions((2, 4)), ["Remove from selection", "Clear selection"])
+        self.assertEqual(actions((4,)), ["Select to combine", "Clear selection"])
+        with patch("actions.MAX_WORK", 3):
+            self.assertEqual(actions((3, 4)), ["Clear selection"])
+
+    def test_only_input_opens_directly_for_one_or_both_selected_results(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.command("D02+D03")
+        before = v.prompt_selection(), self.composer.work, self.board.seq
+        for shared in (True, False):
+            ui.key(ENTER)
+            caption = "Edit shared input D01" if shared else "Edit input D01 for D02"
+            text = self.screen(18, 125)
+            self.assertIn(caption, text)
+            self.assertNotIn(caption + " ›", text)
+            if shared:
+                v.mouse(0, *self.point(caption), False)
+            else:
+                self.choose_action(caption)
+            self.assertFalse(v.menu)
+            self.assertEqual((ui.target, ui.edit_tip), (1, 2))
+            self.assertEqual(ui.edit_also, (3,) if shared else ())
+            self.assertIn("> D01 Split by participant.", "".join(v.render(22, 110)))
+            ui.key(ESC)
+            self.assertEqual(
+                before, (v.prompt_selection(), self.composer.work, self.board.seq)
+            )
+            self.assertFalse(ui.bridge.writer)
+
+    def test_only_input_rechecks_the_selection_before_opening(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.command("D02+D03")
+        ui.key(ENTER)
+        v.picks.clear()
+        self.choose_action("Edit shared input D01")
+        self.assertIn("Inputs changed", ui.message)
+        self.assertIsNone(ui.editing)
+        self.assertFalse(ui.bridge.writer)
+
     def test_old_menu_cannot_edit_a_different_prerequisite(self):
         self.fork()
         b, ui, v = self.board, self.ui, self.view
@@ -1544,6 +1605,83 @@ class WorkspaceLayout(unittest.TestCase):
         text = self.screen(height(v, 24, 38), 38)
         self.assertIn(b.read_only, " ".join(text.split()))
         self.assertNotIn("Restore", text)
+
+    def test_hidden_context_does_not_consult_history_or_plan_the_selection(self):
+        self.fork()
+        self.ui.focus = True
+        self.view.select(2)
+        with (
+            patch.object(
+                self.composer, "request_history", wraps=self.composer.request_history
+            ) as history,
+            patch.object(self.composer, "plan", wraps=self.composer.plan) as plan,
+        ):
+            self.screen(7, 80)
+            self.view.act("pick")
+            self.view.select(3)
+            self.assertIn("Selected", self.screen(8, 80))
+            history.assert_not_called()
+            plan.assert_not_called()
+            self.assertIn("Preview", self.screen(13, 80))
+            history.assert_called_once()
+            plan.assert_called_once()
+            self.assertEqual(plan.call_args.args[0], (3, 2))
+
+    def test_zoom_clicks_preserve_chat_work_selection_and_keyboard_navigation(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        v.select(2)
+        ui.focus = True
+        state = v.prompt_selection(), self.composer.work, self.board.seq
+        x, y = self.point("Zoom out", 12, 79)
+        v.mouse(0, x + 7, y, False)
+        # A repeated click before the next frame cannot undo the change.
+        v.mouse(0, x + 7, y, False)
+        self.assertTrue(v.canvas.overview)
+        v.mouse(0, *self.point("Nodes only", 12, 79), False)
+        self.assertIs(ui.dialog.canvas, v.canvas)
+        self.assertFalse(v.canvas.tmux_images)
+        ui.key(ESC)
+        self.assertEqual(self.point("Zoom in", 12, 79), (x, y))
+        v.mouse(0, x, y, False)
+        self.assertFalse(v.canvas.overview)
+        self.assertEqual(
+            state, (v.prompt_selection(), self.composer.work, self.board.seq)
+        )
+        self.assertFalse(ui.bridge.writer)
+        self.assertNotIn("Zoom", self.screen(12, 40))
+        self.assertNotIn("scale", {c[-1] for c in v.controls})
+        ui.key(ENTER)
+        self.choose_action("Zoom out")
+        self.assertTrue(v.canvas.overview)
+        ui.key(ESC)
+        self.assertFalse(ui.captured)
+        self.assertNotIn("Zoom", self.screen(12, 79))
+        self.assertFalse(v.controls)
+        self.assertEqual(
+            state, (v.prompt_selection(), self.composer.work, self.board.seq)
+        )
+
+    def test_zoom_targets_only_cover_complete_visible_labels(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(2)
+        for _ in range(2):
+            for h in (1, 2, 3, 12):
+                for w in (12, 31, 47, 48, 50, 55, 56, 60, 79):
+                    lines = self.screen(h, w).splitlines()
+                    labels = {k: lines[r][a:b] for r, a, b, k in v.controls}
+                    self.assertEqual("scale" in labels, v.zoom_label in lines[-1])
+                    self.assertEqual("pixels" in labels, v.canvas.map_mode in lines[0])
+                    if "scale" in labels:
+                        self.assertEqual(labels["scale"], v.zoom_label)
+                    if "pixels" in labels:
+                        self.assertEqual(labels["pixels"], v.canvas.map_mode)
+            v.act("scale")
+        ui.message = "Zoom out is unavailable"
+        self.screen(12, 79)
+        self.assertNotIn("scale", {c[-1] for c in v.controls})
 
     def test_connections_hint_is_the_same_on_cards_and_maps(self):
         self.fork()

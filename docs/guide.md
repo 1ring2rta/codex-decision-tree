@@ -8,7 +8,7 @@ Start a new project with `bin/codex-decision-tree` or enter `/decisions on` in t
 
 Run `/decision` to focus the graph. Click a card or use the arrows to preview it. Press **Enter** or click **Enter Connections** to see its [neighbors](#connections) and actions. Press **Esc** or click **Esc Chat** on the map to keep the preview for your next instruction. A Codex approval or question takes priority until you answer.
 
-For a large project, choose **Enter → Zoom out**. Read one decision at a time on the right. **Enter → Zoom in** brings back the cards. If you know the number, type `/decision D52` in chat to go straight there.
+Click **Zoom out** at the bottom right to see the map. Read the selected decision on the right. **Zoom in** restores the cards. Both actions are in the **Enter** menu on narrow screens. To jump to a card, type `/decision D52` in chat.
 
 The main agent records a decision only when you left a choice open and another reasonable approach would materially change the direction of the project or what you receive. For example, a request for a notebook app could lead to a private offline notebook or a shared workspace. If you requested an offline notebook, that constraint is already settled. Clarification questions, routine implementation details, progress and results stay in chat. A task can finish with no decisions to review.
 
@@ -125,9 +125,9 @@ If an early choice keeps getting left out of a long request, open its actions an
 
 ### Zoom and navigation
 
-With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to see direct inputs in teal and downstream decisions in orange. On a **Pixel map**, dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
+With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to see direct inputs in teal and downstream decisions in orange. On a **Pixel map**, dashed blue lines show where work started. Read the choice and the matching card numbers on the right. **Enter → Zoom in** returns to the cards. Each view remembers its scroll position.
 
-**Nodes only** keeps the node positions, colors and inspector when the terminal cannot confirm image support. Cards and **Nodes only** leave out connecting lines. Choose **Enter → [Pixel map](#terminal-images)** to check support or enable live images in a VS Code terminal running tmux.
+**Nodes only** keeps the positions, colors and inspector when the terminal cannot confirm image support. Cards and **Nodes only** omit connecting lines. Click **Nodes only** or **Pixel map** in the header, or choose **Enter → [Pixel map](#terminal-images)** to check support.
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
@@ -264,11 +264,11 @@ After you [return to native mode](context-selector.md#switching-between-portable
 
 ### Edit and review
 
-To change an earlier choice from the result you need, select the result and choose **Enter → Edit an input**. The list shows available prerequisites, with key decisions first. Pick one, edit it and press **Enter** to preview the path. **Esc** returns to the draft. A second **Enter** sends the correction and this path together.
+Select the result and press **Enter**. If only one prerequisite can change, **Edit input D01** opens that card directly. Otherwise **Edit an input** lists the choices with key decisions first. Write the change and press **Enter** to preview the path. **Esc** returns to the draft. A second **Enter** sends the correction and the path together.
 
 The change applies to the shared decision. All affected branches are flagged, including those outside the preview. For this turn, Main can resolve only the correction and the listed checks. If another edit already owns the result, it stays read-only. Your saved working position stays put. To check every affected branch together, choose **Edit decision** directly on the earlier card.
 
-For two reports, type `/decision D52+D42`. You can also choose **More actions → Select to combine** on one report and move to the other. Choose **Edit a shared input** to see choices that feed every selected result. The preview counts a shared check once. Press **Esc** to return to your draft, or **Enter** to send the edit. **Edit an input** still targets the current card alone.
+For two reports, type `/decision D52+D42` or choose **More actions → Select to combine** on one report and move to the other. **Edit a shared input** lists choices behind both reports. If they share just one editable choice, **Edit shared input D01** opens it directly. Shared checks count once. The separate **Edit an input** action reviews only the path to the current card.
 
 Already made the change? Choose **Review selected paths**. If several edits affect all the selected results, choose one. A result you already checked stays visible as a reference. Other pending branches keep their place in the original review. A selection can contain up to eight cards. The shared review actions appear only for decisions with a common input or review.
 
