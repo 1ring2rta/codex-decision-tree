@@ -1425,6 +1425,17 @@ class Requests(unittest.TestCase):
         pages = list(self.pages(data, "review_cursor"))
         self.assertGreater(len(pages), 1)
         self.assertEqual(pages[0]["pending_total"], 32)
+        self.assertEqual(
+            [item for page in pages for item in page.get("review_changes", [])],
+            [
+                dict(
+                    id="D01",
+                    revision=2,
+                    previous_revision=1,
+                    previous_decision="Split by window",
+                )
+            ],
+        )
         pending = [item for page in pages for item in page["pending"]]
         self.assertEqual(
             [r["id"] for r in pending], [f"D{n:02}" for n in range(2, 35) if n != 4]
@@ -1433,6 +1444,112 @@ class Requests(unittest.TestCase):
         self.assertTrue(
             all(r["review_from"] == "D01" and "decision" not in r for r in pending)
         )
+
+    def test_only_a_history_read_distinguishes_two_earlier_split_policies(self):
+        def inspect(previous, mode):
+            b = Board(self.home, str(uuid4()))
+            b.toggle(True)
+            b.record(
+                dict(
+                    decisions=[
+                        choice(previous),
+                        choice("Publish class counts", 1),
+                        choice("Round the scores", 1),
+                        choice("Plot the scores", 3),
+                    ]
+                )
+            )
+            Composer(b).use([2])
+            b.record(
+                dict(decisions=[dict(choice("Hold out people"), id=1, revision=1)]),
+                turn="change",
+            )
+            b.record(
+                dict(decisions=[dict(id=n, revision=2, review="keep") for n in (3, 4)])
+            )
+            b = Board(self.home, b.thread)
+            c = Composer(b)
+            before = b.db.read_bytes()
+            with patch.object(b, "review_change", wraps=b.review_change) as history:
+                if mode == "native":
+                    plan = c.project("later", 8192, 1)["context"]
+                    pages = c.native_pages
+                else:
+                    plan, pages = c.portable_selection(c.work)
+                history.assert_not_called()
+                args = dict(decisions=[], review_cursor=plan["review_cursor"])
+                page = b.record(args, context_pages=pages)
+                history.assert_called_once_with(1)
+            self.assertNotIn("review_id", page)
+            self.assertNotIn("plot", str(page).lower())
+            self.assertFalse(b.receipts)
+            self.assertEqual(b.db.read_bytes(), before)
+            self.assertEqual(c.work, (2,))
+            self.assertEqual(page["pending_total"], 1)
+            self.assertEqual(
+                page["review_changes"],
+                [
+                    dict(
+                        id="D01",
+                        revision=2,
+                        previous_revision=1,
+                        previous_decision=previous,
+                    )
+                ],
+            )
+            return {k: v for k, v in plan.items() if k != "review_cursor"}, page[
+                "pending"
+            ]
+
+        for mode in ("native", "portable"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    inspect("Split by device", mode), inspect("Split by window", mode)
+                )
+
+    def test_review_changes_use_the_first_write_of_the_live_batch(self):
+        b = self.b
+        b.record(
+            dict(
+                decisions=[
+                    dict(choice("Private draft"), id=1, revision=1),
+                    dict(choice("Split by session"), id=1, revision=2),
+                    dict(choice("Normalize features"), id=4, revision=1),
+                ]
+            ),
+            turn="first",
+        )
+        b.change(b.rows[1], key_override=True)
+        self.c.use([5])
+        packet = self.c.project("before", 8192)["context"]
+        (page,) = self.pages(packet, "review_cursor")
+        self.assertEqual(
+            page["review_changes"],
+            [
+                dict(
+                    id="D01",
+                    revision=4,
+                    previous_revision=1,
+                    previous_decision="Split by window",
+                ),
+                dict(
+                    id="D04",
+                    revision=2,
+                    previous_revision=1,
+                    previous_decision="Retain features",
+                ),
+            ],
+        )
+        self.assertNotIn("Private draft", packed(page))
+        b.correct(b.rows[1], "Use a household split")
+        with self.assertRaisesRegex(ValueError, "map changed"):
+            next(self.pages(packet, "review_cursor"))
+        current = self.c.project("before", 8192)["context"]
+        (page,) = self.pages(current, "review_cursor")
+        self.assertEqual(
+            page["review_changes"][0]["previous_decision"], "Split by session"
+        )
+        self.assertNotIn("Split by window", packed(page))
 
     def test_review_pages_never_extend_a_rewired_selection(self):
         b, c = self.b, self.c
@@ -1445,6 +1562,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(page["pending_total"], 1)
         self.assertEqual(page["pending"][0]["depends_on"], ["D04"])
         self.assertNotIn("review_from", page["pending"][0])
+        self.assertNotIn("review_changes", page)
         self.assertNotIn("D01", packed([selected, page]))
         self.assertNotIn("Assign folds", packed([selected, page]))
         self.assertNotIn("Assign whole families", packed([selected, page]))
@@ -1551,6 +1669,75 @@ class Requests(unittest.TestCase):
             for p in group["depends_on"]
         ]
         self.assertEqual(edges, [f"D{n:02}" for n in range(1, 306)])
+
+    def test_long_earlier_edits_share_a_cursor_with_large_pending_inputs(self):
+        b = self.b
+        original = "<>" * 600
+        b.correct(b.rows[5], original)
+        b.change(b.rows[5], correction=None)
+        b.correct(b.rows[1], ">" * 1200)
+        b.change(b.rows[1], correction=None)
+        b.correct(b.rows[1], "Split by participant")
+        self.c.use([5])
+        packet = self.c.project("return", 8192)["context"]
+        pages = list(self.pages(packet, "review_cursor"))
+        for page in pages:
+            self.assertLessEqual(max(tool_bytes(page), projected_bytes(page)), 8192)
+        self.assertEqual(
+            [
+                entry["previous_decision"]
+                for page in pages
+                for entry in page.get("review_changes", ())
+            ],
+            [">" * 1200],
+        )
+        (tip,) = [r for page in pages for r in page["pending"] if r["id"] == "D05"]
+        self.assertEqual(tip["previous_decision"], original)
+        self.assertEqual(
+            [r for page in pages for r in page.get("more_dependencies", ())],
+            [dict(id="D05", depends_on=["D03", "D04"])],
+        )
+
+    def test_full_length_history_and_large_input_changes_fit_on_one_page(self):
+        b, c = self.b, self.c
+        ids = list(range(10**18, 10**18 + 48))
+        with b.write() as db:
+            for n in ids:
+                b.append(db, dict(b.rows[4], id=n))
+            b.append(
+                db,
+                dict(b.rows[3], value=dict(b.rows[3]["value"], depends_on=[1, *ids])),
+            )
+        b.correct(b.rows[1], "Reassign the participants")
+        c.use([3])
+        plan = c.project("compare", 8192)["context"]
+        inputs = {
+            key: ids[i : i + 8]
+            for i, key in enumerate(
+                (
+                    "added",
+                    "removed",
+                    "added_results",
+                    "removed_results",
+                    "replaced_results",
+                    "changed_results",
+                )
+            )
+        }
+        old = dict(
+            previous_revision=1, previous_decision="<" * 1200, input_change=inputs
+        )
+        with patch.object(b, "review_change", return_value=old):
+            pages = list(self.pages(plan, "review_cursor"))
+        for page in pages:
+            self.assertLessEqual(max(tool_bytes(page), projected_bytes(page)), 8192)
+        (change,) = [row for page in pages for row in page.get("review_changes", ())]
+        self.assertEqual(change["previous_decision"], "<" * 1200)
+        delta = change["input_change"]
+        for key, values in inputs.items():
+            self.assertEqual(
+                len(delta.get(key, [])) + delta.get("more_" + key, 0), len(values)
+            )
 
     def test_wide_join_pages_all_direct_inputs_and_keeps_the_edit_whole(self):
         b, c = self.b, self.c

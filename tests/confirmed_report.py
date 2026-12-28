@@ -24,6 +24,7 @@ SCORE = "Average scores per session"
 LIMIT = "Use a fixed cutoff"
 SIDE = "Export predictions"
 APPENDIX = "Make a separate appendix"
+RETURN = "What changed for the export?"
 
 
 def setup(request):
@@ -81,8 +82,12 @@ def check_input(request):
     assert opened["review_id"] == event["review_id"]
     assert opened["read_only_tip"] and opened["review_path"] == 8
     details = yield record(steps, review_cursor=plan["review_cursor"])
-    (previous,) = tui.record_result(details)["pending"]
+    history = tui.record_result(details)
+    (previous,) = history["pending"]
     assert previous["id"] == f"D{expected:02}"
+    (opening,) = history["review_changes"]
+    assert opening["id"] == previous["review_from"] == f"D{source:02}"
+    assert opening["previous_decision"] == event["previous"]
     query = yield record(details, review_id=opened["review_id"])
     response = tui.record_result(query)
     (row,) = response["records"]
@@ -109,12 +114,38 @@ def check_input(request):
     assert not tui.record_result(closed)["open_reviews"]
 
 
+def inspect_export(request):
+    # Ordinary work after compaction cannot take over either earlier review.
+    plan = context(request)
+    assert plan["work"] == ["D05"] and plan["choices"][1]["decision"] == SPLIT
+    assert EXPORT in str(plan) and "Split by sample" not in str(plan)
+    current = yield record(request, review_cursor="current")
+    assert tui.record_result(current) == dict(open_reviews=[], review_total=0)
+    result = yield record(current, review_cursor=plan["review_cursor"])
+    data = tui.record_result(result)
+    assert (
+        data["pending_total"] == 1 and data["pending"][0]["previous_decision"] == SIDE
+    )
+    assert data["review_changes"] == [
+        dict(
+            id="D01",
+            revision=2,
+            previous_revision=1,
+            previous_decision="Split by sample",
+        )
+    ]
+    for text in (RULE, APPENDIX, REPORT, SCORE, COHORT, "review_id", "work_cursor"):
+        assert text not in str((plan, data))
+
+
 class Provider(patch_pages.Provider):
     def reader(self, text, request):
         if text == SETUP:
             return setup(request)
         if text == CHANGE:
             return change(request)
+        if text == RETURN:
+            return inspect_export(request)
         if text and text.startswith(("Review D01\n", "Review D03\n")):
             return check_input(request)
 
@@ -163,7 +194,7 @@ def run():
     project.restart(thread, work="D05")
     review(thread)
     project.restart(thread, work="D05")
-    packet = context(project.send("Check the export rule."))
+    packet = context(project.send(RETURN, 3))
     assert EXPORT in str(packet) and RULE not in str(packet)
     assert packet["choices"][0]["review_from"] == "D01"
     assert saved(thread) == [5]

@@ -300,7 +300,7 @@ TOOL = {
             "review_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": 'Use decisions=[] and this cursor alone. A selection cursor reads historical choices, prerequisites first. Check missing_input_count before keeping a choice. With "current", recover this turn\'s open_reviews after compaction, then read by review_id. Follow review_cursor until absent.',
+                "description": 'Use decisions=[] and this cursor alone. A selection cursor reads pending choices and their review_changes as history only. Check missing_input_count before keeping a choice. With "current", recover this turn\'s open_reviews after compaction, then read by review_id. Follow review_cursor until absent.',
             },
             "recovery_cursor": {
                 "type": "string",

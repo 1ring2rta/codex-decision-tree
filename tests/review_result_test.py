@@ -366,6 +366,20 @@ class ReviewReports(ReviewProject):
         resumed = Board(self.root, self.thread, cwd=self.cwd)
         self.assertEqual(resumed.reviews.pending(4), [chart, layout])
         self.assertEqual(resumed.reviews.pending(1), [caption])
+        _, pages = Composer(resumed).portable_selection((layout,))
+        review = next(p for p in pages if p.field == "review_cursor")
+        history = review.page(resumed, 0)
+        (item,) = history["review_changes"]
+        self.assertEqual(item["id"], "D04")
+        self.assertEqual(item["input_change"], dict(replaced_results=["D03"]))
+        for hidden in (
+            "previous_decision",
+            "agent_results",
+            "packet_sha256",
+            "private.csv",
+            REPORT,
+        ):
+            self.assertNotIn(hidden, str(item))
         self.assertEqual(resumed.rows[self.other], other)
         ui = SimpleNamespace(board=resumed, message="")
         panel = Impact(ui, resumed.review_before(4))
@@ -1127,7 +1141,11 @@ class ReviewReports(ReviewProject):
         self.board.record(dict(decisions=[dict(id=4, revision=2, depends_on=[2])]))
         _, pages = self.c.portable_selection([4])
         review = next(p for p in pages if p.field == "review_cursor")
-        (item,) = review.page(self.board, 0)["pending"]
+        page = review.page(self.board, 0)
+        (item,) = page["pending"]
+        (change,) = page["review_changes"]
+        self.assertEqual(change["input_change"], dict(more_changed_results=1))
+        self.assertNotIn("D03", str(page))
         self.assertEqual(item["lost_result_count"], 1)
         self.assertNotIn("D03", str(item))
         self.assertNotIn("lost_results", item)

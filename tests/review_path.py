@@ -103,6 +103,14 @@ def review_path():
     assert [r["id"] for r in result["pending"]] == ["D02", "D03", "D05", "D07"]
     assert result["pending"][-1]["previous_decision"] == "Publish score intervals"
     assert result["pending"][-1]["depends_on"] == ["D05", "D04"]
+    assert result["review_changes"] == [
+        dict(
+            id="D01",
+            revision=2,
+            previous_revision=1,
+            previous_decision="Random window split",
+        )
+    ]
     assert SIBLING not in json.dumps([selected, result])
     assert "D06" not in json.dumps([selected, result])
     assert QUOTE not in json.dumps([selected, result])

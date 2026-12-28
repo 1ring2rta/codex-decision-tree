@@ -18,6 +18,7 @@ from reviews import (
     StaleReview,
     UnreadReplacement,
     changed_inputs,
+    opening_change,
     read_receipt,
 )
 from reconcile import mark_inherited
@@ -1675,6 +1676,16 @@ class Board:
         return [source] + [
             self.rows[n] for n in affected if not self.rows[n]["correction"]
         ]
+
+    def review_change(self, number):
+        """Read the origin of a selected review without loading its siblings."""
+        if self._reader is None:
+            self.refresh()
+        with self._read_lock, self._reader as db:
+            db.execute("BEGIN")
+            return opening_change(
+                db, self.cutoff, self.rows[number], self.files.workspace
+            )
 
     def review_before(self, number):
         """Recover a correction's scope from the immutable event log on resume."""

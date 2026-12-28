@@ -394,6 +394,14 @@ def mark_result(item, status, refresh):
             item["refresh_first"] = True
 
 
+def parent_prefix(row, evidence):
+    # A long correction can be made entirely of escaped angle brackets.
+    # Move the edges to the next block so the old text still fits whole.
+    if evidence and len(row["value"]["decision"]) > 800:
+        return 0
+    return PARENT_BLOCK
+
+
 def choice(
     n,
     row,
@@ -437,9 +445,9 @@ def choice(
         if evidence and len(parents) < previous:
             # Do not expose the IDs or the text of an unselected path.
             item["missing_input_count"] = previous - len(parents)
-        if paged and len(parents) > PARENT_BLOCK:
+        if paged and len(parents) > (limit := parent_prefix(row, evidence)):
             item["dependency_count"] = len(parents)
-            parents = parents[:PARENT_BLOCK]
+            parents = parents[:limit]
         item["depends_on"] = list(map(label, parents))
     return item
 
@@ -609,6 +617,39 @@ class ChoiceRef(NamedTuple):
     refresh: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewChange:
+    """One historical comparison for an edit already on the selected path."""
+
+    node: int
+
+    def render(self, board, scope):
+        row = board.selection_rows[self.node]
+        item = dict(id=label(self.node), revision=row["revision"])
+        change = board.review_change(self.node)
+        if change is None:
+            return dict(item, status="history_unavailable")
+        inputs = change.get("input_change", {})
+        visible = {}
+        # Reserve the whole previous choice, even when all 1,200 characters
+        # need escaping. A single edit can change both edges and citations.
+        remaining = 8
+        for field, ids in inputs.items():
+            if field.startswith("more_"):
+                continue
+            shown = list(islice((label(n) for n in ids if n in scope), remaining))
+            if shown:
+                visible[field] = shown
+                remaining -= len(shown)
+            count = len(ids) + inputs.get("more_" + field, 0)
+            if count > len(shown):
+                visible["more_" + field] = count - len(shown)
+        item.update(change)
+        if inputs:
+            item["input_change"] = visible
+        return item
+
+
 def choice_refs(
     board,
     groups,
@@ -620,6 +661,7 @@ def choice_refs(
     result_status=None,
     first=(),
 ):
+    seen = set()
     for group in groups:
         cycle = group[0] if len(group) > 1 else None
         for n in group:
@@ -630,13 +672,23 @@ def choice_refs(
             row = board.selection_rows[n]
             if row.get("result_hold"):
                 continue
+            if evidence:
+                source = sources.get(n)
+                if source is None and n in board.reviews.at_source:
+                    source = n
+                if source is not None and source not in seen:
+                    seen.add(source)
+                    root = board.selection_rows[source]
+                    if not root.get("result_hold") and (
+                        source in needed or not root.get("needs_review")
+                    ):
+                        yield ReviewChange(source)
             if reference and row.get("correction"):
                 continue
             parents = row["value"].get("depends_on", ())
-            if len(parents) > PARENT_BLOCK and (
-                evidence or not row.get("needs_review")
-            ):
-                yield from parent_blocks(board, n, PARENT_BLOCK)
+            limit = parent_prefix(row, evidence)
+            if len(parents) > limit and (evidence or not row.get("needs_review")):
+                yield from parent_blocks(board, n, limit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -895,11 +947,11 @@ class Remainder:
                     )
                 )
                 if missing:
-                    total = sum(not isinstance(ref, ParentBlock) for ref in missing)
-                    scope = (
-                        frozenset(selection.order)
-                        if not board.citing.isdisjoint(selection.review)
-                        else None
+                    total = sum(isinstance(ref, ChoiceRef) for ref in missing)
+                    scope = frozenset(
+                        n
+                        for n in selection.order
+                        if not board.selection_rows[n].get("result_hold")
                     )
                     add("review_cursor", missing, total, pending, scope=scope)
             if total := packet.get("omitted_material_count"):
@@ -981,6 +1033,8 @@ class Remainder:
             return "intents", scoped_quote(board.intents[ref], self.scope)
         if isinstance(ref, RecoveryBlock):
             return "recoverable", ref.render(board)
+        if isinstance(ref, ReviewChange):
+            return "review_changes", ref.render(board, self.scope)
         if isinstance(ref, RouteBlock):
             return ref.field, ref.render()
         if isinstance(ref, ParentBlock):
@@ -1110,7 +1164,10 @@ class Remainder:
                 field, item = "material", ref.render(items)
             else:
                 field, item = self.entry(board, ref)
-            room -= tool_bytes(item) + 2
+            cost = tool_bytes(item)
+            if self.field == "review_cursor":
+                cost = max(cost, projected_bytes(item))
+            room -= cost + 2
             if room < 0:
                 break
             result.setdefault(field, []).append(item)

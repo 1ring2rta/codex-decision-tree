@@ -139,7 +139,16 @@ def goal_review(resume_with=None):
     pending = Provider.packets["inspect"]
     assert pending["work"] == ["D05"]
     assert "user_intent" not in pending and RULE not in json.dumps(pending)
-    assert tui.record_result(requests[-3])["pending"] == [
+    history = tui.record_result(requests[-3])
+    assert history["review_changes"] == [
+        dict(
+            id="D01",
+            revision=2,
+            previous_revision=1,
+            previous_decision="Split by window",
+        )
+    ]
+    assert history["pending"] == [
         dict(
             id="D05",
             revision=2,

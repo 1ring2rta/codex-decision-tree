@@ -136,11 +136,17 @@ def citation_changes(board, old, row):
     after = row.get("result_refs", {}).get("sources", {})
     if before == after:
         return {}
-    removed = set(map(int, before.keys() - after.keys()))
-    if removed and old.get("needs_review"):
-        # Keeping a choice already shown without this evidence merely
-        # acknowledges the loss. Adopting a replacement is a new input.
-        removed.difference_update(board.review_losses.get(old["id"], ()))
+    # Keeping a choice already shown without this evidence merely
+    # acknowledges the loss. Adopting a replacement is a new input.
+    lost = ()
+    if old.get("needs_review") and before.keys() - after.keys():
+        lost = board.review_losses.get(old["id"], ())
+    return citation_delta(before, after, lost)
+
+
+def citation_delta(before, after, lost=()):
+    """Compare versioned report bindings without disclosing the bindings."""
+    removed = set(map(int, before.keys() - after.keys())).difference(lost)
     result = {}
     for field, ids in (
         ("added_results", after.keys() - before.keys()),
@@ -200,7 +206,7 @@ def changed_inputs(db, board, rows, changes):
     return result
 
 
-def read_receipt(db, cutoff, owner):
+def receipt_root(db, cutoff, owner):
     """Verify the original receipt even when its card has since been edited."""
     event = db.execute(
         "SELECT id,payload FROM events WHERE seq=? AND seq>?", (owner, cutoff)
@@ -209,8 +215,58 @@ def read_receipt(db, cutoff, owner):
         n, payload = event
         root = json.loads(payload)
         span = root.get("review_span")
-        if span and span[0] == owner:
-            return n, span, root.get("review_base", owner)
+        if span and span[0] == owner and root["id"] == n:
+            return root
+
+
+def read_receipt(db, cutoff, owner):
+    if root := receipt_root(db, cutoff, owner):
+        return root["id"], root["review_span"], root.get("review_base", owner)
+
+
+def opening_change(db, cutoff, row, workspace):
+    """Seek just the edit and the last version before its entire transaction."""
+    owner = row["review_span"][0]
+    root = receipt_root(db, cutoff, owner)
+    if not root or root["id"] != row["id"]:
+        return
+    base = root.get("review_base", owner)
+    if not cutoff < base <= owner:
+        return
+    event = db.execute(
+        "SELECT payload FROM events WHERE id=? AND seq>? AND seq<? "
+        "ORDER BY seq DESC LIMIT 1",
+        (row["id"], cutoff, base),
+    ).fetchone()
+    if not event:
+        return
+    old = json.loads(event[0])
+    if old.get("id") != row["id"] or not old.get("value"):
+        return
+    for item in (old, root):
+        refs = item.get("result_refs")
+        if refs and refs.get("workspace") != workspace:
+            return
+    previous = old.get("correction") or old["value"]["decision"]
+    change = dict(previous_revision=old["revision"])
+    if previous != row["value"]["decision"]:
+        change["previous_decision"] = previous
+    inputs = root.get("review_input_change")
+    if not inputs:
+        # A text rewrite can also swap inputs. Input-only receipts above
+        # already account for an edge staged before the choice was kept.
+        parents = set(old["value"].get("depends_on", ()))
+        current = set(root["value"].get("depends_on", ()))
+        before = old.get("result_refs", {}).get("sources", {})
+        after = root.get("result_refs", {}).get("sources", {})
+        inputs = citation_delta(before, after)
+        if current != parents:
+            inputs.update(
+                added=sorted(current - parents), removed=sorted(parents - current)
+            )
+    if inputs:
+        change["input_change"] = inputs
+    return change
 
 
 def live_sources(receipts, rows, source_for, *, retiring=()):

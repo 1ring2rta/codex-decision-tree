@@ -85,6 +85,31 @@ class Checkouts(unittest.TestCase):
         self.assertEqual(current.rows, before)
         self.assertEqual(self.b.rows, before)
 
+    def test_dropping_a_local_citation_does_not_export_its_historical_choice(self):
+        a = self.open(self.first)
+        a.correct(a.rows[5], "Use common limits")
+        self.assertNotIn("result_refs", a.rows[5])
+        for root in (self.first, self.second, self.third):
+            with self.subTest(root=root):
+                b = self.open(root)
+                packet, pages = Composer(b).portable_selection([6])
+                history = b.record(
+                    dict(decisions=[], review_cursor=packet["review_cursor"]),
+                    context_pages=pages,
+                )
+                (change,) = history["review_changes"]
+                self.assertNotIn("First checkout score", str(history))
+                if root == self.first:
+                    self.assertEqual(change["previous_decision"], "Scale")
+                    self.assertEqual(
+                        change["input_change"], dict(removed_results=["D03"])
+                    )
+                else:
+                    self.assertEqual(
+                        change, dict(id="D05", revision=2, status="history_unavailable")
+                    )
+                    self.assertNotIn("Scale", str(history))
+
     def test_unconfirmed_edit_needs_its_original_inputs_after_resume(self):
         edit = "Keep the previous score in the caption."
         a = self.open(self.first)

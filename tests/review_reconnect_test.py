@@ -157,6 +157,19 @@ class Reconnect(unittest.TestCase):
                 receipt = b.rows[2]["review_span"][0]
                 view = b.record(dict(decisions=[], review_id=receipt))
                 self.assertEqual(view["input_change"], dict(added=[6], removed=[5]))
+                # D05 only gets a name when explicitly included in the work.
+                for selected in ((4,), (4, 5)):
+                    _, pages = Composer(b).portable_selection(selected)
+                    review = next(p for p in pages if p.field == "review_cursor")
+                    (change,) = review.page(b, 0)["review_changes"]
+                    self.assertEqual(change["id"], "D02")
+                    self.assertNotIn("previous_decision", change)
+                    removed = (
+                        dict(removed=["D05"]) if 5 in selected else dict(more_removed=1)
+                    )
+                    self.assertEqual(
+                        change["input_change"], dict(added=["D06"], **removed)
+                    )
                 self.assertNotIn("input_change", b.record(dict(decisions=[])))
                 self.assertEqual(
                     b.record(dict(decisions=[], review_id=a[1]))["total"], 0
@@ -390,6 +403,13 @@ class Reconnect(unittest.TestCase):
         self.assertLessEqual(tool_bytes(result["reviews"]) + 2, 4096)
         packet = b.record(dict(decisions=[], review_id=summary["review_id"]))
         self.assertEqual(packet["input_change"], change)
+        _, pages = Composer(b).portable_selection((4,))
+        review = next(p for p in pages if p.field == "review_cursor")
+        (item,) = review.page(b, 0)["review_changes"]
+        self.assertEqual(
+            item["input_change"],
+            dict(added=["D45", "D46", "D47", "D48"], more_added=36, more_removed=40),
+        )
         self.assertEqual(packet["next_after_id"], 3)
         self.assertLessEqual(tool_bytes(packet) + 2, 8192)
         restored = []

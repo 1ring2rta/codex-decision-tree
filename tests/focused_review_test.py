@@ -531,6 +531,14 @@ class Focused(ReviewProject):
         self.assertEqual([i["nodes"] for i in rules["intents"]], [[4], [2]])
         details = self.call(review_cursor=plan["review_cursor"])
         self.assertEqual([r["id"] for r in details["pending"]], ["D02"])
+        self.assertEqual(
+            details["review_changes"],
+            [
+                dict(
+                    id="D01", revision=2, previous_revision=1, previous_decision="Split"
+                )
+            ],
+        )
         patches = self.call(patch_cursor=details["patch_cursor"])
         self.assertEqual([p["path"] for p in patches["past_patches"]], ["score.py"])
         evidence = str((event, continuity, plan, page, rules, details, patches))
