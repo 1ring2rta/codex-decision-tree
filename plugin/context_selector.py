@@ -95,6 +95,9 @@ class Selection:
     # A review can have inherited its source without adding a dependency.
     # Bind that evidence only when the host delivers the corresponding text.
     recall_inputs: Mapping[Ref, Mapping[Ref, str]] = field(default_factory=dict)
+    # Unique, attributable turns in a complete host window. A partial suffix
+    # can label recent messages but cannot establish a total.
+    window_count: int | None = None
 
     @property
     def multiple_stale_results(self) -> bool:
@@ -1259,6 +1262,7 @@ def select_context(
     material: Mapping[Ref, Material] | None = None,
     allow_recovery: bool = True,
     visible: Collection[Ref] = (),
+    complete_window: bool = False,
 ) -> Selection:
     """Return ordered candidates. The caller owns rendering and retention checks."""
     material = material or {}
@@ -1266,7 +1270,9 @@ def select_context(
     owners = (material[n].owner if n in material else n for n in roots)
     order = tuple(dependency_order(index.parents, owners))
     if not order:
-        return Selection((), frozenset(), {}, ())
+        return Selection(
+            (), frozenset(), {}, (), window_count=0 if complete_window else None
+        )
     selected = set(order)
     groups = dependency_schedule(index.parents, order)
     intents = tuple(intent_order(index, order))
@@ -1300,26 +1306,41 @@ def select_context(
     present = {}
     reply_inputs = {}
     recall_inputs = {}
+    counted = set() if complete_window else None
     for reply in replies:
         if reply.ref == current or not reply.owners:
             continue
+        in_window = not complete_window or reply.ref in visible
         if reply.discussion is not None:
+            if not in_window and attached.get(reply.ref) != reply.discussion:
+                continue
             if any(
                 not version or not index.versions.get(ref)
                 for ref, version in reply.owners.items()
             ):
                 continue
+            if counted is not None and in_window:
+                counted.add(reply.ref)
             # The answer belongs to one Ask once card, not every sibling
             # with the same decision owner. No fallback to a partial excerpt.
             if attached.get(reply.ref) != reply.discussion:
                 omit[reply.ref] = "outside_selection"
             elif reply.discussion in outdated:
-                omit[reply.ref] = "superseded"
+                if in_window:
+                    omit[reply.ref] = "superseded"
             elif reply.ref in visible:
                 present[reply.ref] = (reply.discussion,)
                 discussions[reply.discussion] = reply.ref
             elif not reply.recoverable:
                 discussions[reply.discussion] = reply.ref
+            continue
+        targets = reply.targets or reply.owners
+        # Outside a complete window only a restorable answer can matter.
+        # Joint answers need every target, even if one alone would suffice
+        # to retain a message that is already present.
+        if not in_window and (
+            not reply.recoverable or not selected_cards.issuperset(targets)
+        ):
             continue
         if reply.targets and (
             set(reply.targets.values()) != reply.owners.keys()
@@ -1331,11 +1352,14 @@ def select_context(
         ):
             # Incomplete or contradictory attribution cannot identify a reply.
             continue
-        targets = reply.targets or reply.owners
         result = reply_matches(index, reply, selected_cards)
         if result is None:
             continue
         matches, stale = result
+        if counted is not None and in_window:
+            counted.add(reply.ref)
+        if not in_window and (not matches or stale):
+            continue
         if not matches:
             if not review.isdisjoint(reply.owners):
                 omit[reply.ref] = "needs_review"
@@ -1404,5 +1428,6 @@ def select_context(
         status,
         reply_inputs,
         recall_inputs=recall_inputs,
+        window_count=len(counted) if counted is not None else None,
         refresh_first=refresh_first(index.parents, groups, status, review),
     )

@@ -72,12 +72,23 @@ PORTABLE_WINDOW = 32000
 UNKNOWN_WINDOW = (1 << 63) - 1
 MAX_WORK = 8
 HISTORY_BYTES = 1536
+MAX_ASSISTANT_TURNS = 4096
 
 
 @dataclass(frozen=True)
 class History:
     replies: tuple[Reply, ...]
     excerpts: dict[str, str]
+    sizes: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+
+    def cost(self, turn, targets):
+        # A recoverable turn always has the same complete set of sources in
+        # this snapshot. A new epoch or a new receipt discards the sizes too.
+        if turn not in self.sizes:
+            self.sizes[turn] = reply_cost(
+                turn, list(map(label, targets)), self.excerpts[turn]
+            )
+        return self.sizes[turn]
 
 
 @dataclass(frozen=True)
@@ -172,15 +183,18 @@ class NativeRequest:
     projected: bool = True
     inputs: tuple[int, ...] = ()
     basis: InputBasis | None = None
-    recall_inputs: dict = field(default_factory=dict)
+    projection: Projection | None = None
 
     def delivered_basis(self, plan):
         """Include off-path evidence only for excerpts actually sent this time."""
-        if not self.basis or not self.recall_inputs:
+        if not self.basis or not self.projection:
+            return self.basis
+        recall_inputs = self.projection.selection.recall_inputs
+        if not recall_inputs:
             return self.basis
         paths = self.basis.paths.copy()
         for turn, _ in plan.get("recalled", ()):
-            paths.update(self.recall_inputs.get(turn, {}))
+            paths.update(recall_inputs.get(turn, {}))
         return replace(self.basis, paths=paths)
 
 
@@ -816,6 +830,7 @@ class Composer:
         self.rules = None
         self.last_window = self.last_epoch = None
         self.last_assistant_turns = ()
+        self.complete_window = False
         self.history_version = 0
         self._history = None
         self.portable = None
@@ -1532,6 +1547,7 @@ class Composer:
         messages=(),
         allow_recovery=True,
         assistant_turns=(),
+        complete_window=False,
         intent_scope=None,
     ):
         """Pure with respect to the working position, turn and request cache."""
@@ -1543,13 +1559,13 @@ class Composer:
             parts=parts,
             allow_recovery=allow_recovery,
             visible=frozenset(assistant_turns or ()),
+            complete_window=complete_window,
             page_replies=assistant_turns is not None,
             intent_scope=intent_scope,
         )
 
         def cost(turn):
-            cards = list(map(label, selection.recall_targets[turn]))
-            return reply_cost(turn, cards, history.excerpts[turn])
+            return history.cost(turn, selection.recall_targets[turn])
 
         if messages:
             space = add_history(context, messages, space)
@@ -1703,7 +1719,49 @@ class Composer:
             targets = dict(nodes=cards, evidence=evidence) if cards else {}
         return sources, targets
 
-    def project(self, turn, window, epoch=0, *, auto_follow=True, assistant_turns=()):
+    @property
+    def request_state(self):
+        return (
+            self.turn,
+            self.last_window,
+            self.last_epoch,
+            self.last_assistant_turns,
+            self.complete_window,
+            self.patches.hidden_count,
+            self.board.seq,
+            self.board.input_version,
+            self.board.read_version,
+            self.parts.version,
+        )
+
+    def projected_work(self, work, parts):
+        """Share the last request only while its inputs still match the graph."""
+        request = self.cache
+        if (
+            not request
+            or request.inputs != work
+            or request.key[0] != self.request_state
+        ):
+            return None
+        # The UI and the composer read material independently. Local version
+        # counters are not comparable across different Components instances.
+        if any(n < 0 for n in work) and (
+            parts.snapshot != self.board.read_version
+            or self.parts.snapshot != self.board.read_version
+        ):
+            return None
+        return request.projection
+
+    def project(
+        self,
+        turn,
+        window,
+        epoch=0,
+        *,
+        auto_follow=True,
+        assistant_turns=(),
+        complete_window=False,
+    ):
         if not self.board.enabled:
             return {}
         self.board.refresh()
@@ -1714,23 +1772,26 @@ class Composer:
         self.last_assistant_turns = (
             tuple(assistant_turns) if assistant_turns is not None else None
         )
-        nodes = self.request_nodes()
-        key = (
-            turn,
-            epoch,
-            nodes,
-            self.patches.hidden_count,
-            self.board.seq,
-            self.board.input_version,
-            self.board.read_version,
-            window,
-            self.parts.version,
-            self.last_assistant_turns,
+        self.complete_window = (
+            complete_window is True
+            and assistant_turns is not None
+            and len(self.last_assistant_turns) < MAX_ASSISTANT_TURNS
         )
+        nodes = self.request_nodes()
+        key = self.request_state, nodes
         if self.cache and self.cache.key == key:
+            packet = self.cache.detail.plan if self.cache.detail else self.cache.plan
             if not self.cache.projected:
-                self.cache = replace(self.cache, projected=True)
-            return self.cache.detail.plan if self.cache.detail else self.cache.plan
+                # A page read stages answers. They become visible on the
+                # request that actually includes them, never on a cursor move.
+                shown = replace(
+                    self.cache.projection,
+                    context=packet["context"],
+                    recalled=packet["recalled"],
+                    reply_nodes=packet["reply_nodes"],
+                )
+                self.cache = replace(self.cache, projected=True, projection=shown)
+            return packet
         # A correction or a concurrent write can land after the last model
         # request. Never label its response with a version it did not see.
         previous = self.sources
@@ -1763,6 +1824,7 @@ class Composer:
             intent_scope=scope,
             allow_recovery=self.follows_work(),
             assistant_turns=self.last_assistant_turns,
+            complete_window=self.complete_window,
             messages=(
                 self.compacted
                 if self.repair
@@ -1801,7 +1863,7 @@ class Composer:
             plan,
             pages,
             inputs=inputs,
-            recall_inputs=projection.selection.recall_inputs,
+            projection=projection,
             basis=self.input_basis(
                 inputs,
                 projection.selection.reply_inputs,
@@ -2114,6 +2176,7 @@ class Composer:
         parts=None,
         allow_recovery=True,
         visible=(),
+        complete_window=False,
         page_replies=False,
         intent_scope=None,
     ):
@@ -2127,6 +2190,7 @@ class Composer:
             material=parts.links,
             allow_recovery=allow_recovery,
             visible=visible,
+            complete_window=complete_window,
         )
         selection = prioritize_results(index, selection, nodes, material=parts.links)
         if selection.result_status:

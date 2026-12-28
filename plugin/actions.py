@@ -309,6 +309,7 @@ class Actions:
     def __init__(self, view):
         node = view.node
         enabled = view.board.enabled
+        single = view.single_card
         row = view.board.rows[view.number]
         self.revision = row["revision"]
         self.parent = None
@@ -431,7 +432,13 @@ class Actions:
                             "Mark as Processed. No message.",
                         )
                     )
-        if not view.timeline and not view.inspect:
+        # A map can shrink while it is open. Keep the way back from any
+        # existing view, even when just one card survives.
+        if (
+            not view.timeline
+            and not view.inspect
+            and (not single or view.canvas.overview)
+        ):
             options.append(
                 (
                     "scale",
@@ -466,16 +473,19 @@ class Actions:
                     "Add a note",
                     "Save a note or file path locally. Nothing is sent.",
                 ),
-                (
-                    "pick",
-                    (
-                        "Remove from selection"
-                        if node in view.picks
-                        else "Select to combine"
-                    ),
-                    "Include these cards together when you continue.",
-                ),
             ]
+            if not single or view.picks:
+                more.append(
+                    (
+                        "pick",
+                        (
+                            "Remove from selection"
+                            if node in view.picks
+                            else "Select to combine"
+                        ),
+                        "Include these cards together when you continue.",
+                    )
+                )
             if view.picks:
                 more.append(
                     ("unpick_all", "Clear selection", "Keep the cards on the map.")
@@ -524,7 +534,11 @@ class Actions:
                 (
                     MoreOptions(view, more, self.neighbors.related),
                     "More actions",
-                    "Ask once, add notes, pick cards.",
+                    (
+                        "Save a note or question here."
+                        if single
+                        else "Ask once, add notes, pick cards."
+                    ),
                 )
             )
         elif not view.board.read_only:
@@ -563,7 +577,11 @@ class Actions:
                 "Return to the map." if view.inspect else "Read this card in full.",
             ),
         ]
-        if not view.timeline and not view.canvas.overview:
+        if (
+            not view.timeline
+            and not view.canvas.overview
+            and (not single or view.canvas.compact)
+        ):
             browse.append(
                 (
                     "zoom",
@@ -571,18 +589,19 @@ class Actions:
                     "Change how much text each card shows.",
                 )
             )
-        browse.append(
-            (
-                "timeline",
-                "Show map" if view.timeline else "Show timeline",
-                "Switch between the map and time order.",
+        if not single or view.timeline:
+            browse.append(
+                (
+                    "timeline",
+                    "Show map" if view.timeline else "Show timeline",
+                    "Switch between the map and time order.",
+                )
             )
-        )
-        if view.panel.candidates:
+        if not single and view.panel.candidates:
             browse.append(
                 ("next", "Next open decision", "Review flagged choices first.")
             )
-        if view.graph.key_path:
+        if not single and view.graph.key_path:
             browse.append(("next_key", "Next key decision", "Jump to a starred card."))
         if view.trail:
             back = "Return from branch" if view.trail[-1][1] else "Return from link"
@@ -669,7 +688,7 @@ class Actions:
             line(SELECTED if active and focused else TEXT, caption)
         if hint_rows and focused:
             if len(lines) + hint_rows < height:
-                line(RULE, "─" * cols)
+                lines.append(" " * width)
             note = self.picker.rows[self.picker.index][2]
             for s in excerpt(list(prose(note, cols)), cols, hint_rows):
                 line(TEAL, s)

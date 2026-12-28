@@ -836,7 +836,7 @@ class GraphPreview(unittest.TestCase):
         self.assertEqual(sent["omit"], ["6"])
         with patch.object(c, "history", wraps=c.history) as read:
             text = self.screen()
-            self.assertIn("1 keep   1 omit   1 recall", text)
+            self.assertIn("Index ≈ 2 · 1 out · 1 recalled", text)
             self.assertNotIn("Private reply", text)
             self.assertEqual(self.view.context_preview.summary.order, (3, 1, 2))
             self.view.select(6)
@@ -846,10 +846,9 @@ class GraphPreview(unittest.TestCase):
             self.assertIn("Working · D03", text)
             self.view.act("pick")
             self.view.select(3)
-            self.assertIn("2 keep   0 omit   2 recall", self.screen())
+            self.assertIn("Index ≈ 2 · 2 recalled", self.screen())
             self.assertEqual(
-                self.view.context_preview.history_line(compact=True),
-                "2 keep   2 recall",
+                self.view.context_preview.reply_line(), "Index ≈ 2 · 2 recalled"
             )
             self.assertEqual(self.view.context_preview.summary.order, (3, 6, 1, 2))
             read.assert_not_called()
@@ -883,7 +882,7 @@ class GraphPreview(unittest.TestCase):
             self.assertEqual(preview.summary.recall_sources, (3, 2, 1))
             self.assertNotIn("Private reply", screen)
             self.assertIn(
-                "3 recall · D03 D02 D01",
+                "3 recalled · D03 D02 D01",
                 next(preview.workspace_context(self.view, 120, True))[1],
             )
             self.view.select(2)
@@ -907,13 +906,72 @@ class GraphPreview(unittest.TestCase):
             self.assertFalse(visible["recalled"])
             with patch.object(c, "context", wraps=c.context) as plan:
                 self.assertNotIn("Recall from", self.screen())
-                self.assertEqual(plan.call_count, 1)
+                plan.assert_not_called()
             replayed = c.project("review", 128000, 1, assistant_turns=[])
             self.assertIn("Recall from", self.screen())
             self.assertEqual(replayed["reply_nodes"], {"audit": ["D01"]})
             self.assertIs(replayed, c.project("review", 128000, 1))
             self.assertNotIn("Check overlap", self.screen())
             read.assert_called_once_with(1)
+
+    def test_visible_replies_and_excerpts_have_separate_counts(self):
+        c = self.composer
+        for n, ref in ((1, "old"), (2, "seen"), (6, "other"), (6, "distant")):
+            c.use([n])
+            c.project(ref, 128000, 1)
+            c.reply = "Private notes for " + ref
+            c.finish(ref, True)
+        c.use([3])
+        turns = ("other", "seen", "seen", "unknown", None)
+        live = c.project("now", 128000, 2, assistant_turns=turns, complete_window=True)
+        self.assertEqual(live["omit"], ["other"])
+        self.assertEqual(live["recalled"], [["old", "Private notes for old"]])
+        with patch.object(c, "plan", wraps=c.plan) as plan:
+            screen = self.screen()
+            self.assertIn("Replies  1 in · 1 out · 1 recalled", screen)
+            self.assertNotIn("Private notes", screen)
+            plan.assert_not_called()
+            self.view.select(6)
+            self.assertIn("Replies  1 in · 1 out · 1 recalled", self.screen())
+            self.assertEqual(self.view.context_preview.summary.recall_sources, (6,))
+            self.assertEqual(plan.call_count, 1)
+            self.view.select(3)
+            self.screen()
+            self.assertEqual(self.view.context_preview.summary.recall_sources, (1,))
+            self.assertEqual(plan.call_count, 1)
+            self.assertIs(c.cache.plan, live)
+            self.assertEqual(c.work, (3,))
+            # A change without a new projection invalidates both previews.
+            self.board.correct(self.board.rows[1], "Split by account")
+            self.assertNotIn("1 recalled", self.screen())
+            self.assertIsNone(c.projected_work(c.work, self.view.parts))
+            self.assertEqual(plan.call_count, 2)
+        self.assertFalse(self.bridge.writer)
+
+    def test_reading_a_page_updates_the_display_only_on_the_next_request(self):
+        c = self.composer
+        for i in range(7):
+            c.project(str(i), 128000, 1)
+            c.reply = "Private text " + str(i)
+            c.finish(str(i), True)
+        opts = dict(assistant_turns=[], complete_window=True)
+        first = c.project("now", 128000, 2, **opts)
+        with patch.object(c, "plan", side_effect=AssertionError("second plan")):
+            self.assertIn("Replies  3 recalled", self.screen())
+            read = first["context"]["reply_cursor"]
+            c.read_replies(dict(decisions=[], reply_cursor=read))
+            self.assertFalse(c.cache.projected)
+            self.assertIn("Replies  3 recalled", self.screen())
+            self.assertIn("4 more replies on request", self.screen())
+            next_request = c.project("now", 128000, 2, **opts)
+            self.assertEqual(len(next_request["recalled"]), 7)
+            screen = self.screen()
+            self.assertIn("Replies  7 recalled", screen)
+            self.assertNotIn("more replies on request", screen)
+            self.assertNotIn("Private text", screen)
+            self.assertNotIn(read, screen)
+            self.assertEqual(len(first["recalled"]), 3)
+            self.assertIs(c.project("now", 128000, 2, **opts), next_request)
 
     def test_shared_reply_index_tracks_compaction_and_another_clients_revert(self):
         c = self.composer

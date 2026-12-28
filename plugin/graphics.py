@@ -465,6 +465,10 @@ class Graphics:
                 col = w
         # tmux 3.4 can drop an entire image on EL anywhere on the same row.
         end = "\033[K" if workspace and not col else ""
+        if end:
+            # EL already clears the right margin. Leave padding inside a
+            # styled span intact, including the selected card background.
+            line = line.rstrip(" ")
         return f"\033[{i+1};{col+1}H\033[0m{line[col:]}{end}"
 
     @staticmethod

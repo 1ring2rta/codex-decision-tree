@@ -803,7 +803,11 @@ The [input adapter](../plugin/inputs.py) snapshots the selection at `turn/start`
 
 When a steer changes paths, earlier decisions keep their original source cards. The next request builds a fresh context. Only decisions created on the new path can advance that selection. A later explicit **Work from here** still takes precedence for future inputs. The [terminal test](../tests/steer.py) checks both submitted steers and editable queued drafts against requests received by the provider.
 
-The panel uses the last known window size or the host default until the first request. It caches a local snapshot of up to 4,096 indexed replies while the graph is open. Estimates refresh after an indexed turn completes or the compaction epoch changes. Recall needs a known epoch and counts candidate excerpts that fit the budget. The native host checks which replies are actually present before applying the plan. Portable mode shows chat-only composition with the full history.
+The active selection reuses the last request plan while the turn, window, graph and material still match. Moving to another card plans a local preview against the same window. Reading a page stages the new excerpts. The counts change when the next request includes them.
+
+The native adapter sets the optional protocol 1 field `assistant_turns_complete` when fewer than 4,096 assistant slots cover every eligible earlier message. **Replies** counts only indexed turns with known ownership in those slots. Repeated messages from one turn count once. Protected slots, unclassified history and the current turn stay outside the counts. The selector sends only matching omissions and still searches the index for excerpts to recall. The host checks for surviving copies before inserting those excerpts.
+
+Older adapters, a full 4,096-slot suffix and interleaved turns can leave coverage uncertain. **Index ≈** then shows the size of the local index and estimated changes. The selector checks the full index for omissions in this case. The preview uses the last known window size or the host default and needs a known compaction epoch to plan recall. Portable mode keeps the full native history.
 
 The canvas places each decision one column beyond its deepest dependency or recorded work origin. A feedback loop occupies a single column. Moving the cursor highlights existing routes. Zoom and hover affect only the display. The selector receives only dependency edges. Work origins, related links, pending suggestions and screen positions have no effect on selection, version matching or review.
 

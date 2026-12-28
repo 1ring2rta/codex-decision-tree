@@ -258,6 +258,56 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reply_nodes", visible)
         self.assertEqual(visible["context"]["recent_assistant_nodes"], [["D01", "D02"]])
 
+    async def test_window_coverage_comes_from_the_native_host(self):
+        self.fixture()
+        c = self.ui.composer
+        self.b.native = True
+        for node, ref in ((1, "older"), (2, "gone"), (1, "in"), (2, "out")):
+            c.use([node])
+            c.project(ref, 128000, 1)
+            c.reply = f"Private {ref}"
+            c.finish(ref, True)
+        c.use([1])
+        view = self.ui.project
+        view.select(1)
+        index = ["untracked", "out", "in", "in", None]
+
+        def bar():
+            view.workspace_lines(17, 148)
+            return view.context_preview.reply_line()
+
+        async def send(flag, turns=index):
+            return await self.native_request(
+                "next", assistant_turns=turns, assistant_turns_complete=flag
+            )
+
+        for flag in (False, None, "true", 1):
+            older = await send(flag)
+            self.assertEqual(older["omit"], ["out", "gone"])
+            self.assertIn("Index ≈", bar())
+        with patch.object(self.ui, "repaint") as paint:
+            exact = await send(True)
+            paint.assert_called_once()
+            self.assertEqual(exact["omit"], ["out"])
+            self.assertEqual(bar(), "Replies  1 in · 1 out · 1 recalled")
+            self.assertEqual(exact, dict(older, omit=["out"]))
+            self.assertEqual(exact["recalled"], [["older", "Private older"]])
+            self.assertEqual(
+                exact["context"]["recent_assistant_nodes"], [["D01"], None]
+            )
+            await send(True)
+            paint.assert_called_once()
+            self.assertEqual((await send(False))["omit"], ["out", "gone"])
+            self.assertIn("Index ≈", bar())
+            self.assertEqual(paint.call_count, 2)
+        for absent in (None, [None] * 4096):
+            self.assertEqual((await send(True, absent))["omit"], ["out", "gone"])
+            self.assertIn("Index ≈", bar())
+        empty = await send(True, [])
+        self.assertEqual(empty["omit"], [])
+        self.assertEqual(bar(), "Replies  2 recalled")
+        self.assertEqual(c.work, (1,))
+
     async def test_portable_reply_retains_the_versions_used_for_submission(self):
         self.fixture()
         b = self.ui.board
@@ -2074,6 +2124,37 @@ class Input(unittest.IsolatedAsyncioTestCase):
             full.assert_not_called()
             t.send.assert_not_called()
             self.assertFalse(self.ui.captured)
+
+    async def test_reply_counts_repaint_only_the_inspector(self):
+        self.fixture()
+        t, c = self.term, self.ui.composer
+        self.b.native = True
+        c.use([1])
+        c.project("first", 128000)
+        c.reply = "A private reply."
+        c.finish("first", True)
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcsetwinsize") as resize,
+        ):
+            c.project("now", 128000, assistant_turns=[], complete_window=True)
+            t.draw_workspace(38, 148)
+            self.assertIn(b"Keep all original labels", t.paint)
+            emit.reset_mock()
+            c.project("now", 128000, assistant_turns=["first"], complete_window=True)
+            t.draw_workspace(38, 148)
+            delta = emit.call_args.args[1]
+            self.assertIn(b"Replies  1 in", delta)
+            self.assertIn(b";112H", delta)
+            self.assertNotIn(b"Keep all original labels", delta)
+            self.assertNotIn(b"private reply", delta)
+            # A child clear must still be able to replay the entire graph.
+            self.assertIn(b"Keep all original labels", t.paint)
+            self.assertIn(b"Replies  1 in", t.paint)
+            emit.reset_mock()
+            t.draw_workspace(38, 148)
+            emit.assert_not_called()
+            resize.assert_called_once()
 
     async def test_menu_completion_and_cursor_follow_explicit_focus(self):
         self.fixture()

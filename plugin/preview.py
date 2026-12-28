@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 import sqlite3
+from weakref import ref
 
 from canvas import GOLD, PEACH, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, preview
 from components import label, plain
@@ -15,10 +16,10 @@ from panel import (
     RESET,
     REVIEW,
     RULE,
+    cell_width,
     fit,
     pair,
     prose,
-    width as cells,
 )
 
 
@@ -35,7 +36,7 @@ def empty_rows(view, width):
     else:
         return [title]
     row = title + "   ·   " + hint
-    if sum(map(cells, row)) <= width - 4:
+    if cell_width(row) <= width - 4:
         return [row]
     return [title, *prose(hint, width - 4)][:5]
 
@@ -78,6 +79,12 @@ class Summary:
     details: tuple
     missing: int
     sent: int
+
+    @property
+    def count(self):
+        total = len(self.items) + self.missing
+        shown = f"{self.sent} of {total}" if self.sent < total else str(total)
+        return shown + (" decision" if total == 1 else " decisions")
 
     def rule_line(self, width):
         """Keep each rule and its targets together on a short line."""
@@ -126,30 +133,30 @@ class ContextPreview:
             self.nodes = tuple(dict.fromkeys((view.node, *view.picks)))
         self.active = self.nodes == work
         self.epoch = composer.last_epoch if self.native else None
+        self.complete = self.native and composer.complete_window
         window = composer.last_window if self.native else PORTABLE_WINDOW
         # Observe compaction and withdrawals from another client. Moving
         # the cursor on an unchanged board never reads the reply index again.
+        live = composer.projected_work(work, view.parts) if self.native else None
         key = (
             composer,
             self.native,
-            self.epoch,
+            composer.request_state,
             composer.history_version,
-            view.board.read_version,
-            composer.last_assistant_turns,
-            window,
-            view.seen,
-            view.board.input_version,
             view.parts.version,
-            composer.turn,
-            composer.patches.hidden_count,
             work,
+            # A newly delivered page can change the plan within a turn.
+            # Keep only the summaries once the host releases the request.
+            ref(live) if live else None,
         )
         if key != self.key:
             self.key = key
             self.cache.clear()
             self.baseline = ()
             self.history_error = False
-            if work and not self.active:
+            if live:
+                self.baseline = inline_nodes(live.context)
+            elif work and not self.active:
                 _, context, _ = composer.context(
                     work,
                     window,
@@ -158,7 +165,7 @@ class ContextPreview:
                 )
                 self.baseline = inline_nodes(context)
         if self.nodes not in self.cache:
-            self.cache[self.nodes] = self.summarize(view, window)
+            self.cache[self.nodes] = self.summarize(view, window, live)
             if len(self.cache) > 32:
                 self.cache.popitem(last=False)
         self.cache.move_to_end(self.nodes)
@@ -172,6 +179,12 @@ class ContextPreview:
         new, old = set(self.summary.order), set(self.baseline)
         added = [n for n in self.summary.order if n not in old]
         removed = [n for n in self.baseline if n not in new]
+        if len(added) + len(removed) > 6:
+            return " · ".join(
+                f"{len(nodes)} {kind}"
+                for kind, nodes in (("added", added), ("removed", removed))
+                if nodes
+            )
         room = (width - 7) // 2 if added and removed else width - 3
         return "   ".join(
             sign + " " + names(nodes, room)
@@ -179,7 +192,9 @@ class ContextPreview:
             if nodes
         )
 
-    def summarize(self, view, window):
+    def summarize(self, view, window, live):
+        if self.active and live:
+            return self.describe(view, live)
         composer = view.panel.composer
         history = History((), {})
         if self.native and not self.history_error:
@@ -194,7 +209,11 @@ class ContextPreview:
             parts=view.parts,
             current=composer.turn,
             assistant_turns=composer.last_assistant_turns if self.native else None,
+            complete_window=self.complete,
         )
+        return self.describe(view, plan)
+
+    def describe(self, view, plan):
         data = plan.context
         roots = {view.parts.root(n) for n in self.nodes}
         entries, review, details, unavailable = [], [], [], []
@@ -302,11 +321,7 @@ class ContextPreview:
             )
             for item in data.get("user_intent", ())
         )
-        # An ID or a review marker still needs a separate read for its text.
         sent = sum("decision" in item for item in data["choices"])
-        if pending := len(plan.selection.order) - sent - len(unavailable):
-            noun = "decision" if pending == 1 else "decisions"
-            notices.append(f"{pending} {noun} on request")
         material = data.get("material", ())
         if missing := data.get("omitted_material_count"):
             notices.append(f"Material  {len(material)} in · {missing} on request")
@@ -320,7 +335,7 @@ class ContextPreview:
                 "Outdated replies  " + names(sorted(plan.selection.outdated), 18)
             )
         more_files = view.board.files.has_active(
-            plan.selection, composer.patches.replaced, beyond=data
+            plan.selection, view.panel.composer.patches.replaced, beyond=data
         )
         if paths := data.get("past_patches"):
             notices.append(
@@ -335,7 +350,11 @@ class ContextPreview:
             notices,
             rules,
             data.get("omitted_intent_count", 0),
-            plan.indexed,
+            (
+                plan.indexed
+                if plan.selection.window_count is None
+                else plan.selection.window_count
+            ),
             len(plan.selection.omit),
             len(excerpts),
             tuple(dict.fromkeys(n for cards in excerpts for n in cards)),
@@ -346,20 +365,20 @@ class ContextPreview:
             sent,
         )
 
-    def history_line(self, *, compact=False):
+    def reply_line(self):
+        """Count attributed turns once. A recalled excerpt is a separate input."""
         if not self.native:
             return "Chat only · Full history"
         if self.history_error:
             return "History unavailable"
-        if not self.summary.total:
-            return "No indexed replies"
         s = self.summary
-        text = f"{s.total-s.omit} keep"
-        if not compact or s.omit:
-            text += f"   {s.omit} omit"
-        if self.epoch is not None and (not compact or s.recall):
-            text += f"   {s.recall} recall"
-        return text.replace("   ", " ") if len(text) > 34 else text
+        # An indexed reply can also be a recalled excerpt. Only a complete
+        # window can distinguish replies already in the input from excerpts.
+        first = (s.total - s.omit, " in") if self.complete else (s.total, "")
+        counts = (first, (s.omit, " out"), (s.recall, " recalled"))
+        text = " · ".join(f"{n}{suffix}" for n, suffix in counts if n)
+        prefix = "Replies  " if self.complete else "Index ≈ "
+        return prefix + text if text else ""
 
     def relations(self, view, width, node=None):
         node = node or view.node
@@ -403,23 +422,31 @@ class ContextPreview:
             line(TEAL + BOLD, "Context", "Working" if self.active else "Preview")
             line(TEXT, names(self.nodes, width, " + "))
             line(SKY, self.difference(width))
+        # A short inspector needs room for the actual input, especially
+        # when several kinds of links compete with the decision texts.
         for style, text, right in self.relations(view, width):
+            if workspace and len(out) >= height - 12:
+                break
             line(style, text, right)
         line(RULE, "─" * width)
-        count = self.summary.sent
-        total = len(self.summary.items) + self.summary.missing
-        caption = f"{count} of {total}" if count < total else str(count)
-        line(
-            BOLD, "Main input", caption + (" decision" if total == 1 else " decisions")
-        )
-        history_height = 5 if self.native and self.summary.total and height >= 17 else 2
-        if workspace and self.native:
-            history_height = 2 if self.summary.total or self.history_error else 0
+        line(BOLD, "Main input", self.summary.count)
+        history = self.reply_line()
+        history_lines = history.rsplit(" · ", 1) if len(history) > width else [history]
+        history_height = 1 + len(history_lines) if history else 0
         rules = self.summary.rules
         omitted = self.summary.omitted_rules
         show_rules = bool(rules or omitted)
+        # The short footer already shows how much fits. Keep the separate
+        # lookup count in the inspector, excluding unavailable results.
+        notices = self.summary.notices
+        pending = (
+            self.summary.missing + len(self.summary.review) + len(self.summary.details)
+        )
+        if pending:
+            noun = "decision" if pending == 1 else "decisions"
+            notices = [*notices, f"{pending} {noun} on request"]
         notice_count = min(
-            len(self.summary.notices) + show_rules,
+            len(notices) + show_rules,
             max(0, height - len(out) - history_height - 2),
         )
         room = max(1, height - len(out) - history_height - notice_count)
@@ -451,27 +478,16 @@ class ContextPreview:
             else:
                 line(SKY, self.summary.rule_line(width))
             notice_count -= 1
-        for msg in self.summary.notices[:notice_count]:
+        for msg in notices[:notice_count]:
             line(REVIEW if "budget" in msg else SKY, msg)
         if self.summary.recall_sources and len(out) < height - history_height:
             line(SKY, "Recall from", names(self.summary.recall_sources, width - 13))
         for _ in range(height - len(out) - history_height):
             line("", "")
-        if not history_height:
-            return out[:height]
-        line(RULE, "─" * width)
-        if history_height == 5:
-            line(BOLD, "Indexed replies", f"{self.summary.total} · estimate")
-            keep = round(
-                width * (self.summary.total - self.summary.omit) / self.summary.total
-            )
-            out.append(TEAL + "━" * keep + DIM + "┄" * (width - keep) + RESET)
-        estimate = (
-            "Est. " if self.native and self.summary.total and history_height < 5 else ""
-        )
-        line(TEAL if self.native else DIM, estimate + self.history_line())
-        if history_height == 5:
-            line(DIM, "User input and tools stay")
+        if history:
+            line(RULE, "─" * width)
+            for row in history_lines:
+                line(TEAL if self.native else DIM, row)
         return out[:height]
 
     def compact(self, view, width, room):
@@ -498,9 +514,7 @@ class ContextPreview:
                     DIM,
                     pair(
                         "  " + route,
-                        ("Replies ≈ " if self.native and self.summary.total else "")
-                        + self.history_line()
-                        + "  ",
+                        self.reply_line() + "  ",
                         width,
                     ),
                 )
@@ -538,13 +552,8 @@ class ContextPreview:
             return ACCENT + fit(title, width) + RESET
         size = len(view.graph.timeline)
         counts = []
-        if size:
-            if size > 1:
-                counts.append(f"{size} decisions")
-            if view.canvas.overview and view.graph.keys:
-                counts.append(f"{len(view.graph.keys)} key")
-            elif not view.canvas.overview and ui.candidates:
-                counts.append(f"{len(ui.candidates)} pending")
+        if size > 1:
+            counts.append(f"{size} decisions")
         if ui.held:
             counts.append(f"{len(ui.held)} unavailable")
         if ui.review_count:
@@ -572,20 +581,26 @@ class ContextPreview:
         history = ""
         if enabled:
             self.update(view, workspace=True)
-            if self.native and self.summary.total:
-                history = "Replies ≈ " + self.history_line(compact=True)
-            elif not self.native or self.history_error:
-                history = self.history_line()
+            history = self.reply_line()
             title = "Context" if self.active else "Preview"
-            right = self.difference(width // 2) if width >= 48 else ""
-            choices = names(self.summary.order, width - len(title) - len(right) - 5)
-            summary = f"{title}   {choices}"
-            if not right and len(summary) + len(history) + 2 <= width:
+            brief = self.summary.missing or len(self.summary.items) > 6
+            if brief:
+                count = self.summary.count
+                room = width - len(title) - len(count) - len(history) - 8
+                choices = names(self.nodes, max(8, room), " + ")
+                summary = f"{title}   {choices}   {count}"
+            else:
+                choices = names(self.summary.order, width - len(title) - 3)
+                summary = f"{title}   {choices}"
+            right = ""
+            if history and len(summary) + len(history) + 2 <= width:
                 if sources := self.summary.recall_sources:
                     room = width - len(history) - len(summary) - 5
                     if room >= 4:
                         history += " · " + names(sources, room)
                 right, history = history, ""
+            elif not brief and not history and width >= 48:
+                right = self.difference(width - len(summary) - 1)
             yield TEAL, pair(summary, right, width)
             warnings = []
             if pending := self.summary.review:
@@ -601,8 +616,15 @@ class ContextPreview:
                 warnings.append(
                     "Budget · ID only  " + names(details, max(6, width // 4))
                 )
+            ink = REVIEW if warnings else SKY
+            if history:
+                warnings.append(history)
             if extra := self.summary.notice_line(warnings, width, "   "):
-                yield REVIEW if warnings or self.summary.missing else SKY, extra
+                yield ink, extra
+            if brief:
+                # The card shows the nearest inputs. Enter exposes every
+                # connection without filling the footer with repeated IDs.
+                return
         relations = ""
         for _, name, ids in self.relations(view, max(20, width // 2)):
             entry = (name + " " + ids).rstrip()
@@ -611,9 +633,7 @@ class ContextPreview:
                 relations = ""
             relations = (relations + "   " + entry).lstrip()
         if relations:
-            yield SKY, pair(relations, history, width)
-        if history and (not relations or len(relations) + len(history) >= width):
-            yield DIM, history
+            yield SKY, relations
 
     @staticmethod
     def workspace_height(view, height, width):
@@ -740,7 +760,7 @@ class ContextPreview:
             for i, (a, b) in enumerate(zip(drawing, details))
         ]
 
-    def workspace(self, view, height, width):
+    def workspace(self, view, height, width, *, split=False):
         """Render just the browsing surface, above the native composer."""
         ui, canvas = view.panel, view.canvas
         enabled = view.board.enabled
@@ -887,10 +907,11 @@ class ContextPreview:
             info = self.render(view, len(drawing) - int(scroll), right, workspace=True)
             if scroll:
                 info.append(DIM + fit("Columns  " + page, right) + RESET)
-            out.extend(
-                strip + RULE + "  │  " + RESET + entry
-                for strip, entry in zip(drawing, info)
-            )
+            for strip, entry in zip(drawing, info):
+                left = strip + RULE + "  │  " + RESET
+                # The PTY updates the map and inspector independently. Use
+                # their actual cell boundary, never a slice through ANSI text.
+                out.append((left, width - right, entry) if split else left + entry)
         else:
             out.extend(drawing)
         return out

@@ -27,6 +27,7 @@ from components import label
 from compose import (
     Composer,
     HISTORY_BYTES,
+    MAX_ASSISTANT_TURNS,
     PortableInput,
     StaleInputs,
     continuity,
@@ -998,28 +999,19 @@ class Bridge:
                         turns = data.get("assistant_turns")
                         if turns is not None and (
                             not isinstance(turns, list)
-                            or len(turns) > 4096
+                            or len(turns) > MAX_ASSISTANT_TURNS
                             or any(
                                 t is not None and not isinstance(t, str) for t in turns
                             )
                         ):
                             raise ValueError("Invalid assistant message index")
-                        changed_window = (
-                            self.composer.last_window,
-                            self.composer.last_epoch,
-                            self.composer.last_assistant_turns,
-                        ) != (
-                            data.get("window"),
-                            data["epoch"],
-                            tuple(turns) if turns is not None else None,
-                        )
-                        previous_work = self.composer.work
-                        previous_inputs = self.composer.context_nodes
+                        previous = self.composer.cache
                         plan = self.composer.project(
                             data["turn"],
                             data.get("window"),
                             data["epoch"],
                             assistant_turns=turns,
+                            complete_window=data.get("assistant_turns_complete"),
                         )
                         plan = dict(plan, protocol=1)
                         request = self.composer.cache
@@ -1035,11 +1027,7 @@ class Bridge:
                             plan["replace_portable"] = self.composer.replaced_inputs(
                                 data["portable"]
                             )
-                        if self.ui.project and (
-                            changed_window
-                            or self.composer.work != previous_work
-                            or self.composer.context_nodes != previous_inputs
-                        ):
+                        if self.ui.project and request is not previous:
                             self.ui.repaint()
             except ERRORS:
                 self.ui.notice("Context unavailable · Using full history")

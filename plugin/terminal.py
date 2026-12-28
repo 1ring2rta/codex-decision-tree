@@ -363,10 +363,17 @@ class Terminal:
             top,
             width - 1,
             inline=not self.child_alt,
+            split=True,
         )
-        out = [
-            self.graphics.row(i, line, workspace=True) for i, line in enumerate(lines)
-        ]
+        out = []
+        for i, line in enumerate(lines):
+            if isinstance(line, tuple):
+                left, col, right = line
+                # Only the final column may clear to the end of the line.
+                out.append(self.graphics.row(i, left))
+                out.append(f"\033[{i+1};{col+1}H{RESET}{right}\033[K")
+            else:
+                out.append(self.graphics.row(i, line, workspace=True))
         changed = [
             s for i, s in enumerate(out) if i >= len(self.lines) or self.lines[i] != s
         ]

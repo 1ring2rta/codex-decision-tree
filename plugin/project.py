@@ -235,7 +235,7 @@ class Project:
         self.following = None
         self.picks.clear()
 
-    def workspace_lines(self, height, width, *, inline=False):
+    def workspace_lines(self, height, width, *, inline=False, split=False):
         ui = self.panel
         ui.caret = None
         if not ui.captured:
@@ -245,7 +245,9 @@ class Project:
             self.bar = None
             return self.action_lines(height, width)
         opening = self.open_right
-        lines = self.context_preview.workspace(self, max(1, height - 1), width)
+        lines = self.context_preview.workspace(
+            self, max(1, height - 1), width, split=split
+        )
         if opening:
             self.browsed = False
         if ui.captured and height <= 2:

@@ -760,7 +760,7 @@ def test_compose():
     key("End")
     wait_for("● D07")
     wait_for("Working · D01")
-    wait_for("Indexed replies")
+    wait_for("Main input")
     assert len(requests) == 5
     choose("Work from here")
     wait_for("Working · D07")
@@ -780,6 +780,8 @@ def test_compose():
         if item["type"] in ("function_call", "custom_tool_call"):
             assert sum(i.get("call_id") == item["call_id"] for i in beta["input"]) == 2
     send("/decisions")
+    wait_for("Main input")
+    assert "Replies  " in screen() or "Index ≈ " in screen()
     choose("More actions", "Select to combine")
     key("Home")
     wait_for("D01 + D07")

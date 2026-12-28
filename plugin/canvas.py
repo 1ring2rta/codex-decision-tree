@@ -8,7 +8,7 @@ from itertools import islice
 
 from components import label
 from context_selector import dependency_order
-from panel import ACCENT, BOLD, DIM, RESET, REVIEW, fit, prose, width
+from panel import ACCENT, BOLD, DIM, RESET, REVIEW, cell_width, fit, prose
 
 TEAL = "\033[38;5;80m"
 GOLD = "\033[1;38;5;222m"
@@ -73,7 +73,7 @@ def excerpt(lines, cols, limit):
     if len(lines) <= limit:
         return lines
     last = lines[limit - 1]
-    if sum(map(width, last)) >= cols:
+    if cell_width(last) >= cols:
         last = fit(last, cols - 1).rstrip().rstrip("…")
     return [*lines[: limit - 1], last + "…"]
 
@@ -109,16 +109,17 @@ def card_lines(
 
     corner, wall, bar, end = ("┏", "┃", "━", "┓") if active else ("╭", "│", "─", "╮")
     prefix = (corner if full else "╷") + name
-    if ref and cols - len(prefix) >= 6 + sum(map(width, caption)):
+    caption_width = cell_width(caption)
+    if ref and cols - len(prefix) >= 6 + caption_width:
         prefix += " ↗"
     prefix = fit(prefix, cols - 4).rstrip()
     room = cols - len(prefix) - 4
     # A title which misses the top border can use a spare line inside the card.
-    if room < sum(map(width, caption)) <= cols - 4 and len(wrapped) < height - 2:
+    if room < caption_width <= cols - 4 and len(wrapped) < height - 2:
         wrapped = [caption, *wrapped]
         caption = ""
     head = fit(caption, room).rstrip() if caption and room >= 3 else ""
-    spare = room - sum(map(width, head))
+    spare = room - cell_width(head)
     if spare and head:
         head += " "
         spare -= 1
@@ -448,9 +449,7 @@ class Canvas:
             extra = 0
             if not scrolling and node > 0 and lines and node not in view.panel.held:
                 title = view.board.rows[node]["value"].get("title", "")
-                extra = int(
-                    card - len(label(node)) - 7 < sum(map(width, title)) <= card - 4
-                )
+                extra = int(card - len(label(node)) - 7 < cell_width(title) <= card - 4)
             impact = []
             if (
                 lines
@@ -664,7 +663,7 @@ class Canvas:
                     self.short_width = card
                     self.short = all(
                         len(text := self.body(view, node)) <= card - 4
-                        and sum(map(width, text)) <= card - 4
+                        and cell_width(text) <= card - 4
                         for node in layout.nodes
                     )
                 if self.short:

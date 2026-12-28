@@ -70,7 +70,8 @@ class WorkspaceLayout(unittest.TestCase):
             # The graph gets twelve lines above the prompt at 80 × 24,
             # with the last column reserved against terminal auto-wrap.
             screen = self.screen(12, 79)
-            self.assertIn("5 pending", screen)
+            self.assertIn("5 decisions", screen)
+            self.assertNotIn("pending", screen)
             self.assertIn("Working · D03 + D04", screen.splitlines()[0])
             self.assertIn("Context   D03 D04 D02 D01", screen)
             self.assertIn("Report accuracy by subject.", screen)
@@ -1150,14 +1151,49 @@ class WorkspaceLayout(unittest.TestCase):
         c.use([3, 5])
         c.project("both", 128000, 1)
         text = self.screen(12, 96)
-        self.assertIn("Replies ≈ 2 keep", text)
-        self.assertNotIn("0 omit", text)
+        self.assertIn("Index ≈ 2", text)
+        self.assertNotIn("2 in", text)
+        self.assertNotIn("0 out", text)
         self.assertNotIn("0 recall", text)
         v.select(3)
         text = self.screen(12, 96)
-        self.assertIn("1 keep   1 omit", text)
+        self.assertIn("Index ≈ 2 · 1 out", text)
         self.assertNotIn("Private answer", text)
         self.assertEqual(c.work, (3, 5))
+
+    def test_narrow_long_path_shows_the_selection_and_reply_change(self):
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Measure split {i}.",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[i - 1] if 1 < i <= 14 else [],
+                    )
+                    for i in range(1, 16)
+                ]
+            )
+        )
+        c, v = self.composer, self.view
+        for n in (1, 15):
+            c.use([n])
+            c.project(str(n), 128000)
+            c.reply = "Private answer"
+            c.finish(str(n), True)
+        c.project("active", 128000, assistant_turns=["1", "15"], complete_window=True)
+        self.screen(10, 67)
+        self.ui.focus = True
+        v.select(14)
+        small = self.screen(10, 67)
+        self.assertIn("Preview   D14   14 decisions", small)
+        self.assertIn("Replies  1 in · 1 out", small)
+        self.assertNotIn("D13 D12 D11", small)
+        self.assertNotIn("pending", small)
+        self.assertIn("14 added · 1 removed", self.screen(25, 147))
+        self.ui.key(ENTER)
+        self.assertIn("D13", self.screen(10, 67))
+        self.assertEqual(c.work, (15,))
 
     def test_empty_workspace_shows_restore_and_read_only_reason(self):
         v, ui, b = self.view, self.ui, self.board
@@ -1221,12 +1257,22 @@ class WorkspaceLayout(unittest.TestCase):
         menu = self.screen(10, 79)
         self.assertNotIn("Connections", menu)
         self.assertIn("D01   Actions   Separate tests.", menu.splitlines()[1])
-        self.assertIn("6. Explore project", menu)
+        self.assertIn("5. Explore project", menu)
+        self.assertNotIn("Zoom out", menu)
+        self.assertFalse(menu.splitlines()[-3].strip())
         self.assertIn("Chat and /goal follow D01.", menu)
         v.menu.text = "按参与者划分\n" * 20
         narrow = self.screen(10, 67)
         self.assertIn("按参与者划分", narrow.splitlines()[1])
         self.assertTrue(narrow.splitlines()[1].rstrip().endswith("…"))
+        self.choose_action("More actions")
+        actions = {cmd for cmd, _, _ in v.menu.picker.rows}
+        self.assertNotIn("pick", actions)
+        self.assertTrue({"note", "ask", "mark"} <= actions)
+        ui.key(ESC)
+        self.choose_action("Explore project")
+        self.assertEqual([cmd for cmd, _, _ in v.menu.picker.rows], ["read", "details"])
+        ui.key(ESC)
         ui.key(ESC)
         ui.parts.add(1, b.rows[1], "Keep the first set.")
         self.assertEqual(height(v, 24, 79), 12)
@@ -1234,6 +1280,32 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("Enter Connections", self.screen(12, 79))
         ui.key(ENTER)
         self.assertIn("Attached", self.screen(12, 79))
+        self.assertIn("Zoom out", self.screen(12, 79))
+        self.choose_action("More actions")
+        self.assertIn("pick", [cmd for cmd, _, _ in v.menu.picker.rows])
+
+    def test_last_card_can_still_leave_each_open_view(self):
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(decision="Split by subject.", reason="Sampling", impact="Test")
+                ]
+            )
+        )
+        self.ui.focus = True
+        v = self.view
+        self.screen(10, 79)
+        for command, title in (
+            ("scale", "Zoom in"),
+            ("zoom", "Show full cards"),
+            ("timeline", "Show map"),
+        ):
+            v.act(command)
+            self.ui.key(ENTER)
+            if command != "scale":
+                self.choose_action("Explore project")
+            self.choose_action(title)
+            self.assertFalse(v.timeline or v.canvas.overview or v.canvas.compact)
 
     def test_tall_terminal_preserves_chat_space_and_stable_split(self):
         v = self.view

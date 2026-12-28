@@ -180,7 +180,9 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 If a new dependency would put two directories’ reports on the same path, Codex tells you which choice would become unavailable. Keep the reports on separate paths. Use a **Related** link to move between them. For an older graph with a choice unavailable in both directories, ask Main to [show the proposed split](context-selector.md#results-cited-by-a-decision) before applying it.
 
-**Indexed replies** estimates how many attributed replies may be kept, omitted or recalled. **Recall from** lists the cards behind the planned excerpts when space permits. A single reply can cover several cards. **2 more replies on request** means Main can [look up two more excerpts](context-selector.md#comparing-four-branches) from here. The native adapter checks the actual request before applying the plan. **Chat only** keeps the full history.
+**Replies  1 in · 9 out · 2 recalled** means the selection keeps one attributed reply from the last known request window, leaves nine out and brings back two excerpts. A turn counts once, even when several cards share it. **Recall from** lists their sources when space permits. **2 more replies on request** means Main can [look up two more excerpts](context-selector.md#comparing-four-branches).
+
+**Index ≈** shows the local index size and estimated changes when the host supplies only part of the window or its size is unknown. The index can include replies that already left the window. **Chat only** keeps the full conversation.
 
 **Patched** shows a file Codex previously edited on the selected path. **+2** means two other names fit in this request. **Files on request** means Main can [look up the locations](context-selector.md#finding-files-on-a-long-path) even when none fit. Ask “Check the implementation of D01” from a card that depends on D01. No extra keystrokes are needed.
 
@@ -385,7 +387,9 @@ If you edited an earlier prompt in stock Codex, the graph [checks which turns re
 
 ### Project graph
 
-An empty map usually takes three rows. A single decision takes ten when space permits. With multiple cards, moving the cursor or switching focus keeps the split steady. **Enter Actions** opens the menu on a lone card. **Enter Connections** shows its neighbors alongside the menu. Short menus open above chat when they fit.
+An empty map usually takes three rows. A single decision takes ten when space permits. **Enter Actions** opens a short menu above chat. Zoom, multi-selection and the timeline appear once you add a second card, note or discussion. **Enter Connections** shows neighbors alongside the menu. Moving the cursor or switching focus keeps the split steady.
+
+The header counts decisions and flags choices that need review or are unavailable. On a narrow screen, a long path shows the selected cards and how many decision texts fit. Press **Enter** for direct connections.
 
 With the graph above chat, **↑ / ↓** recall inputs in the Codex editor. **PgUp / PgDn** scroll the conversation. On a Mac keyboard, use **Fn+↑ / Fn+↓**. When Codex shows **Back to bottom**, press **Esc** to return to the latest reply. With `--no-alt-screen`, use **Ctrl+T** to open the Codex transcript, then page through it. Press **Ctrl+T** again to close it.
 

@@ -38,8 +38,14 @@ def width(ch):
     return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
 
 
+def cell_width(text):
+    return len(text) if text.isascii() else sum(map(width, text))
+
+
 def pair(left, right, cols):
-    gap = cols - sum(map(width, left + right))
+    if not right:
+        return left
+    gap = cols - cell_width(left + right)
     return left + " " * gap + right if gap > 0 else left
 
 
@@ -83,7 +89,7 @@ def prose(text, limit):
     for token in re.findall(pattern, text):
         if unicodedata.category(token[0]).startswith("C"):
             continue
-        size = len(token) if token.isascii() else sum(map(width, token))
+        size = cell_width(token)
         if used and used + size > limit:
             yield line.rstrip()
             line, used = "", 0
@@ -99,12 +105,17 @@ def prose(text, limit):
 
 
 def fit(text, limit):
-    if limit > 0 and text.isascii() and text.isprintable():
-        return text.ljust(limit) if len(text) <= limit else text[: limit - 1] + "…"
+    if limit > 0 and text.isprintable():
+        if text.isascii():
+            return text.ljust(limit) if len(text) <= limit else text[: limit - 1] + "…"
+        # Most card rows are already wrapped. Measure them once, including
+        # wide characters, combining marks and single-cell box borders.
+        if len(text) <= limit and (used := cell_width(text)) <= limit:
+            return text + " " * (limit - used)
     line = next(wrap(text, limit))
     if len(line) < len(text):
         line = next(wrap(line, limit - 1)) + "…"
-    return line + " " * max(0, limit - sum(map(width, line)))
+    return line + " " * max(0, limit - cell_width(line))
 
 
 class Panel:

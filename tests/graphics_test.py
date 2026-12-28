@@ -986,6 +986,14 @@ class Display(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(b"\033P", t.paint)
                 self.assertNotIn(b"\033_G", t.paint)
 
+    async def test_only_trim_unstyled_padding_cleared_by_the_workspace(self):
+        row = self.t.graphics.row
+        painted = "\033[48;5;235m選択   \033[0m"
+        padded = painted + " " * 120
+        self.assertTrue(row(1, padded, workspace=True).endswith(painted + "\033[K"))
+        self.assertTrue(row(1, padded).endswith(padded))
+        self.assertEqual(row(1, " " * 200, workspace=True), "\033[2;1H\033[0m\033[K")
+
     async def test_sixel_client_clear_and_resize(self):
         self.require_cairo()
         os.environ["TERM"] = "xterm"

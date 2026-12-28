@@ -820,6 +820,56 @@ class SelectionPolicy(unittest.TestCase):
         two = select_context(self.index, ["api", "ui"], replies, current="current")
         self.assertEqual(two.recall, ("both",))
 
+    def test_complete_window_limits_exclusions_without_limiting_recall(self):
+        replies = (
+            Reply("latest", {"api": "2"}, True),
+            Reply("recent", {"api": "1"}, True),
+            Reply("remote", {"ui": "1"}, True),
+            Reply("older", {"api": "2"}, True),
+            Reply("shared", {"api": "2", "ui": "1"}, True),
+            Reply("held", {"store": "7"}, True),
+            Reply("unknown", {"missing": "1"}, True),
+            Reply("unowned", {}),
+            Reply("current", {"ui": "1"}),
+        )
+        for roots in (["api"], ["ui"], ["api", "ui"]):
+            for bits in product((True, False), repeat=6):
+                visible = {r.ref for r, yes in zip(replies, bits) if yes}
+                visible.update(("current", "unowned", "unknown", "untracked"))
+                args = dict(current="current", visible=visible)
+                legacy = select_context(self.index, roots, replies, **args)
+                exact = select_context(
+                    self.index, roots, replies, complete_window=True, **args
+                )
+                self.assertIsNone(legacy.window_count)
+                self.assertEqual(
+                    exact,
+                    replace(
+                        legacy,
+                        omit={t: r for t, r in legacy.omit.items() if t in visible},
+                        window_count=sum(bits),
+                    ),
+                )
+
+    def test_compacted_discussion_retains_its_own_fallback_only(self):
+        items = {n: Material("api", "api", turn=n) for n in ("note", "sibling")}
+        replies = [Reply(n, {"api": "2"}, discussion=n) for n in items]
+        for owner in ("api", "note", "sibling"):
+            for visible in ((), ("sibling",), ("note", "sibling")):
+                args = dict(visible=visible, material=items)
+                original = select_context(self.index, [owner], replies, **args)
+                scoped = select_context(
+                    self.index, [owner], replies, complete_window=True, **args
+                )
+                self.assertEqual(
+                    scoped,
+                    replace(
+                        original,
+                        omit={k: v for k, v in original.omit.items() if k in visible},
+                        window_count=len(visible),
+                    ),
+                )
+
     def test_partial_ownership_always_preserves_the_original(self):
         for ref, version in product(
             ("api", "store", "theme", "missing"), ("1", "2", "")

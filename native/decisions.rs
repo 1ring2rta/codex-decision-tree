@@ -20,6 +20,8 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
+const MAX_ASSISTANT_TURNS: usize = 4096;
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Projection {
@@ -128,11 +130,12 @@ pub(super) async fn project(
     // the current turn. A protected or unowned message still occupies a slot.
     // Match the local reply index. Applying a shorter display limit here
     // would lose a quiet branch behind messages the adapter will omit.
-    let assistant_turns: Vec<_> = items[..current_start(&items, current)]
+    let boundary = current_start(&items, current);
+    let assistant_turns: Vec<_> = items[..boundary]
         .iter()
         .rev()
         .filter(|entry| assistant(entry))
-        .take(4096)
+        .take(MAX_ASSISTANT_TURNS)
         .map(|entry| {
             if retained(entry) {
                 None
@@ -141,9 +144,18 @@ pub(super) async fn project(
             }
         })
         .collect();
+    // Only a complete window can narrow the omit list. An earlier answer
+    // interleaved with this turn would otherwise sit outside the prefix.
+    let assistant_turns_complete = assistant_turns.len() < MAX_ASSISTANT_TURNS
+        && !items[boundary..].iter().any(|entry| {
+            assistant(entry)
+                && entry.item.turn_id().is_some_and(|id| id != current)
+                && !retained(entry)
+        });
     let Some(mut plan) = request(json!({
         "protocol": 1, "thread": thread, "turn": current, "window": window, "epoch": epoch,
         "portable": portable, "assistant_turns": assistant_turns,
+        "assistant_turns_complete": assistant_turns_complete,
     }))
     .await
     else {
