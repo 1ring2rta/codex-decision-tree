@@ -1,6 +1,74 @@
 """Route unfinished reviews without changing decision edges or receipt history."""
 
+from dataclasses import dataclass
 import json
+
+from context_selector import dependency_order
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewPath:
+    """One turn's upper bound. The durable review keeps every branch."""
+
+    source: int
+    receipt: int
+    nodes: tuple[int, ...]
+    depths: tuple[int, ...]
+    revisions: tuple[int, ...]
+    outside: int
+
+    @property
+    def tip(self):
+        return self.nodes[0]
+
+    def distances(self):
+        return dict(zip(self.nodes, self.depths))
+
+    def pending(self, board):
+        return tuple(
+            n
+            for n in self.nodes
+            if board.reviews.includes(board.rows.get(n, {}), self.receipt)
+            and not board.selection_rows[n].get("result_hold")
+        )
+
+    def check_request(self, args):
+        """A graph edit cannot fall back to map-wide reads or another receipt."""
+        fields = set(args) - {"decisions"}
+        if args.get("decisions"):
+            valid = fields <= {"intents", "review_id"} and not args.get("intents")
+        elif "review_id" in fields:
+            valid = fields <= {"review_id", "after_id", "replacement_result"}
+        else:
+            valid = len(fields) == 1 and fields <= {
+                "record_cursor",
+                "decision_cursor",
+                "review_cursor",
+                "patch_cursor",
+                "material_cursor",
+                "intent_cursor",
+                "reply_cursor",
+                "reply_detail",
+                "compare_replies",
+            }
+        if not valid or args.get("review_id", self.receipt) != self.receipt:
+            raise ValueError("Use only this path's review_id and its current cursors")
+        request = args.get("replacement_result")
+        if isinstance(request, dict) and request.get("id") not in self.nodes:
+            raise ValueError("Read replacement results only for this review path")
+
+    def check_changes(self, board, changes, parents):
+        """Check all writes against the live receipt under the board lock."""
+        allowed = set(self.pending(board))
+        inputs = None
+        for n, _, value in changes:
+            if n not in allowed:
+                raise ValueError("Update only pending decisions on this review path")
+            if "depends_on" in value:
+                if inputs is None:
+                    inputs = set(dependency_order(parents, (self.source, *allowed)))
+                if not inputs.issuperset(value["depends_on"]):
+                    raise ValueError("Use only existing inputs on this review path")
 
 
 class UnreadReplacement(ValueError):

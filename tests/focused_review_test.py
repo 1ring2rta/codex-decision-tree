@@ -1,0 +1,399 @@
+"""A temporary review may narrow a receipt. Its saved membership stays intact."""
+
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_rule_test import ReviewProject, choice
+from patch_page_test import groups
+from bridge import encode
+from compose import Composer
+from context_pages import projected_bytes, tool_bytes
+from impact import Impact
+from reviews import StaleReview
+
+
+def launch(project, path):
+    b, board = project.b, project.board
+    before = board.review_before(path.source)
+    b.review(
+        path.source, [board.rows[n] for n in path.nodes], expected=before, path=path
+    )
+    req = json.loads(b.writer.write.call_args.args[0])
+    data = req["params"]["additionalContext"]
+    event = json.loads(data["decision_event"]["value"])
+    context = json.loads(data["decision_continuity"]["value"])
+    b.server(encode(dict(id=req["id"], result=dict(turn=dict(id="review")))))
+    project.notify("turn/started", turn=dict(id="review"))
+    project.notify(
+        "item/completed",
+        turnId="review",
+        item=dict(type="userMessage", content=req["params"]["input"]),
+    )
+    return event, context, project.c.project("review", 128000)["context"]
+
+
+class Focused(ReviewProject):
+    # D01 -> D02 -> D04 <- D03. D05 shares the change, D06 is independent.
+    def setUp(self):
+        super().setUp()
+        self.add_choice("Private sibling", 1)
+        self.add_choice("Independent work")
+        self.c.use((6,))
+
+    def open_path(self, tip=4):
+        self.board.correct(self.board.rows[1], "Stratify by household")
+        path = self.board.path_review(1, tip)
+        return path, launch(self, path)
+
+    def keep(self, n, **fields):
+        return dict(
+            id=n, revision=self.board.rows[n]["revision"], review="keep", **fields
+        )
+
+    def test_source_correction_and_shared_quotes_only_for_this_path(self):
+        self.seed(
+            dict(quote="Keep the unit constant.", nodes=[2, 5]),
+            dict(quote="Export to a private table.", nodes=[5]),
+            dict(quote="Use the deployment layout.", nodes=[6]),
+            dict(quote="Keep observations local.", project=True),
+        )
+        self.board.record(dict(decisions=[dict(id=4, revision=1, links=[5])]))
+        self.c.compacted = ("unrelated older message",)
+        path, (event, continuity, plan) = self.open_path()
+        self.assertEqual(path.nodes, (4, 2, 1))
+        self.assertEqual([r["id"] for r in event["review"]], list(path.nodes))
+        self.assertEqual(event["review_id"], path.receipt)
+        self.assertEqual(event["outside_count"], 1)
+        self.assertTrue(event["correction"])
+        self.assertEqual(plan["work"], ["D04", "D01"])
+        self.assertEqual(self.c.work, (6,))
+        self.assertFalse(self.c.sources)
+        self.assertFalse(self.c.patch_scope())
+        packet = self.call(review_id=path.receipt)
+        notes = self.call(intent_cursor=packet["intent_cursor"])["intents"]
+        self.assertEqual({i["id"] for i in notes}, {1, 4})
+        shared = next(i for i in notes if i["id"] == 1)
+        self.assertEqual(shared["nodes"], [2])
+        self.assertEqual(shared["other_node_count"], 1)
+        data = str((event, continuity, plan, packet, notes))
+        for hidden in (
+            "Private sibling",
+            "Independent work",
+            "private table",
+            "deployment layout",
+            "older message",
+        ):
+            self.assertNotIn(hidden, data)
+        self.assertIn("Exporter", data)
+        self.assertEqual(
+            self.call(review_cursor="current")["open_reviews"][0]["review_count"], 3
+        )
+        self.assertEqual(
+            self.call(
+                dict(id=1, revision=2, decision="One household per fold"),
+                self.keep(2),
+                self.keep(4),
+            )["saved"],
+            [dict(id=n, revision=self.board.rows[n]["revision"]) for n in (1, 2, 4)],
+        )
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.assertEqual(self.call(review_id=path.receipt)["total"], 0)
+        self.finish()
+        self.assertIsNone(self.c.review_path)
+        self.assertEqual(self.c.work, (6,))
+        self.assertEqual(self.board.reviews.sources, {5: 1})
+        self.assertIsNone(self.board.path_review(1, 5))
+        self.assertEqual(
+            self.board.record(dict(decisions=[], review_id=path.receipt))["records"][0][
+                "id"
+            ],
+            5,
+        )
+
+    def test_no_ambient_or_cross_receipt_reads_or_writes_even_in_one_batch(self):
+        path, _ = self.open_path()
+        for fields in (
+            {},
+            dict(after_id=0),
+            dict(after_intent_id=0),
+            dict(review_id=path.receipt + 1),
+            dict(work_cursor="current"),
+            dict(branch_cursor="current"),
+            dict(workspace_repair=dict(id=5, revision=2)),
+            dict(review_id=path.receipt, candidate_page=dict(intent_id=1)),
+            dict(
+                review_id=path.receipt,
+                replacement_result=dict(id=5, revision=2, source=3),
+            ),
+            dict(intents=[dict(id=1, revision=1, retire=True)]),
+        ):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.call(**fields)
+        seq = self.board.seq
+        for bad in (
+            self.keep(5),
+            self.keep(4, depends_on=[5]),
+            choice("New work", 2),
+            dict(id=3, revision=1, title="A new title"),
+            dict(id=6, revision=1, links=[1]),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                ValueError, "review path"
+            ):
+                self.call(self.keep(2), bad)
+            self.assertEqual(self.board.seq, seq)
+        with self.assertRaisesRegex(ValueError, "chat turn"):
+            self.call(self.keep(4), review_id=path.receipt)
+        self.call(self.keep(2))
+        self.c.project("review", 128000)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(dict(id=2, revision=3, title="Already confirmed"))
+        self.assertEqual(
+            [r["id"] for r in self.call(review_id=path.receipt)["records"]], [1, 4]
+        )
+        self.finish("interrupted")
+        self.assertEqual(self.c.work, (6,))
+        self.assertEqual(self.board.local_pending(1), [4, 5])
+
+    def test_retired_host_moves_just_its_pending_card_without_adding_an_edge(self):
+        self.begin("edit", (6,))
+        self.call(dict(choice("Average per session", 1), id=2, revision=1))
+        receipt = self.change()
+        self.call(
+            dict(id=2, revision=self.board.rows[2]["revision"], review="retire"),
+            review_id=receipt,
+        )
+        self.finish()
+        path = self.board.path_review(1, 4)
+        self.assertEqual(path.nodes, (4,))
+        self.assertEqual(path.receipt, receipt)
+        self.assertEqual(self.board.reviews.inherited[1], {4: 2})
+        event, _, plan = launch(self, path)
+        self.assertEqual(event["review_count"], 1)
+        self.assertEqual(plan["work"], ["D04", "D01"])
+        (item,) = self.call(review_id=receipt)["records"]
+        self.assertEqual(item["retired_inputs"], [2])
+        self.assertEqual(item["depends_on"], [3])
+        self.call(self.keep(4, depends_on=[1, 3]))
+        self.assertEqual(self.board.local_pending(1), [5])
+        self.assertEqual(self.board.rows[4]["value"]["depends_on"], [1, 3])
+        self.finish()
+        self.assertEqual(self.c.work, (6,))
+
+    def test_oversize_correction_never_reuses_full_map_detail_cursors(self):
+        self.board.correct(self.board.rows[1], "Long correction. " * 450)
+        path = self.board.path_review(1, 4)
+        read = dict(decisions=[], review_id=path.receipt)
+        full = self.board.record(read)["records"][0]["record_cursor"]
+        launch(self, path)
+        packet = self.call(review_id=path.receipt)
+        token = packet["records"][0]["record_cursor"]
+        self.assertNotEqual(token, full)
+        with self.assertRaises(ValueError):
+            self.call(record_cursor=full)
+        with self.assertRaises(ValueError):
+            self.board.record(dict(decisions=[], record_cursor=token))
+        while token:
+            detail = self.call(record_cursor=token)
+            self.assertEqual(detail["id"], 1)
+            self.assertLessEqual(tool_bytes(detail), 8192)
+            token = detail.get("record_cursor")
+        self.finish()
+        self.assertEqual(
+            self.board.record(dict(decisions=[], record_cursor=full))["id"], 1
+        )
+
+    def test_files_are_paged_by_tip_and_joint_patches_must_fit_wholly(self):
+        for i, (name, nodes) in enumerate(
+            [
+                ("shared.py", (2, 4)),
+                ("outside.py", (4, 5)),
+                ("sibling.py", (5,)),
+                ("source.py", (1,)),
+                ("common.py", (4,)),
+                ("common.py", (5,)),
+            ]
+        ):
+            self.save(name, f"edit-{i}", nodes)
+        for n in (2, 4):
+            for i in range(19):
+                self.save(f"stage{n}/{i}.py", f"stage-{n}-{i}", (n,))
+        self.c.use((6,))
+        path, (_, continuity, _) = self.open_path()
+        page = self.call(review_id=path.receipt)
+        self.assertIn("patch_cursor", page)
+        seen = []
+        token = page["patch_cursor"]
+        while cursor := page.get("patch_cursor"):
+            page = self.call(patch_cursor=cursor)
+            self.assertTrue(page["review_only"])
+            self.assertEqual(page["review_id"], path.receipt)
+            self.assertLessEqual(max(projected_bytes(page), tool_bytes(page)), 8192)
+            seen.extend(groups(page))
+        self.assertTrue(all("D04" in nodes for _, nodes in seen[:12]))
+        self.assertCountEqual(
+            seen,
+            [
+                ("shared.py", ("D02", "D04")),
+                ("common.py", ("D04",)),
+                ("source.py", ("D01",)),
+                *(
+                    (f"stage{n}/{i}.py", (f"D{n:02}",))
+                    for n in (2, 4)
+                    for i in range(19)
+                ),
+            ],
+        )
+        initial = groups(continuity)
+        while cursor := continuity.get("patch_cursor"):
+            continuity = self.call(patch_cursor=cursor)
+            initial.extend(groups(continuity))
+        self.assertCountEqual(initial, [g for g in seen if g[0] != "source.py"])
+        self.call(self.keep(2))
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=token)
+        self.c.project("review", 128000)
+        new = self.call(review_id=path.receipt)
+        self.assertEqual(
+            self.call(patch_cursor=new["patch_cursor"])["patch_group_total"], 21
+        )
+        self.steer(6)
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=new["patch_cursor"])
+        self.assertEqual(self.call(review_id=path.receipt)["total"], 3)
+
+    def test_selected_tip_is_in_first_batch_even_when_it_overflows(self):
+        tip = 2
+        for n in range(40):
+            tip = self.add_choice(f"Rule {n} " + "Keep counts per household. " * 8, tip)
+        path, (event, continuity, _) = self.open_path(tip)
+        self.assertEqual(event["review"][0]["id"], tip)
+        self.assertEqual(event["review_count"], 42)
+        self.assertLessEqual(projected_bytes(continuity), 4096)
+        after, seen = 0, []
+        while True:
+            page = self.call(review_id=path.receipt, after_id=after)
+            self.assertLessEqual(max(tool_bytes(page), projected_bytes(page)), 8192)
+            self.assertEqual(page["total"], 42)
+            seen.extend(row["id"] for row in page["records"])
+            if not (after := page.get("next_after_id")):
+                break
+        self.assertEqual(seen, sorted(path.nodes))
+        self.assertEqual(self.c.work, (6,))
+
+    def test_report_reply_never_belongs_to_the_shared_source_or_a_sibling(self):
+        self.begin("edit", (6,))
+        self.change()
+        self.finish()
+        launch(self, self.board.path_review(1, 4))
+        self.call(self.keep(2), self.keep(4))
+        self.c.project("review", 128000)
+        self.c.reply = "The interval report is ready."
+        self.finish()
+        for n in (1, 2, 4, 5):
+            view = Composer(self.board)
+            view.use([n])
+            recent = view.project("next", 128000, assistant_turns=["review"])
+            compact = view.project("next", 128000, 1)
+            if n == 4:
+                self.assertEqual(recent["context"]["recent_assistant_nodes"], [["D04"]])
+                self.assertEqual(compact["reply_nodes"]["review"], ["D04"])
+            else:
+                self.assertIn("review", recent["omit"])
+                self.assertIn("review", compact["omit"])
+                self.assertNotIn("interval report", str(compact))
+
+    def test_unfinished_review_reply_does_not_return_after_later_confirmation(self):
+        path, _ = self.open_path()
+        self.c.basis = self.c.cache.basis
+        self.c.reply = "Waiting for the report."
+        self.finish()
+        self.c.use((5,))
+        self.assertIn("review", self.c.project("next", 128000)["omit"])
+        self.finish()
+        self.board.record(dict(decisions=[self.keep(4)]), review=(1, path.receipt))
+        self.c.use((4,))
+        self.assertIn("review", self.c.project("later", 128000, 1)["omit"])
+
+    def test_inherited_review_reply_checks_a_disconnected_input_only_when_read(self):
+        self.begin("edit", (6,))
+        self.call(dict(choice("Session mean", 1), id=2, revision=1))
+        receipt = self.change()
+        self.call(
+            dict(id=2, revision=self.board.rows[2]["revision"], review="retire"),
+            review_id=receipt,
+        )
+        self.finish()
+        launch(self, self.board.path_review(1, 4))
+        self.call(self.keep(4, depends_on=[3]))
+        self.c.project("review", 128000)
+        self.c.reply = "Report checked against the split."
+        self.finish()
+        for i in range(4):
+            self.begin(f"answer-{i}", (4,))
+            self.c.reply = f"More recent answer {i}."
+            self.finish()
+        self.begin("ask", (4,), project=False)
+        visible = self.c.project("ask", 128000, assistant_turns=["review"])
+        self.assertIn(1, self.c.cache.delivered_basis(visible).paths)
+        first = self.c.project("ask", 128000, 1)
+        self.assertNotIn(1, self.c.cache.delivered_basis(first).paths)
+        self.call(reply_cursor=first["context"]["reply_cursor"])
+        expanded = self.c.project("ask", 128000, 1)
+        self.assertIn("review", expanded["reply_nodes"])
+        self.c.basis = self.c.cache.delivered_basis(expanded)
+        self.assertIn(1, self.c.basis.paths)
+        self.assertNotIn("D01", str(expanded["context"]))
+        self.board.record(
+            dict(decisions=[dict(choice("Rebalance"), id=1, revision=2)]),
+            turn="elsewhere",
+        )
+        self.assertIn("Inputs changed", self.call(choice("New report", 4))["error"])
+        self.assertIn("review", self.c.project("ask", 128000, 1)["omit"])
+
+    def test_preview_cannot_expand_after_another_client_changes_the_choice(self):
+        self.board.correct(self.board.rows[1], "New split")
+        path = self.board.path_review(1, 4)
+        before = self.board.review_before(1)
+        dialog = Impact(SimpleNamespace(board=self.board), before, path=path)
+        body = str(list(dialog.content(SimpleNamespace(board=self.board))))
+        self.assertNotIn("Private sibling", body)
+        self.assertIn("Compare", body)
+        self.assertIn("Score", body)
+        self.board.record(
+            dict(decisions=[dict(id=4, revision=2, depends_on=[2, 3, 5])])
+        )
+        self.b.writer.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Review changed"):
+            self.b.review(1, [], expected=before, path=path)
+        self.b.writer.write.assert_not_called()
+        self.assertIsNone(self.board.path_review(1, 4))
+
+    def test_stale_retry_and_shared_input_changes_obey_the_open_path(self):
+        other = self.add_choice("Another comparison", 2)
+        path, _ = self.open_path()
+        prior = self.board.rows[other]
+        self.call(dict(choice("Measure household counts", 1), id=2, revision=2))
+        self.c.project("review", 128000)
+        self.assertEqual(self.board.rows[other]["revision"], prior["revision"] + 1)
+        self.assertEqual(self.board.rows[other]["review_owner"], path.receipt)
+        self.assertEqual(self.board.rows[5]["revision"], 2)
+        self.call(dict(id=1, revision=2, decision="One household per fold"))
+        self.c.project("review", 128000)
+        with self.assertRaises(StaleReview) as stale:
+            self.call(dict(id=4, revision=2, review="keep"))
+        retry = self.b.stale_review(stale.exception)
+        self.assertEqual(retry["current_review"]["total"], 1)
+        self.assertEqual(retry["current_review"]["records"][0]["id"], 4)
+        self.assertNotIn("Another comparison", str(retry))
+        self.call(self.keep(4))
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.assertEqual(set(self.board.local_pending(1)), {other, 5})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -49,6 +49,7 @@ jobs:
           python3 -IS tests/patch_path_test.py
           python3 -IS tests/patch_page_test.py
           python3 -IS tests/review_rule_test.py
+          python3 -IS tests/focused_review_test.py
           python3 -IS tests/review_input_test.py
           python3 -IS tests/review_result_test.py
           python3 -IS tests/review_reconnect_test.py
@@ -239,3 +240,5 @@ jobs:
           python3 tests/return_changes.py bin/codex --compose --portable --enable code_mode_only
           python3 tests/evidence_order.py bin/codex --compose --portable
           python3 tests/evidence_order.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/focused_review.py bin/codex --compose --portable
+          python3 tests/focused_review.py bin/codex --compose --portable --enable code_mode_only

@@ -266,6 +266,12 @@ If the report is [already under review](validation/README.md#what-if-main-has-al
 
 If you return to a report several steps downstream, run `/decision` and press **Enter → Review from D01** on the report. With several edits, pick one under **Review changes on this path**. You can see the original change and every affected branch, including user constraints left without a scope. **Esc** takes you back to the report. **Enter → Continue review** asks Main to check the full list.
 
+To finish just the report, choose **Enter → Review this path** on its pending card. The preview shows which decisions Main can resolve and how many will wait. **Enter** sends that list. **Esc** cancels. Your saved working position stays put.
+
+For example, changing a validation split affects both a confidence interval and a prediction export. [Reviewing the interval](../tests/focused_review.py) checks four choices, including the bootstrap method. The export stays open under the original edit. If Main changes a shared input, every dependent still gets a fresh check. The path option appears when a separate branch can wait. Use the full review for merged trials and user constraints that need a new home.
+
+Open [the replay](validation/review.html) from a checkout. Step through the example with **Next** or watch it in 24 seconds. Expand **Inspect the request and tool results** to see how the adapter handles a call that tries to approve the export too.
+
 You can [review the validation report while working on the benchmark](validation/README.md#review-validation-while-working-on-the-benchmark). Main receives the validation rules for that review. Your next ordinary message picks up the benchmark and its own rules.
 
 Suppose D03 reports confidence intervals for a metric at D02. You change the split at D01 and retire D02 while the report still needs review. On D03, choose **Review from D01**. The line **D03 pending · via D02** explains how it got there. Main can keep the report and connect it to the new split in one change. Until then, D01 stays outside the report’s context unless another dependency or your selection includes it.

@@ -161,8 +161,11 @@ class RepairPreview(Page):
 
 
 class Impact(Page):
-    def __init__(self, ui, before, proposed=None, *, back=None, candidate=None):
+    def __init__(
+        self, ui, before, proposed=None, *, back=None, candidate=None, path=None
+    ):
         self.before, self.proposed = before, proposed
+        self.path = path
         self.number = before[0]["id"]
         self.opened_from = (
             (candidate, ui.board.rows[candidate]["revision"])
@@ -172,7 +175,11 @@ class Impact(Page):
         self.back = back
         super().__init__(
             f"{tag(self.number)}   "
-            + ("Review changes" if proposed is None else "Review impact")
+            + (
+                f"Review path to {tag(path.tip)}"
+                if path
+                else "Review changes" if proposed is None else "Review impact"
+            )
         )
         self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
         scope = {row["id"] for row in before}
@@ -180,6 +187,8 @@ class Impact(Page):
         self.excluded = [n for n in self.graph.affected(self.number) if n not in scope]
 
     def pending(self, ui):
+        if self.path:
+            return [ui.board.rows[n] for n in self.path.pending(ui.board)]
         owner = self.before[0].get("review_owner")
         for_review = []
         for old in self.before:
@@ -203,7 +212,7 @@ class Impact(Page):
         )
 
     def constraints(self, ui):
-        if self.proposed is not None:
+        if self.proposed is not None or self.path:
             return {}
         # A stale open dialog cannot inherit the next edit's quotations.
         row = ui.board.rows.get(self.number, {})
@@ -252,6 +261,9 @@ class Impact(Page):
             yield REVIEW, "Open this review in the original working directory."
             return
         preview = self.proposed is not None
+        if self.path:
+            yield REVIEW, f"{len(self.path.nodes)} to review · {self.path.outside} left for later"
+            yield "", ""
         change = top.get("review_input_change") if not preview else None
         if not preview and (lost := ui.board.review_losses.get(self.number)):
             names = "  ".join(map(tag, lost))
@@ -311,7 +323,10 @@ class Impact(Page):
                         choices
                     )
         affected, elsewhere = self.before[1:], []
-        if preview:
+        if self.path:
+            by_id = {r["id"]: r for r in affected}
+            affected = [by_id[n] for n in self.path.nodes if n in by_id]
+        elif preview:
             affected, elsewhere = ui.board.reviews.partition(self.number, affected)
         count = len(affected)
         yield "", ""
@@ -366,7 +381,9 @@ class Impact(Page):
             yield DIM, f"Other open reviews · {len(elsewhere)}"
             for row, owner in elsewhere:
                 yield DIM, f"{tag(row['id'])}   Review from {tag(owner)}"
-        others = [n for n in self.outside if n not in self.excluded]
+        others = (
+            [] if self.path else [n for n in self.outside if n not in self.excluded]
+        )
         if others:
             yield DIM, f"Outside this review · {len(others)}"
             # Put nearby choices first. Unrelated projects need no long listing.
@@ -404,7 +421,7 @@ class Impact(Page):
                 not pending and not self.constraints(ui)
             ):
                 return "↑↓ Scroll   Esc back"
-            action = "Continue review"
+            action = "Review this path" if self.path else "Continue review"
         else:
             action = "Apply & continue" if cols >= 35 else "Apply"
         return f"Enter {action}   Esc back" + ("    ↑↓ Scroll" if cols >= 46 else "")
@@ -425,6 +442,7 @@ class Impact(Page):
                         pending,
                         expected=self.before,
                         opened_from=self.opened_from,
+                        **({"path": self.path} if self.path else {}),
                     )
                     if ui.workspace:
                         ui.project.resume_work()

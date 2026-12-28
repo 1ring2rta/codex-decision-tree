@@ -172,6 +172,16 @@ class NativeRequest:
     projected: bool = True
     inputs: tuple[int, ...] = ()
     basis: InputBasis | None = None
+    recall_inputs: dict = field(default_factory=dict)
+
+    def delivered_basis(self, plan):
+        """Include off-path evidence only for excerpts actually sent this time."""
+        if not self.basis or not self.recall_inputs:
+            return self.basis
+        paths = self.basis.paths.copy()
+        for turn, _ in plan.get("recalled", ()):
+            paths.update(self.recall_inputs.get(turn, {}))
+        return replace(self.basis, paths=paths)
 
 
 def reply_targets(scope):
@@ -243,7 +253,16 @@ def add_history(data, messages, space):
 
 
 def continuity(
-    rows, number, pending, work, messages=(), *, intent=None, inputs=(), losses=None
+    rows,
+    number,
+    pending,
+    work,
+    messages=(),
+    *,
+    intent=None,
+    inputs=(),
+    losses=None,
+    focused=False,
 ):
     """Read-only context for one correction. Only the receipt defines review."""
     data = dict(intent or {})
@@ -269,7 +288,7 @@ def continuity(
     for row in (source, *pending):
         candidates.update(dict.fromkeys(row["value"].get("depends_on", ())))
     candidates.update(dict.fromkeys(inputs))
-    if is_key(source) or pending:
+    if not focused and (is_key(source) or pending):
         candidates.update(
             dict.fromkeys(
                 n
@@ -806,6 +825,7 @@ class Composer:
         self.compacted = ()
         self.repair = False
         self.review = None
+        self.review_path = None
         self.chat_receipts = {}
         self.open_reviews = None
         self.candidate_revisions = {}
@@ -1059,6 +1079,7 @@ class Composer:
         self.created = None
         self.repair = False
         self.review = None
+        self.review_path = None
         self.chat_receipts.clear()
         self.open_reviews = None
         self.candidate_revisions.clear()
@@ -1102,7 +1123,16 @@ class Composer:
         elif self.created is None:
             self.created = {}
 
-    def start(self, turn, once=None, *, auto_follow=True, repair=False, review=None):
+    def start(
+        self,
+        turn,
+        once=None,
+        *,
+        auto_follow=True,
+        repair=False,
+        review=None,
+        review_path=None,
+    ):
         if turn != self.turn:
             self.patches = TurnPatches(self.board.files.known)
             self.turn = turn
@@ -1112,6 +1142,7 @@ class Composer:
             self.receipts.clear()
             self.repair = False
             self.review = None
+            self.review_path = None
             self.chat_receipts.clear()
             self.open_reviews = None
             self.candidate_revisions.clear()
@@ -1134,6 +1165,7 @@ class Composer:
             self.drop_focus()
             self.repair = repair
             self.review = review if repair else None
+            self.review_path = review_path if repair else None
             if any(n < 0 for n in once):
                 self.parts.refresh()
             self.focus = self.valid(once)
@@ -1331,6 +1363,21 @@ class Composer:
                 # requests. A turn that rewrote decisions has ambiguous owners.
                 owners, targets = self.portable.sources, self.portable.targets
                 epoch = UNKNOWN_WINDOW
+            if self.review_path and success:
+                # The shared edit and any revised inputs are evidence for
+                # the answer. Only the selected endpoint owns that answer.
+                tip = self.review_path.tip
+                if not owners and self.reply:
+                    # An unfinished review still has known provenance. Keep
+                    # its pending version out of other branches and never
+                    # treat a later confirmation as delivery of that version.
+                    basis = self.portable.basis if self.portable else self.basis
+                    owners = basis.paths if basis else {}
+                    if epoch is None:
+                        epoch = UNKNOWN_WINDOW
+                evidence = {n: version for n, version in owners.items() if n != tip}
+                targets = dict(nodes={tip: tip}, evidence={tip: evidence})
+                owners = {tip: owners[tip]} if tip in owners else {}
             advance = success and self.created
             save_paths = self.patches.finish(success)
             if (
@@ -1385,6 +1432,7 @@ class Composer:
             self.received_prompt = False
             self.receipts.clear()
             self.review = None
+            self.review_path = None
             self.chat_receipts.clear()
             self.open_reviews = None
             self.candidate_revisions.clear()
@@ -1604,6 +1652,12 @@ class Composer:
             for n in roots
             if n in versions and active(self.board.selection_rows[n])
         }
+        if self.review_path and (
+            self.review_path.tip not in sources
+            or self.review_path.source not in sources
+        ):
+            # A pending branch must not lend its answer to the common source.
+            return {}, {}
         targets = {}
         if any(n < 0 for n in nodes):
             cards = {
@@ -1685,7 +1739,9 @@ class Composer:
             assistant_turns=self.last_assistant_turns,
             messages=(
                 self.compacted
-                if self.repair and not self.board.has_intent_history
+                if self.repair
+                and not self.review_path
+                and not self.board.has_intent_history
                 else ()
             ),
         )
@@ -1718,6 +1774,7 @@ class Composer:
             plan,
             pages,
             inputs=inputs,
+            recall_inputs=projection.selection.recall_inputs,
             basis=self.input_basis(
                 inputs,
                 projection.selection.reply_inputs,
@@ -1872,7 +1929,9 @@ class Composer:
         graph = self.review if self.repair else None
         version = self.turn, revision(board), tuple(self.chat_receipts.items()), graph
         if not self.open_reviews or self.open_reviews.version != version:
-            self.open_reviews = OpenReviews(board, version, self.chat_receipts, graph)
+            self.open_reviews = OpenReviews(
+                board, version, self.chat_receipts, graph, self.review_path
+            )
         return self.open_reviews.page(board, cursor)
 
     def read_branches(self, args):
@@ -2054,11 +2113,18 @@ class Composer:
             else:
                 source = self.review[0]
                 extra = merge_inputs(board.rows[source], board.rows)
-                roots = (source, *extra, *board.local_pending(source))
+                pending = (
+                    self.review_path.pending(board)
+                    if self.review_path
+                    else board.local_pending(source)
+                )
+                roots = (source, *extra, *pending)
         return frozenset(dependency_order(LiveParents(board.rows), roots))
 
     def review_list(self, packet, receipt, *, after=0, budget=REVIEW_BYTES):
         """Offer inputs only for a review delivered to this turn."""
+        if self.review_path and not packet["total"]:
+            return
         board = self.board
         source = self.chat_receipts.get(receipt)
         chat = source is not None
@@ -2077,7 +2143,10 @@ class Composer:
             source in board.workspace_paths.held
             or (
                 packet["total"]
-                and packet["total"] == board.record_pages.unavailable.get(receipt)
+                and packet["total"]
+                == board.record_pages.for_path(self.review_path).unavailable.get(
+                    receipt
+                )
                 and source not in board.intent_reviews
             )
         ):
@@ -2102,7 +2171,11 @@ class Composer:
         # Preserve cursors across record pages and interleaved reviews. Cache
         # empty matches too, so a long review walks its prerequisites only once.
         pages = {p.field: p for p in self.input_pages if p.review_id == receipt}
-        files = chat and bool(board.files.by_node) and "patch_cursor" not in pages
+        files = (
+            (chat or self.review_path)
+            and bool(board.files.by_node)
+            and "patch_cursor" not in pages
+        )
         # An open graph review can outlive the quotes supplied at launch.
         rules = (
             bool(board.intents or board.intent_releases)
@@ -2110,11 +2183,15 @@ class Composer:
         )
         choices = "decision_cursor" not in pages
         if files or rules or choices:
-            pending = board.local_pending(source)
+            pending = (
+                self.review_path.pending(board)
+                if self.review_path
+                else board.local_pending(source)
+            )
             roots = tuple(dict.fromkeys((source, *pending)))
             if files:
                 pages["patch_cursor"] = PatchPages.for_chat(
-                    board, receipt, roots, self.patches.replaced
+                    board, receipt, roots, self.patches.replaced, path=self.review_path
                 )
             if choices or rules:
                 index = self.review_rules() if rules else None
@@ -2185,7 +2262,9 @@ class Composer:
 
     def review_releases(self, packet, rules, pages, chat):
         """Use the entire short list to size its inline notices exactly once."""
-        whole = self.board.record_pages.whole_review(rules.review_id, packet)
+        whole = self.board.record_pages.for_path(self.review_path).whole_review(
+            rules.review_id, packet
+        )
         if whole is None:
             return rules
         reserved = {p.field: p.cursor() for p in pages.values() if p.count}

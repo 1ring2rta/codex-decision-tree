@@ -82,12 +82,15 @@ class PatchPages:
     issued: set[int] = data_field(default_factory=lambda: {0}, compare=False)
 
     @classmethod
-    def for_chat(cls, board, receipt, roots, hidden):
+    def for_chat(cls, board, receipt, roots, hidden, *, path=None):
         """Only the rewrite and its pending choices can contribute files."""
+        refs = board.files.groups(roots, hidden)
+        if path:
+            refs = board.files.near_work(refs, path.distances())
         return cls(
             revision(board),
             board.files.generation,
-            tuple(board.files.groups(roots, hidden)),
+            tuple(refs),
             review=True,
             review_id=receipt,
         )
@@ -562,7 +565,7 @@ class PathIndex:
             PatchPages.for_cards(board, review, parts, pending, previous, review=True),
         )
 
-    def review_pages(self, board, packet, source, pending, batch, hidden):
+    def review_pages(self, board, packet, source, pending, batch, hidden, *, path=None):
         """Keep an explicit repair scoped to this edit and its affected choices."""
         nodes = (source, *(row["id"] for row in pending))
         skip = (label(source),)
@@ -576,6 +579,8 @@ class PathIndex:
             hidden=hidden,
         )
         sent = included(packet)
+        if path:
+            refs = self.near_work(refs, path.distances())
         missing = tuple(ref for ref in refs if ref not in sent)
         if not missing:
             return ()

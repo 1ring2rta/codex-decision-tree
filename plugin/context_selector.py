@@ -92,6 +92,9 @@ class Selection:
     result_changes: Mapping[Ref, tuple[Ref | None, ...]] = field(default_factory=dict)
     # Current starting points for an optional refresh, never a work queue.
     refresh_first: tuple[Ref, ...] = ()
+    # A review can have inherited its source without adding a dependency.
+    # Bind that evidence only when the host delivers the corresponding text.
+    recall_inputs: Mapping[Ref, Mapping[Ref, str]] = field(default_factory=dict)
 
     @property
     def multiple_stale_results(self) -> bool:
@@ -390,6 +393,34 @@ def split_work(
         else:
             ready.append(root)
     return tuple(ready), blocked
+
+
+def pending_on_path(
+    parents: Mapping[Ref, Sequence[Ref]],
+    tip: Ref,
+    source: Ref,
+    pending: Iterable[Ref],
+) -> dict[Ref, int]:
+    """Select open choices on one path within a single edit.
+
+    A retired review can have passed its choices to a new source without
+    adding an edge. Include an unresolved source even in that case.
+    Settled inputs and other reviews are traversable but never added.
+    """
+    allowed = set(pending)
+    if tip not in allowed or tip not in parents:
+        return {}
+    distance = {tip: 0}
+    queue = deque([tip])
+    while queue:
+        n = queue.popleft()
+        for parent in parents[n]:
+            if parent in parents and parent not in distance:
+                distance[parent] = distance[n] + 1
+                queue.append(parent)
+    if source in allowed and source in parents and source not in distance:
+        distance[source] = len(distance)
+    return {n: d for n, d in distance.items() if n in allowed}
 
 
 def review_prerequisites(parents: Mapping[Ref, Sequence[Ref]], affected: Iterable[Ref]):
@@ -1209,6 +1240,7 @@ def select_context(
     recall = {}
     present = {}
     reply_inputs = {}
+    recall_inputs = {}
     for reply in replies:
         if reply.ref == current or not reply.owners:
             continue
@@ -1259,6 +1291,19 @@ def select_context(
                 present[reply.ref] = tuple(targets)
             elif reply.recoverable:
                 recall[reply.ref] = tuple(targets)
+            if reply.evidence and reply.path_versioned:
+                extra = {
+                    n: version
+                    for inputs in reply.evidence.values()
+                    for n, version in inputs.items()
+                    if n not in selected
+                    and version
+                    and index.path_versions.get(n) == version
+                }
+                if extra and reply.ref in visible:
+                    reply_inputs.update(extra)
+                elif extra and reply.recoverable:
+                    recall_inputs[reply.ref] = extra
         elif (
             matches
             and matches < len(targets)
@@ -1299,5 +1344,6 @@ def select_context(
         ),
         status,
         reply_inputs,
+        recall_inputs=recall_inputs,
         refresh_first=refresh_first(index.parents, groups, status, review),
     )

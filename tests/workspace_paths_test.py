@@ -531,6 +531,23 @@ class Checkouts(unittest.TestCase):
             self.assertEqual(len(after["blocked"][0]["by"]), 121)
             self.assertNotIn("Repair dependencies", str(after["blocked"]))
 
+    def test_review_path_skips_a_temporary_hold_and_keeps_the_original_receipt(self):
+        a = self.open(self.first)
+        self.write(a, choice("A second chart", 4))
+        a.correct(a.rows[4], "Try a new layout")
+        self.assertEqual(set(a.path_review(4, 6).nodes), {4, 5, 6})
+        b = self.open(self.second)
+        self.assertIsNone(b.path_review(4, 6))
+        path = b.path_review(4, 7)
+        self.assertEqual(path.nodes, (7, 4))
+        self.assertEqual(path.outside, 1)
+        args = dict(turn="here", review=(4, path.receipt), review_path=path)
+        records = b.record(dict(decisions=[], review_id=path.receipt), **args)
+        self.assertEqual([r["id"] for r in records["records"]], [4, 7])
+        with self.assertRaisesRegex(ValueError, "review path"):
+            b.record(dict(decisions=[dict(id=6, revision=2, review="keep")]), **args)
+        self.assertEqual(self.open(self.first).rows, a.rows)
+
     def test_distinct_review_and_correction_survive_inherited_directory_holds(self):
         a = self.open(self.first)
         a.correct(a.rows[6], "Use a new legend")

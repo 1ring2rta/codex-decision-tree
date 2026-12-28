@@ -473,6 +473,63 @@ class ReviewReports(ReviewProject):
         self.assertEqual(self.board.reviews.pending(4), [last])
         self.assertEqual(self.board.reviews.pending(1), [2])
 
+    def test_replacing_the_source_report_renews_only_the_selected_path(self):
+        from focused_review_test import launch
+
+        self.accept()
+        self.cite()
+        chart = self.add_choice("Chart", 4)
+        caption = self.add_choice("Separate caption", 4)
+        self.accept(text="A new assessment")
+        path = self.board.path_review(4, chart)
+        self.assertEqual(path.nodes, (chart, 4))
+        launch(self, path)
+        self.lookup(path.receipt)
+        (receipt,) = self.call(self.rebind(4, 3))["reviews"]
+        self.assertEqual([r["id"] for r in receipt["review"]], [chart])
+        self.assertNotIn("Separate caption", str(receipt))
+        self.assertNotEqual(receipt["review_id"], path.receipt)
+        self.c.project("review", 128000)
+        self.assertFalse(self.c.chat_receipts)
+        (opened,) = self.call(review_cursor="current")["open_reviews"]
+        self.assertEqual(opened["review_id"], receipt["review_id"])
+        self.assertEqual(opened["review_path"], chart)
+        self.assertEqual(opened["review_count"], 1)
+        self.assertEqual(self.call(review_id=opened["review_id"])["total"], 1)
+        with self.assertRaises(ValueError):
+            self.call(review_id=path.receipt)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(caption))
+        self.call(self.keep(chart))
+        self.assertEqual(self.board.local_pending(4), [caption])
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+
+    def test_focused_review_can_read_a_replacement_only_for_its_target(self):
+        from focused_review_test import launch
+
+        self.accept()
+        self.cite()
+        sibling = self.add_choice("Validation caption", 1, 3)
+        self.cite(sibling, 3)
+        receipt = self.open_review()
+        self.finish()
+        self.accept(text="Updated household counts")
+        path = self.board.path_review(1, 4)
+        self.assertEqual(path.nodes, (4, 2))
+        event, _, _ = launch(self, path)
+        self.assertEqual(event["review_id"], receipt)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.lookup(receipt, sibling)
+        replacement = self.lookup(receipt)
+        self.assertEqual(
+            replacement["agent_results"][0]["text"], "Updated household counts"
+        )
+        self.call(self.keep(2), self.rebind(4, 3))
+        self.assertEqual(agent_results.cited(self.board.rows[4]), [3])
+        self.assertEqual(self.board.local_pending(1), [sibling])
+        self.assertEqual(self.board.review_losses[sibling], [3])
+        self.assertEqual(self.c.work, (self.other,))
+
     def test_lookup_does_not_credit_a_sibling_or_a_second_review(self):
         self.accept()
         self.cite()

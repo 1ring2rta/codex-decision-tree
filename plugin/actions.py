@@ -10,6 +10,7 @@ from context_selector import dependency_order
 from graph import is_key
 from keys import ENTER, ESC, Picker
 from panel import BOLD, RESET, RULE, fit, prose
+from reviews import ReviewPath
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class ReviewTarget:
     owner: int
     via: int | None
     candidate: int | None = None
+    path: ReviewPath | None = None
 
     def open(self, ui, *, at=None):
         from impact import Impact
@@ -38,6 +40,11 @@ class ReviewTarget:
             pending = board.pending_intents(self.source)
         if not pending:
             raise ValueError("Review changed. Open the card again.")
+        if self.path:
+            if board.path_review(self.source, self.path.tip) != self.path:
+                raise ValueError("Review changed. Open the card again.")
+            ui.dialog = Impact(ui, board.review_before(self.source), path=self.path)
+            return
         # A route can come from a distant prerequisite. Only the card
         # actually under the cursor can supply an opening position.
         if (
@@ -253,6 +260,15 @@ class Actions:
                     )
                 )
             if node > 0 and not held:
+                source = view.graph.review_sources.get(node)
+                if source and (path := view.board.path_review(source, node)):
+                    options.append(
+                        (
+                            ReviewTarget(source, path.receipt, node, path=path),
+                            "Review this path",
+                            f"Check {label(node)} and its inputs. Leave {path.outside} for later.",
+                        )
+                    )
                 options.append(
                     (
                         "edit",

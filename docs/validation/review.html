@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Review one path · Codex Decision Tree</title>
+<style>
+:root{--bg:#111514;--ink:#f6f4eb;--mint:#8ae6c3;--amber:#ffcb79;--dim:#b2bdb8;--rule:#37433e;--mono:"SFMono-Regular",Consolas,"DejaVu Sans Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Lato,system-ui,sans-serif}
+main{max-width:1280px;container-type:inline-size;margin:auto}
+#film{height:56.25cqw;display:flex;flex-direction:column;padding:3.3cqw 5cqw 3cqw}
+header,footer,nav,.bar,.pair,.brand{display:flex;align-items:center;justify-content:space-between;gap:1em}
+header{font-size:1.95cqw;font-weight:700;letter-spacing:-.035em}
+.brand{gap:.53em}
+svg{width:1.15em;color:var(--mint)}
+.count,footer,.bar,.screen,code,kbd{font-family:var(--mono)}
+.count{font-size:1.45cqw;color:var(--dim);letter-spacing:.03em}
+article{flex:1;display:grid;grid-template-columns:43% 52%;gap:5%;align-items:center;min-height:0}
+h1,p,pre{margin:0}
+h1{font-size:4.95cqw;font-weight:800;letter-spacing:-.049em;line-height:1.055;padding-bottom:.11em}
+em{font-style:normal;color:var(--mint)}
+p{font-size:2.12cqw;line-height:1.4;color:var(--dim);margin-top:1.1cqw;max-width:34cqw}
+.keys{margin-top:1.6cqw;display:flex;gap:.65em;align-items:center;font:1.52cqw var(--mono);color:var(--dim)}
+kbd{font-size:1em;display:inline-block;color:var(--ink);border:1px solid #52615c;padding:.34em .55em;border-radius:.35em}
+.screen{font-size:1.79cqw;line-height:1.4;background:#0a0e0d;border:1px solid var(--rule);border-radius:1.25cqw;padding:0 2.3cqw;height:34cqw;display:flex;flex-direction:column}
+.bar{color:var(--mint);border-bottom:1px solid var(--rule);height:5.6cqw;font-size:1.62cqw}
+.bar span:last-child{color:var(--dim)}
+.content{flex:1;display:flex;flex-direction:column;justify-content:center;gap:.7em;padding:.5em 0}
+.sub,.subtle{color:var(--dim)}
+.sub{font-size:.86em}
+pre{font:inherit;white-space:pre-wrap}
+pre.card{line-height:1.05;color:var(--mint);white-space:pre}
+.row{display:grid;align-items:center;grid-template-columns:3em auto;color:var(--ink);line-height:1.55}
+.row b{font-size:.9em;color:var(--mint);font-weight:400}
+.row span{white-space:nowrap}
+.selected,.warn{background:#16382f;color:var(--mint);padding:.23em .42em;margin:-.23em 0}
+.warn{color:var(--amber);background:#342b1b}
+.warn b,.pending{color:var(--amber)}
+.small{font-size:.92em}
+.accent{color:var(--mint)}
+.divider{border-top:1px solid var(--rule);margin:.2em 0}
+footer{font-size:1.26cqw;letter-spacing:-.015em;color:var(--dim);white-space:nowrap}
+.timeline{display:flex;gap:.4cqw;margin-top:1.6cqw}
+.timeline i{flex:1;height:.22cqw;min-height:2px;background:var(--rule)}
+.timeline i:before{content:"";display:block;height:100%;background:var(--mint);width:calc(var(--progress)*100%)}
+nav,details{margin:0 5cqw 1.5rem}
+nav{justify-content:flex-start;gap:.5rem;flex-wrap:wrap}
+button{font:inherit;cursor:pointer;border:1px solid var(--rule);background:#1b231f;color:var(--ink);border-radius:.45em;padding:.65em 1.12em}
+button:disabled{color:#93a098;cursor:default}
+button:hover:enabled,button:focus-visible{border-color:var(--mint)}
+button#play{color:#0b211a;background:var(--mint);min-width:7em}
+a{color:var(--mint);text-underline-offset:.2em}
+nav a{margin-left:auto}
+details{color:var(--dim);line-height:1.55;font-size:1rem}
+summary{color:var(--ink);cursor:pointer}
+details pre{margin-top:1em;font: .9rem/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+#map{width:35cqw;display:block;margin-top:1.9cqw}
+#map path{stroke:var(--dim);stroke-width:2;fill:none}
+#map text{font:500 17px var(--mono);text-anchor:middle;fill:var(--ink)}
+#map rect{fill:var(--bg);stroke:#798d84;stroke-width:1.6}
+#map .lit rect{fill:#16382f;stroke:var(--mint)}
+#map .lit text{fill:var(--mint)}
+#map .wait rect{fill:#342b1b;stroke:var(--amber)}
+#map .wait text{fill:var(--amber)}
+#map .hot{stroke:var(--mint);stroke-width:3.2}
+#map .impulse{fill:var(--mint)}
+@container(max-width:790px){#map{width:74cqw;margin-top:3.3cqw}}
+.video main{max-width:none}
+.video nav,.video details{display:none}
+.video #film{height:100vh}
+.keys[hidden]{display:none}
+@container(max-width:790px){
+  #film{height:174cqw;padding:7cqw 6cqw 5cqw}
+  header{font-size:4.4cqw}.count{font-size:3.4cqw}
+  article{display:flex;flex-direction:column;gap:4cqw;align-items:stretch;justify-content:center}
+  h1{font-size:9.8cqw}p{font-size:4.35cqw;margin-top:3cqw;max-width:none}
+  .keys{font-size:3.25cqw;margin-top:2cqw}
+  .screen{font-size:3.48cqw;height:65cqw;border-radius:2.3cqw;padding:0 4cqw}
+  .bar{font-size:3.25cqw;height:11.2cqw}
+  .timeline{gap:1cqw;margin-top:3.2cqw}
+  footer{font-size:2.85cqw;justify-content:center;flex-wrap:wrap;gap:1cqw}
+  footer span:first-child{width:100%;text-align:center;color:var(--ink);font-size:1.09em}
+  nav{justify-content:center}nav a{margin:1em auto 0;width:100%;text-align:center}
+}
+@media(max-width:350px){button{padding:.52em .68em}}
+</style>
+</head>
+<body>
+<main>
+<div id="film">
+<header>
+  <div class="brand"><svg viewBox="0 0 30 30" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 15h6c5 0 3-9 10-9M12 15c5 0 3 9 10 9"/><circle cx="5" cy="15" r="3.3"/><circle cx="24" cy="6" r="3.3"/><circle cx="24" cy="24" r="3.3"/></svg>Codex Decision Tree</div>
+  <span class="count"></span>
+</header>
+<article aria-live="polite" aria-atomic="true">
+  <div id="copy"><h1></h1><p></p>
+    <svg id="map" role="img" aria-label="D01 affects the report through D02, D03 and D05. D06 is a separate export." viewBox="0 0 404 96">
+      <path d="M34 22H370 M34 22v38q0 14 14 14h68"/>
+      <path id="selected" class="hot" pathLength="1" d="M34 22H370"/>
+      <circle class="impulse" r="4.5" cy="22" cx="34"/>
+      <g transform="translate(2,3)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D01</text></g>
+      <g transform="translate(86,3)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D02</text></g>
+      <g transform="translate(170,3)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D03</text></g>
+      <g transform="translate(254,3)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D05</text></g>
+      <g transform="translate(338,3)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D07</text></g>
+      <g transform="translate(86,55)"><rect width="64" height="38" rx="8"/><text x="32" y="25">D06</text></g>
+      <text x="204" y="80">Export</text>
+    </svg>
+    <div class="keys"></div></div>
+  <section class="screen" aria-label="Terminal excerpt"><div class="bar"><span></span><span></span></div><div class="content"></div></section>
+</article>
+<footer><span>github.com/1ring2rta/codex-decision-tree</span><span>Codex CLI 0.180.0 · Scripted replies</span></footer>
+<div class="timeline" aria-hidden="true"></div>
+</div>
+<nav aria-label="Replay controls">
+  <button type="button" id="play">Play 24s</button>
+  <button type="button" id="prev">Back</button>
+  <button type="button" id="next">Next</button>
+  <a href="https://github.com/1ring2rta/codex-decision-tree/blob/main/tests/focused_review.py">See the terminal test</a>
+</nav>
+<details>
+  <summary>Inspect the request and tool results</summary>
+  The example uses scripted model replies in an isolated Codex CLI session. The slides show excerpts from that session. The request below lists the selected decisions. The tool first recovers the review ID, then reads the four pending records. A call to confirm D02 and D06 together fails. The final call confirms D02, D03, D05 and D07. The original review keeps D06 open.
+  <pre id="receipt"></pre>
+</details>
+</main>
+<script>
+"use strict";
+const trace={"event":{"action":"review","checkout":null,"decision":"Assign whole households to folds","correction":false,"previous":"Random window split","id":1,"revision":2,"review":[{"id":7,"revision":2},{"id":5,"revision":2},{"id":3,"revision":2},{"id":2,"revision":2}],"review_path":7,"outside_count":1,"review_id":8,"review_count":4},"work":["D07","D01"],"pages":[{"open_reviews":[{"id":1,"revision":2,"review_id":8,"review_count":4,"graph_edit":true,"review_path":7,"decision":"Assign whole households to folds"}],"review_total":1},{"total":4,"records":[{"id":2,"revision":2,"decision":"Filter incomplete trials","processed":false,"aligned":false,"key":false,"needs_review":true,"depends_on":[1],"correction":null,"group":[],"reason":"An evaluation choice","impact":"Changes validation"},{"id":3,"revision":2,"decision":"Average scores per person","processed":false,"aligned":false,"key":false,"needs_review":true,"depends_on":[2],"correction":null,"group":[],"reason":"An evaluation choice","impact":"Changes validation"},{"id":5,"revision":2,"decision":"Bootstrap by household","processed":false,"aligned":false,"key":false,"needs_review":true,"depends_on":[3],"correction":null,"group":[],"reason":"An evaluation choice","impact":"Changes validation"},{"id":7,"revision":2,"decision":"Report score intervals","processed":false,"aligned":false,"key":false,"needs_review":true,"depends_on":[5,4],"correction":null,"group":[],"reason":"An evaluation choice","impact":"Changes validation"}],"live_context":[{"id":4,"revision":1,"decision":"Use a fixed label order"}]},{"error":"Update only pending decisions on this review path"},{"saved":[{"id":2,"revision":3},{"id":3,"revision":3},{"id":5,"revision":3},{"id":7,"revision":3}]}]};
+const shot={"work":"Working · D06","menu":["D07   Actions","Report score intervals","  1. Work from here","  2. Review from D01","› 3. Review this path","  4. Edit decision","  5. Accept locally"],"count":"5 to review","counts":"4 to review · 1 left for later","final":[["D02","kept","Filter incomplete trials"],["D06","pending","Export baseline predictions"],["D03","kept","Average scores per person"],["D05","kept","Bootstrap by household"],["D07","kept","Report score intervals"]],"outcome":["D01","Review changes"],"export":"Export baseline predictions","card":"┏◇ D06 ━━━━━━━━━━━━━━━━━━━━━ ?┓\n┃ Export baseline predictions ┃\n┃                             ┃\n┃                             ┃\n┗━ From D01 ━━━━━━━━━━━━━━━━━━┛","quote":"Include a count for each household.","from":"Review from D01"};
+const q=s=>document.querySelector(s);
+const pages=trace.pages;
+const label=n=>"D"+String(n).padStart(2,"0");
+const choices=Object.fromEntries(pages[1].records.map(r=>[label(r.id),r.decision]));
+const steps=[
+  ["One household.","One fold.","A new validation split puts five decisions up for review.",[],"D01",shot.count],
+  ["Start with","the report.","I need the score intervals today. The prediction export can wait.",["/decision","D07","Enter"],shot.menu[0],shot.menu[1]],
+  ["Review","these four.","Codex reviews the report and its three pending inputs.",["Enter","Review this path"],"D01", "Review path to D07"],
+  ["What about","the export?","The model tries to approve the filter and the export together.",[], "record_decision","Tool result"],
+  ["Four kept.","One pending.","Codex retries with the four choices on the report path.",[],shot.outcome[0],shot.outcome[1]],
+  ["Back at","the export.","Resume the thread. The export and its original rule are still here.",["Ctrl+D","resume"],"Project graph",shot.work]
+];
+const el=(tag,text,cls="")=>{const row=document.createElement(tag);row.textContent=text;row.className=cls;return row};
+const screen=q(".content");
+const put=(text,cls="")=>screen.append(el("div",text,cls));
+function item(id,text,cls=""){
+  const row=el("div","","row "+cls);
+  row.append(el("b",id),el("span",text));screen.append(row);
+}
+function draw(i){
+  const [lead,accent,caption,keys,tag,info]=steps[i];
+  q(".count").textContent="0"+(i+1)+"  /  06";
+  q("h1").replaceChildren(lead,document.createElement("br"),el("em",accent));
+  q("p").textContent=caption;
+  q(".keys").replaceChildren(...keys.map(k=>el("kbd",k)));
+  q(".keys").hidden=!keys.length;
+  q(".bar span").textContent=tag;q(".bar span:last-child").textContent=info;
+  screen.replaceChildren();
+  if(i===0){
+    put("Previous","sub");put(trace.event.previous,"subtle");
+    put("","divider");put("Current","sub");put(trace.event.decision,"accent");
+  }else if(i===1){
+    shot.menu.slice(2).forEach(s=>screen.append(el("pre",s,s.startsWith("›")?"selected":"subtle")));
+  }else if(i===2){
+    put(shot.counts,"pending");put("","divider");
+    trace.event.review.forEach(r=>item(label(r.id),choices[label(r.id)]));
+  }else if(i===3){
+    item("D02",choices.D02);item("D06",shot.export,"warn");
+    put("","divider");put(pages[2].error,"small subtle");put("0 changes saved","pending");
+  }else if(i===4){
+    for(const [id,state,name] of shot.final){
+      const row=el("div","","pair small "+(state==="pending"?"warn":""));
+      row.append(el("span",id+"  "+name),el("span",state,state==="pending"?"pending":"accent"));screen.append(row);
+    }
+  }else{
+    screen.append(el("pre",shot.card,"card"));
+    put(shot.from,"pending");put(shot.quote,"small subtle");
+  }
+  q("#prev").disabled=i===0;
+  q("#next").disabled=i===steps.length-1;
+}
+const tracks=steps.map(()=>el("i",""));q(".timeline").append(...tracks);
+const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+let active=-1,t=0,start=0,frame=0;
+function seek(seconds,animate=false){
+  t=Math.min(24,Math.max(0,seconds));
+  const i=Math.min(5,Math.floor(t/4)),s=t-i*4;
+  if(i!==active){active=i;draw(i)}
+  const ramp=animate&&!reduced.matches?Math.min(1,s/.32):1;
+  const ease=1-(1-ramp)**3;
+  for(const node of [q("#copy"),screen]){
+    node.style.opacity=.55+.45*ease;
+    node.style.transform="translateY("+(1-ease)*.8+"cqw)";
+  }
+  const progress=animate&&!reduced.matches?Math.min(1,s/1.42):1;
+  const edge=q("#selected");
+  edge.setAttribute("d",i===5?"M34 22v38q0 14 14 14h68":"M34 22H370");
+  edge.style.strokeDasharray="1";
+  edge.style.strokeDashoffset=i===0||i===3?1:1-progress;
+  q(".impulse").setAttribute("cx",i>0&&i!==3&&i<5?34+336*progress:34);
+  document.querySelectorAll("#map g").forEach((node,n)=>{
+    const on=i===0?n===0:i===5?n===0:i===3?n===1:n<5&&n<=progress*4;
+    node.setAttribute("class",on?"lit":n===5||i===0&&n<=progress*4?"wait":"");
+  });
+  [...screen.children].forEach((row,n)=>{
+    const part=animate&&!reduced.matches?Math.min(1,Math.max(0,(s-.085*n)/.3)):1;
+    row.style.opacity=.3+.7*part;
+    row.style.transform="translateY("+(1-part)*.27+"em)";
+  });
+  for(let n=0;n<tracks.length;n++)tracks[n].style.setProperty("--progress",Math.min(1,Math.max(0,t/4-n)));
+}
+function stop(){
+  cancelAnimationFrame(frame);frame=0;
+  q("#play").textContent=t>=24?"Replay":t?"Play":"Play 24s";
+}
+function tick(now){
+  seek((now-start)/1000,true);
+  if(t>=24)stop();else frame=requestAnimationFrame(tick);
+}
+function move(delta){
+  seek((active+delta)*4);stop();
+}
+q("#play").onclick=()=>{
+  if(frame){seek(t);stop();return}
+  if(t>=24)seek(0);
+  start=performance.now()-1000*t;
+  q("#play").textContent="Pause";
+  frame=requestAnimationFrame(tick);
+};
+q("#prev").onclick=()=>move(-1);
+q("#next").onclick=()=>move(1);
+q("#receipt").textContent=JSON.stringify(trace,null,2);
+seek(0);
+</script>
+</body>
+</html>

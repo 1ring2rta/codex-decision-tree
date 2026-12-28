@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from compose import InputPath, PortableInput
+from reviews import ReviewPath
 
 
 def text_parts(content):
@@ -30,6 +31,7 @@ class ReviewInput:
     portable: PortableInput | None = None
     snapshots: tuple[tuple[str, str], ...] = ()
     opened_from: tuple[int, int] | None = None
+    path: ReviewPath | None = None
 
 
 @dataclass

@@ -119,27 +119,29 @@ def split_fields(fields):
 class OpenReviews:
     """The still open subset of the review IDs delivered to one turn."""
 
-    def __init__(self, board, version, chat, graph):
+    def __init__(self, board, version, chat, graph, path=None):
         self.version = version
         self.graph = graph
+        self.path = path
         self.key = "open-" + uuid4().hex
         self.active = []
-        receipts = chat.copy()
+        receipts = {} if path else chat.copy()
         if graph:
             receipts[graph[1]] = graph[0]
         if not receipts:
             return
-        pending = board.record_pages.review_ids(board.reviews)
+        records = board.record_pages.for_path(path)
+        pending = records.review_ids(board.reviews)
         for receipt, n in reversed(receipts.items()):
             try:
                 board.check_review(board.rows, (n, receipt))
             except ValueError:
                 continue
             count = len(pending.get(receipt, ()))
-            unavailable = board.record_pages.unavailable.get(receipt, 0)
+            unavailable = records.unavailable.get(receipt, 0)
             if board.selection_rows[n].get("result_hold"):
                 continue
-            if count > unavailable or n in board.intent_reviews:
+            if count > unavailable or (not path and n in board.intent_reviews):
                 self.active.append((n, receipt, count, unavailable))
 
     def page(self, board, cursor):
@@ -169,7 +171,9 @@ class OpenReviews:
                 item["unavailable_count"] = unavailable
             if self.graph == (n, receipt):
                 item["graph_edit"] = True
-            if n in board.intent_reviews:
+            if self.path:
+                item["review_path"] = self.path.tip
+            elif n in board.intent_reviews:
                 item["detached_quotes"] = True
             if not row.get("needs_review"):
                 text = row["value"]["decision"]
@@ -188,18 +192,34 @@ class OpenReviews:
 class RecordPages:
     """One board snapshot. Index IDs once and render only the requested page."""
 
-    def __init__(self, rows, losses=None, *, stored=None, repair=None):
+    def __init__(self, rows, losses=None, *, stored=None, repair=None, ids=None):
         self.rows = rows
         self.stored = rows if stored is None else stored
         self.losses = losses
         self.repair = repair
-        self.ids = sorted(rows)
+        self.ids = sorted(rows if ids is None else ids)
+        self.path = self.scoped = None
         self.by_review = None
         self.unavailable = {}
         self.windows = {}
         self.input_changes = {}
         self.heads = {}
         self.details = {}
+
+    def for_path(self, path):
+        """Keep a separate page index and detail cursors for the current path."""
+        if not path:
+            return self
+        if self.path is not path:
+            self.path = path
+            self.scoped = RecordPages(
+                self.rows,
+                self.losses,
+                stored=self.stored,
+                repair=self.repair,
+                ids={path.source, *path.nodes}.intersection(self.rows),
+            )
+        return self.scoped
 
     def review_ids(self, reviews):
         if self.by_review is None:

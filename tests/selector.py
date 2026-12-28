@@ -19,6 +19,7 @@ from context_selector import (
     evidence_distances,
     follow_work,
     nearest_causes,
+    pending_on_path,
     prioritize_blockers,
     prioritize_changes,
     prioritize_results,
@@ -36,6 +37,22 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_one_review_path_crosses_settled_inputs_without_claiming_them(self):
+        parents = {1: (), 2: (1, 3), 3: (2,), 4: (2,), 5: (1,), 6: (4, 3)}
+        self.assertEqual(
+            pending_on_path(parents, 6, 1, iter([1, 3, 5, 6])), {6: 0, 3: 1, 1: 3}
+        )
+        self.assertEqual(
+            list(pending_on_path(parents, 6, 1, [2, 3, 4, 5, 6])), [6, 4, 3, 2]
+        )
+        self.assertEqual(pending_on_path(parents, 2, 1, [1, 6]), {})
+        # D05 inherited D06 from a retired review without acquiring an edge.
+        self.assertEqual(list(pending_on_path(parents, 6, 5, [2, 5, 6])), [6, 2, 5])
+        deep = {n: (n - 1,) for n in range(12000)}
+        self.assertEqual(
+            list(pending_on_path(deep, 11999, 0, deep)), list(reversed(deep))
+        )
+
     def test_page_distance_uses_work_and_only_the_first_stale_reports(self):
         parents = {
             "common": (),
@@ -767,6 +784,7 @@ class SelectionPolicy(unittest.TestCase):
         self.assertEqual(full.omit, partial.omit)
         self.assertEqual(full.recall, ("current",))
         self.assertNotIn("score", full.order)
+        self.assertEqual(full.recall_inputs, {"current": {"score": "C"}})
         # Missing current metadata for the report leaves its other
         # verified inputs intact. The stale score remains identifiable.
         incomplete = DecisionIndex(

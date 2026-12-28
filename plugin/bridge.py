@@ -1,7 +1,7 @@
 """A single local TUI connection. Leave unrelated messages (including deltas) as bytes."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 import json
 import re
@@ -1037,7 +1037,7 @@ class Bridge:
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
                 # and cache invalidations do not replace a delivered basis.
-                self.composer.basis = request.basis
+                self.composer.basis = request.delivered_basis(plan)
             await writer.drain()
         except (TimeoutError, ConnectionError):
             pass
@@ -1101,6 +1101,9 @@ class Bridge:
             raise ValueError("Decision tracking is off for this thread")
         if not isinstance(args, dict):
             raise ValueError("Expected a decision request")
+        path = c.review_path if live and c.repair else None
+        if path:
+            path.check_request(args)
         cursor = args.get("review_cursor")
         if isinstance(cursor, str) and (
             cursor == "current" or cursor.startswith("open-")
@@ -1213,6 +1216,7 @@ class Bridge:
                 turn=self.turn if live else None,
                 texts=tuple(c.user_texts) if live else (),
                 review=c.review if live and c.repair else None,
+                review_path=path,
                 chat_receipts=c.chat_receipts if live else None,
                 candidate_revisions=c.candidate_revisions if live else None,
                 historical=historical,
@@ -1252,9 +1256,12 @@ class Bridge:
                 if saved["id"] in c.candidate_revisions:
                     c.candidate_revisions[saved["id"]] = saved["revision"]
             for receipt in result.get("reviews", ()):
-                c.chat_receipts[receipt["review_id"]] = receipt["id"]
+                if not path:
+                    c.chat_receipts[receipt["review_id"]] = receipt["id"]
                 if c.review and receipt["id"] == c.review[0]:
                     c.review = receipt["id"], receipt["review_id"]
+                    if path:
+                        c.review_path = replace(path, receipt=receipt["review_id"])
         if before is not None:
             c.changed(before, result.get("saved", ()))
         changed = seq != self.board.seq or version != self.board.input_version
@@ -1290,7 +1297,8 @@ class Bridge:
         result = dict(error=str(conflict), retry_read=read)
         # Avoid sending other pending choices or a truncated tool result.
         # Larger reviews get a direct lookup starting at the stale card.
-        page = self.board.record(read)
+        c = self.composer
+        page = self.board.record(read, review=c.review, review_path=c.review_path)
         if (
             page["total"] == 1
             and page["records"]
@@ -1429,7 +1437,9 @@ class Bridge:
             raise ValueError("Send failed. Check the thread.") from exc
         return node
 
-    def repair_event(self, params, source, pending, *, opened_from=None, **event):
+    def repair_event(
+        self, params, source, pending, *, opened_from=None, path=None, **event
+    ):
         number = source["id"]
         self.board.check_review_workspace(number)
         total = len(pending)
@@ -1459,12 +1469,12 @@ class Bridge:
         if change := source.get("review_input_change"):
             event["input_change"] = change
         c = self.composer
-        work = tuple(map(c.parts.root, c.valid(c.work))) if c else ()
+        work = tuple(map(c.parts.root, c.valid(c.work))) if c and not path else ()
         # Native mode can send quotations just for this request. Portable
         # mode has only the untrusted additional context on the edit.
         messages = (
             c.compacted
-            if c and not self.native and not self.board.has_intent_history
+            if c and not path and not self.native and not self.board.has_intent_history
             else ()
         )
         intent = {}
@@ -1472,7 +1482,10 @@ class Bridge:
         scope = None
         merge_roots = merge_inputs(source, self.board.rows)
         nodes = (number,)
-        if merge_roots:
+        if path:
+            nodes = (path.tip, number)
+            event.update(review_path=path.tip, outside_count=path.outside)
+        elif merge_roots:
             event["trial_inputs"] = merge_roots
             if c:
                 # Resolve original IDs only. The trial has a separate ID
@@ -1499,7 +1512,7 @@ class Bridge:
                 # A long user edit can exceed the entire continuity budget.
                 # Its full text is available from the decision list.
                 del intent["opened_from"]["decision"]
-        if c and self.board.pending_intents(number):
+        if c and not path and self.board.pending_intents(number):
             review = number, source["review_span"][0]
             intent["intent_review"] = self.board.review_page(
                 review,
@@ -1520,6 +1533,7 @@ class Bridge:
             intent=intent,
             inputs=inputs,
             losses=self.board.review_losses,
+            focused=bool(path),
         )
         if batch:
             pages += self.board.files.review_pages(
@@ -1529,13 +1543,15 @@ class Bridge:
                 pending,
                 batch,
                 c.patches.replaced if c else (),
+                path=path,
             )
         shown = len(data.get("before_review", ())) + sum(
             row["id"] == number for row in batch
         )
         visible = {row["id"] for row in data.get("live_context", ())}
         if (
-            shown < total
+            path
+            or shown < total
             or "intent_review" in intent
             or not visible.issuperset(inputs)
             or (
@@ -1564,16 +1580,23 @@ class Bridge:
             packet,
             tuple(snapshots),
             opened_from=opened_from,
+            path=path,
         )
 
     def start_review(self, turn, review):
-        self.composer.start(turn, review.nodes, repair=True, review=review.receipt)
+        self.composer.start(
+            turn,
+            review.nodes,
+            repair=True,
+            review=review.receipt,
+            review_path=review.path,
+        )
         self.composer.input_pages = review.pages
         if review.opened_from:
             node, revision = review.opened_from
             self.composer.candidate_revisions[node] = revision
 
-    def review(self, number, pending, *, expected=None, opened_from=None):
+    def review(self, number, pending, *, expected=None, opened_from=None, path=None):
         self.ready()
         self.board.refresh()
         source = self.board.rows[number]
@@ -1583,7 +1606,18 @@ class Bridge:
         for row in pending:
             self.board.check(row["id"], row["revision"])
         message = "Continue the unresolved decision review and check the affected implementation."
-        if source.get("merge_repo"):
+        if path:
+            if (
+                opened_from is not None
+                or self.board.path_review(number, path.tip) != path
+            ):
+                raise ValueError("Review changed. Open the card again.")
+            pending = [self.board.rows[n] for n in path.nodes]
+            message = (
+                f"Review only the path to D{path.tip:02}. Read the pending list with review_id. "
+                "Check the affected implementation. Leave other branches and detached rules for the full review."
+            )
+        elif source.get("merge_repo"):
             message = "Review the trial merged into the original checkout. Check the staged changes and affected decisions against the current constraints of the original project and selected trial inputs. Leave the changes uncommitted."
         params = self.envelope("Review", number, message)
         review = self.repair_event(
@@ -1591,6 +1625,7 @@ class Bridge:
             source,
             pending,
             opened_from=opened_from,
+            path=path,
             action="review",
             checkout=source.get("merge_repo"),
             decision=source["value"]["decision"],

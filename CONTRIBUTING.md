@@ -35,6 +35,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Retrying a stale approval in an open review | `plugin/board.py`, `bridge.py`, `impact.py` | `python3 -IS tests/review_stale_test.py` and `python3 tests/review_stale.py bin/codex --edit --strict` |
 | Changing a shared user rule during review | `plugin/intent.py`, `board.py`, `compose.py` | `python3 -IS tests/review_constraint_test.py` and `python3 tests/review_constraint.py bin/codex --graph` |
 | Resuming a review from a downstream card | `plugin/context_selector.py`, `context_pages.py`, `actions.py` | `python3 tests/review_path.py bin/codex` |
+| Reviewing only the pending inputs to one choice | `plugin/reviews.py`, `record_pages.py`, `compose.py` | `python3 tests/focused_review.py bin/codex --compose` with and without `--portable` |
 | Retiring a metric before or after local approval | `plugin/reviews.py`, `board.py`, `graph.py` | `python3 tests/review_handoff.py bin/codex` and again with `--approved` |
 | Scoped quotations | `plugin/intent.py`, `context_selector.py` | `python3 -IS tests/intent_review.py` |
 | Recovering one rule across independent reports | `plugin/intent.py`, `context_selector.py`, `context_pages.py` | `python3 -IS tests/shared_intent.py` and `python3 tests/shared_recovery.py bin/codex` |

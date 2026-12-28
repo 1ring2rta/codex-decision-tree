@@ -13,6 +13,7 @@ import agent_results
 import intent
 from reviews import (
     ReviewIndex,
+    ReviewPath,
     StaleReview,
     UnreadReplacement,
     changed_inputs,
@@ -25,7 +26,7 @@ from context_pages import (
     review_summaries,
     revision as page_revision,
 )
-from context_selector import review_prerequisites
+from context_selector import pending_on_path, review_prerequisites
 from decision_index import PendingCitations, cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
@@ -629,6 +630,35 @@ class Board:
         held = self.workspace_paths.held
         return [n for n in pending if n not in held]
 
+    def path_review(self, source, tip):
+        """Offer a narrower review only when another branch would be left open."""
+        row = self.rows.get(source, {})
+        if (
+            source == tip
+            or self.reviews.sources.get(tip) != source
+            or row.get("merge_repo")
+            or row.get("merge_roots")
+            or self.selection_rows[source].get("result_hold")
+        ):
+            return None
+        receipt = row["review_span"][0]
+        pending = set(self.local_pending(source))
+        if self.reviews.includes(row, receipt):
+            pending.add(source)
+        distances = pending_on_path(LiveParents(self.rows), tip, source, pending)
+        if not distances or len(distances) == len(pending):
+            return None
+        return ReviewPath(
+            source,
+            receipt,
+            tuple(distances),
+            tuple(distances.values()),
+            tuple(
+                self.rows[n]["revision"] for n in dict.fromkeys((source, *distances))
+            ),
+            len(pending) - len(distances),
+        )
+
     def check_review_workspace(self, number, *, edit=None):
         if not self.foreign_citations or number not in self.workspace_paths.held:
             return
@@ -959,7 +989,7 @@ class Board:
             self.review_intents(review), after_id, budget=budget, recovery=self.recovery
         )
 
-    def received_in_review(self, review, pages):
+    def received_in_review(self, review, pages, path=None):
         """Recheck a pending choice's evidence under the caller's write lock."""
         source, receipt = review
         for page in pages:
@@ -969,7 +999,7 @@ class Board:
                 return page.read_results
             # A navigation change can rotate every cursor. Intersect what
             # Main read with what this receipt would still return today.
-            pending = self.local_pending(source)
+            pending = path.pending(self) if path else self.local_pending(source)
             inputs = review_prerequisites(LiveParents(self.rows), (source, *pending))
             return page.matching_results(
                 self, cited_reports(self, source, pending, inputs)
@@ -1063,6 +1093,7 @@ class Board:
         turn=None,
         texts=(),
         review=None,
+        review_path=None,
         chat_receipts=None,
         candidate_revisions=None,
         historical=None,
@@ -1075,6 +1106,11 @@ class Board:
     ):
         if not self.enabled:
             raise ValueError("Decision tracking is off")
+        if review_path:
+            review_path.check_request(args)
+            if review != (review_path.source, review_path.receipt):
+                raise ValueError("Review changed. Open the card again.")
+            chat_receipts = None
         if "branch_cursor" in args:
             raise ValueError("Branch browsing requires an active turn")
         if "work_cursor" in args:
@@ -1103,7 +1139,9 @@ class Board:
             if set(args) != {"decisions", "record_cursor"} or args["decisions"] != []:
                 raise ValueError("Use decisions=[] and record_cursor alone")
             self.refresh()
-            return self.record_pages.detail(args["record_cursor"])
+            if review_path:
+                self.check_review(self.rows, review)
+            return self.record_pages.for_path(review_path).detail(args["record_cursor"])
         if not CURSORS.isdisjoint(args):
             return Remainder.read(self, context_pages, args)
         updates = args.get("intents", [])
@@ -1182,7 +1220,9 @@ class Board:
             if type(after) is not int or after < 0:
                 raise ValueError("Invalid after_id")
             self.refresh()
-            return self.record_pages.page(
+            if review_path:
+                self.check_review(self.rows, review)
+            return self.record_pages.for_path(review_path).page(
                 after,
                 review_id=review_id,
                 reviews=self.reviews if review_id is not None else None,
@@ -1230,6 +1270,8 @@ class Board:
                 raise ValueError("Historical quotations require the original map")
             if review:
                 self.check_review(self.rows, review)
+                if review_path:
+                    review_path.check_changes(self, changes, LiveParents(self.rows))
                 if candidate_revisions and updates:
                     # Compare against the locked rows before applying Main's
                     # own edits. A live target may now mean something else.
@@ -1259,7 +1301,7 @@ class Board:
                         # receipt. A new choice in the same batch gets no credit.
                         if review_evidence is None:
                             review_evidence = available | self.received_in_review(
-                                review, context_pages
+                                review, context_pages, review_path
                             )
                         available = review_evidence
                         if replacement_reads:
@@ -1512,6 +1554,15 @@ class Board:
                 groups.update(
                     self.append_result_reviews(db, rows, lost, affected=changed_rules)
                 )
+            if groups and review_path:
+                # Rebinding a report at the source can renew its receipt.
+                # Follow that change only for the choices in this preview.
+                source = review_path.source
+                current = set(groups.get(source, ()))
+                visible = [n for n in review_path.nodes if n in current]
+                if omitted := len(groups) - bool(visible):
+                    result["omitted_review_count"] = omitted
+                groups = {source: visible} if visible else {}
             if groups:
                 if len(groups) > 32:
                     result["omitted_review_count"] = len(groups) - 32
@@ -1542,7 +1593,7 @@ class Board:
                     raise ValueError(
                         "Resolve the user constraints before retiring their last review source."
                     )
-        if review and self.pending_intents(review[0]):
+        if review and not review_path and self.pending_intents(review[0]):
             result["intent_review"] = dict(
                 review_id=review[1], **self.review_page(review)
             )
