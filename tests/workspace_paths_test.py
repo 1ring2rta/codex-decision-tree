@@ -872,6 +872,24 @@ class Checkouts(unittest.TestCase):
         self.assertIsNotNone(ui.dialog, ui.message)
         return "\n".join(ui.dialog.render(ui, 30, 86))
 
+    def test_connections_explain_the_hold_without_showing_other_checkouts(self):
+        from keys import LEFT
+
+        ui = self.open_map()
+        v = ui.project
+        v.select(6)
+        ui.key(ENTER)
+        initial = "\n".join(v.render(19, 121))
+        self.assertIn("original working directory", initial)
+        self.assertNotIn("Edit decision", initial)
+        ui.key(LEFT)
+        hovered = "\n".join(v.render(19, 121))
+        self.assertIn("Unavailable here", hovered)
+        for hidden in ("Scale", "Labels", "First checkout score"):
+            self.assertNotIn(hidden, initial + hovered)
+        ui.key(ESC)
+        self.assertEqual(ui.composer.work, (7,))
+
     def test_map_previews_local_inputs_before_an_explicit_repair(self):
         n = self.legacy(2, 6, cited=True)
         ui = self.open_map()

@@ -199,7 +199,10 @@ class Neighborhood:
         # under the pointer as a longer preview replaces a shorter one.
         if height >= 8:
             name, color, n = active or ("Current", TEAL, view.node)
-            text = label(n) + "  ·  " + name + "    " + plain(Canvas.body(view, n))
+            # The menu explains where a held card can be edited. A neighbor
+            # preview uses the same redacted body as the main graph.
+            body = Canvas.body(view, n) if active else menu.text
+            text = label(n) + "  ·  " + name + "    " + plain(body)
             limit = 2 if height >= 17 else 1
             rows = excerpt(preview(text, cols - 4, limit), cols - 4, limit)
             head = [line(color, "  " + s, cols) for s in rows]
