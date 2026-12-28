@@ -82,7 +82,6 @@ class Summary:
 class ContextPreview:
     def __init__(self):
         self.key = None
-        self.history_key = None
         self.cache = OrderedDict()
 
     def update(self, view, *, workspace=False):
@@ -101,24 +100,12 @@ class ContextPreview:
         window = composer.last_window if self.native else PORTABLE_WINDOW
         # Observe compaction and withdrawals from another client. Moving
         # the cursor on an unchanged board never reads the reply index again.
-        history_key = (
+        key = (
             composer,
             self.native,
             self.epoch,
             composer.history_version,
             view.board.read_version,
-        )
-        if history_key != self.history_key:
-            self.history_error = False
-            self.history = History((), {})
-            if self.native:
-                try:
-                    self.history = composer.history(self.epoch)
-                except (sqlite3.Error, OSError, ValueError, TypeError):
-                    self.history_error = True
-            self.history_key = history_key
-        key = (
-            history_key,
             composer.last_assistant_turns,
             window,
             view.seen,
@@ -132,7 +119,8 @@ class ContextPreview:
             self.key = key
             self.cache.clear()
             self.baseline = ()
-            if work:
+            self.history_error = False
+            if work and not self.active:
                 _, context, _ = composer.context(
                     work,
                     window,
@@ -146,6 +134,8 @@ class ContextPreview:
                 self.cache.popitem(last=False)
         self.cache.move_to_end(self.nodes)
         self.summary = self.cache[self.nodes]
+        if self.active:
+            self.baseline = self.summary.order
 
     def difference(self, width):
         if not self.baseline or self.active:
@@ -162,10 +152,16 @@ class ContextPreview:
 
     def summarize(self, view, window):
         composer = view.panel.composer
+        history = History((), {})
+        if self.native and not self.history_error:
+            try:
+                history = composer.request_history(self.epoch)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                self.history_error = True
         plan = composer.plan(
             self.nodes,
             window,
-            self.history,
+            history,
             parts=view.parts,
             current=composer.turn,
             assistant_turns=composer.last_assistant_turns if self.native else None,
@@ -512,9 +508,9 @@ class ContextPreview:
         counts = []
         if size:
             counts.append(f"{size} decision" + ("" if size == 1 else "s"))
-            if view.canvas.overview:
+            if view.canvas.overview and view.graph.keys:
                 counts.append(f"{len(view.graph.keys)} key")
-            else:
+            elif not view.canvas.overview and ui.candidates:
                 counts.append(f"{len(ui.candidates)} pending")
         if ui.held:
             counts.append(f"{len(ui.held)} unavailable")

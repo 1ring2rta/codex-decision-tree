@@ -121,21 +121,26 @@ class Terminal:
         self.lines = []
         self.hint = ""
         self.pending_draw = False
+        self.menu_only = False
         self.delayed_draw = None
         self.next_image = 0.0
         self.panel = Panel(self.repaint, graph_native=graph_native)
         self.handoff = None
         self.handoff_timer = None
 
-    def repaint(self):
+    def repaint(self, *, menu_only=False):
         if self.delayed_draw and (self.panel.fullscreen or not self.panel.captured):
             # Enter and Esc leave the inline bitmap. Don't queue the new
             # controls behind a pending cursor frame.
             self.delayed_draw.cancel()
             self.delayed_draw = None
             self.pending_draw = False
-        if self.master is not None and not self.pending_draw:
+        if self.pending_draw:
+            # Any graph change in the same input batch wins.
+            self.menu_only &= menu_only
+        elif self.master is not None:
             self.pending_draw = True
+            self.menu_only = menu_only
             # Consume every key, but coalesce rapid motion into the last
             # selection. No timer runs when the image is stationary.
             delay = self.next_image - self.loop.time()
@@ -196,6 +201,7 @@ class Terminal:
 
     def draw(self):
         self.pending_draw = False
+        menu_only, self.menu_only = self.menu_only, False
         self.delayed_draw = None
         if self.master is None or self.released:
             return
@@ -216,6 +222,18 @@ class Terminal:
                 self.project_lines = []
             if self.project_mouse:
                 emit(1, self.mouse_mode(False))
+            return
+        if (
+            menu_only
+            and self.panel.workspace
+            and not self.panel.captured
+            and not self.project_size
+            and self.size == (height - self.viewport.top, width, 0)
+        ):
+            # Slash completion changes one row in the native composer.
+            # Leave the graph, its inspector and any cached image alone.
+            if menu := self.menu_frame():
+                self.present(menu, b"")
             return
         if self.panel.fullscreen:
             # Keep the numbered actions in the existing graph area when
@@ -834,7 +852,10 @@ class Terminal:
             ):
                 self.graphics.checked = None
                 self.graphics.failed = None
-                self.graphics.confirmed = None
+                # A window notification already owns the replay. Recheck
+                # the client identity without probing that same client twice.
+                if not self.graphics.events:
+                    self.graphics.confirmed = None
                 self.repaint()
             # Codex can restore line editing before the last device query
             # returns. Writing that reply to the PTY prints it over the exit
@@ -888,7 +909,7 @@ class Terminal:
             self.send(raw)
             return
         if self.panel.board and self.command and self.completion.handle(self, key):
-            self.repaint()
+            self.repaint(menu_only=True)
             return
         # Codex owns the composer and its built-in commands.
         if key == ENTER and (command := self.command):
@@ -910,7 +931,7 @@ class Terminal:
             return
         self.chat(raw, key)
         if self.panel.board and (self.command or self.completion.painted):
-            self.repaint()
+            self.repaint(menu_only=True)
 
     def submit_command(self, arg):
         # Erase only the matched command, even after an inline edit.
@@ -964,7 +985,7 @@ class Terminal:
                     self.track_text(pasted)
                     self.send(PASTE + pasted + PASTE_END)
                     if self.panel.board and (self.command or self.completion.painted):
-                        self.repaint()
+                        self.repaint(menu_only=True)
                 continue
             raw = self.keys[0]
             if raw == ESC:

@@ -221,11 +221,8 @@ class GraphPreview(unittest.TestCase):
         commands = [row[0] for row in menu.picker.rows]
         self.assertNotIn("edit", commands)
         self.assertNotIn("accept", commands)
-        more = next(
-            c
-            for c in commands
-            if isinstance(c, list) and any(r[0] == "mark" for r in c)
-        )
+        more = next(c for c, name, _ in menu.picker.rows if name == "More actions")
+        self.assertIn("mark", [r[0] for r in more])
         self.assertNotIn("trials", [r[0] for r in more])
         with self.assertRaisesRegex(ValueError, "working directory"):
             self.ui.begin(self.ui.board.rows[4])
@@ -851,14 +848,14 @@ class GraphPreview(unittest.TestCase):
             self.view.select(3)
             self.assertIn("2 keep   0 omit   2 recall", self.screen())
             self.assertEqual(self.view.context_preview.summary.order, (3, 6, 1, 2))
-            self.assertEqual(read.call_count, 1)
+            read.assert_not_called()
             self.assertEqual(c.focus, (3,))
             self.assertEqual(c.work, (3,))
             self.assertEqual(c.turn, "active")
             self.assertIs(sent, c.project("active", 128000, 3))
             c.finish("active", True)
             self.screen()
-            self.assertEqual(read.call_count, 2)
+            read.assert_called_once_with(3)
         self.assertFalse(self.bridge.writer)
         self.assertEqual(self.board.seq, 6)
 
@@ -891,7 +888,7 @@ class GraphPreview(unittest.TestCase):
             self.view.select(6)
             self.assertNotIn("Recall from", self.screen())
             self.assertFalse(preview.summary.recall_sources)
-            self.assertEqual(read.call_count, 1)
+            read.assert_not_called()
             self.assertIs(sent, c.project("active", 128000, 3))
 
     def test_repeated_projection_refreshes_visibility_without_rereading_history(self):
@@ -901,18 +898,55 @@ class GraphPreview(unittest.TestCase):
         c.reply = "Check overlap"
         c.finish("audit", True)
         c.use([3])
-        visible = c.project("review", 128000, 1, assistant_turns=["audit"])
-        self.assertFalse(visible["recalled"])
         with patch.object(c, "history", wraps=c.history) as read:
-            self.assertNotIn("Recall from", self.screen())
-            self.assertEqual(read.call_count, 1)
+            visible = c.project("review", 128000, 1, assistant_turns=["audit"])
+            self.assertFalse(visible["recalled"])
+            with patch.object(c, "context", wraps=c.context) as plan:
+                self.assertNotIn("Recall from", self.screen())
+                self.assertEqual(plan.call_count, 1)
             replayed = c.project("review", 128000, 1, assistant_turns=[])
             self.assertIn("Recall from", self.screen())
-            self.assertEqual(read.call_count, 2)
             self.assertEqual(replayed["reply_nodes"], {"audit": ["D01"]})
             self.assertIs(replayed, c.project("review", 128000, 1))
             self.assertNotIn("Check overlap", self.screen())
-            self.assertEqual(read.call_count, 2)
+            read.assert_called_once_with(1)
+
+    def test_shared_reply_index_tracks_compaction_and_another_clients_revert(self):
+        c = self.composer
+        c.project("audit", 128000, 0)
+        c.reply = "Private check"
+        c.finish("audit", True)
+        with patch.object(c, "history", wraps=c.history) as read:
+            self.assertFalse(c.project("review", 128000, 0)["recalled"])
+            self.assertNotIn("Recall from", self.screen())
+            self.assertEqual(
+                c.project("review", 128000, 1)["recalled"], [["audit", "Private check"]]
+            )
+            self.assertIn("Recall from", self.screen())
+            # An independent writer can withdraw a reply without a new decision.
+            seq = self.board.seq
+            Board(self.bridge.home, self.board.thread).revert_turns(["audit"])
+            self.board.refresh()
+            self.assertNotIn("Recall from", self.screen())
+            self.assertFalse(c.project("review", 128000, 1)["recalled"])
+            self.assertEqual(seq, self.board.seq)
+            self.assertEqual(
+                [call.args for call in read.call_args_list], [(0,), (1,), (1,)]
+            )
+
+    def test_revert_in_this_client_invalidates_the_preview_before_refresh(self):
+        c = self.composer
+        c.project("audit", 128000, 0)
+        c.reply = "Private check"
+        c.finish("audit", True)
+        c.project("review", 128000, 1)
+        self.assertIn("Recall from", self.screen())
+        self.bridge.reverts[42] = self.board, "audit", ["audit"]
+        self.bridge.reverted(
+            dict(id=42, result=dict(thread=dict(id=self.board.thread)))
+        )
+        self.assertNotIn("Recall from", self.screen())
+        self.assertFalse(c.project("review", 128000, 1)["recalled"])
 
     def test_review_and_selected_material(self):
         v = self.view

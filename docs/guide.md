@@ -23,7 +23,7 @@ The main agent records a decision only when you left a choice open and another r
     5. More actions ›
     6. Explore project ›
   ─────────────────────────────────────────────
-  Chat and /goal will use D01, then follow new decisions.
+  Chat and /goal follow D01.
 ```
 
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
@@ -427,6 +427,8 @@ Open `/decision` and choose **Enter → Zoom out**. Look for **Pixel map** at th
 **VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Nodes only**, choose **Enter → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
 
 This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Pixel map → Nodes only** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
+
+While a confirmed live map is open, a temporary tmux control command listens for window switches and copy mode. On return the adapter checks the client and restores the image. It leaves key bindings, hooks and global focus settings alone. If tmux sends no notification, as can happen when switching sessions, move the cursor to refresh the map.
 
 The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Pixel map** shows the active protocol or explains why only the nodes are visible.
 

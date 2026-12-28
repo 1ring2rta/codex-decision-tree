@@ -15,7 +15,7 @@ import time
 from pixel_map import PixelMap, map_palette, tracks
 from raster import Surface
 import sixel
-from tmux_images import PaneImages, wrap
+from tmux_images import PaneImages, WindowChanges, wrap
 
 
 def cell_size(fd):
@@ -225,6 +225,8 @@ class Graphics:
     def __init__(self, repaint=None):
         self.repaint = repaint
         self.pane = PaneImages(os.environ.get("TMUX_PANE", ""))
+        self.events = self.event_loop = None
+        self.hidden = False
         self.opt_in = os.environ.pop("CODEX_DECISIONS_TMUX_IMAGES", "") == "1"
         self.connection = self.waiting = self.confirmed = None
         self.reply_until = 0
@@ -294,9 +296,17 @@ class Graphics:
         try:
             self.demo.sendall(command)
             reply = self.demo.recv(16)
+            # A switch can race a synchronous size query on the demo socket.
+            while reply in (b"<", b">", b"~"):
+                if reply == b"~":
+                    self.stop_events()
+                else:
+                    self.visibility(reply == b">")
+                reply = self.demo.recv(16)
             if reply != b"-":
                 return struct.unpack(fmt, reply)
         except (OSError, struct.error):
+            self.stop_events()
             # The parent holds a duplicate descriptor. Signal EOF even if
             # we time out while it is enabling passthrough.
             try:
@@ -317,7 +327,70 @@ class Graphics:
             return self.pane.open(retry=retry) if enable else self.pane.close()
         return self.demo_request(b"!" if retry else b"+" if enable else b"-", "!IIII")
 
+    def start_events(self):
+        # Try once per connection, even when this tmux lacks control mode.
+        if self.event_loop or not (self.demo or self.pane.client):
+            return
+        try:
+            self.event_loop = asyncio.get_running_loop()
+            if self.demo:
+                if not self.demo_request(b"w", "!B"):
+                    return
+                self.events = self.demo
+            else:
+                self.events = WindowChanges(self.pane.pane)
+            self.event_loop.add_reader(self.events, self.read_event)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            self.stop_events()
+
+    def stop_events(self):
+        if self.events:
+            events, self.events = self.events, None
+            if not self.event_loop.is_closed():
+                self.event_loop.remove_reader(events)
+            if events is not self.demo:
+                events.close()
+        self.hidden = False
+
+    def read_event(self):
+        if not self.events:
+            return
+        try:
+            if self.events is self.demo:
+                # A synchronous query may have drained the notification
+                # since the loop scheduled this callback. Never wait here.
+                notice = os.read(self.demo.fileno(), 1)
+                if notice not in (b"<", b">"):
+                    raise EOFError
+                visible = notice == b">"
+            else:
+                visible = self.events.read()
+        except BlockingIOError:
+            return
+        except (OSError, EOFError):
+            self.stop_events()
+            return
+        if visible is not None:
+            self.visibility(visible)
+
+    def visibility(self, visible):
+        if not self.events:
+            return
+        self.hidden = not visible
+        self.cancel_motion()
+        if not visible:
+            if not self.demo:
+                self.pane.close(hidden=True)
+            return
+        # The text grid survived the switch. Revalidate the client before
+        # replaying the bitmap, even if the selection hasn't changed.
+        self.checked = None
+        self.last_frame = self.last_move = 0.0
+        self.repaint()
+
     def disconnect(self):
+        self.stop_events()
+        self.event_loop = None
         self.query = b""
         if self.waiting:
             self.waiting.cancel()
@@ -372,6 +445,7 @@ class Graphics:
             self.connection = client
         if self.confirmed and self.confirmed[0] == client:
             self.device = ("tmux", *self.confirmed[1])
+            self.start_events()
             canvas.display = display_status(os.environ, self.device, self.attributes)
             return
         if not self.waiting:
@@ -445,7 +519,10 @@ class Graphics:
             and size[0] >= 6
             and size[1] >= 32
         )
-        if not enabled:
+        covered = enabled and live and self.hidden
+        if covered:
+            self.device = self.checked = None
+        elif not enabled:
             self.checked = None
             if canvas.overview and not view.modal:
                 canvas.display = (
@@ -482,7 +559,7 @@ class Graphics:
         if not canvas.geometry:
             pending = bool(enabled and self.waiting)
             probe, self.query = self.query if pending else b"", b""
-            return lines, self.clear(size, keep_connection=pending) + probe
+            return lines, self.clear(size, keep_connection=pending or covered) + probe
         try:
             return lines, self.update(view)
         except (OSError, ValueError, ImportError, AttributeError, MemoryError):
@@ -526,6 +603,9 @@ class Graphics:
         quick = protocol == "tmux" and self.moving(focus, changed)
         focus += (quick,)
         if not changed and self.focus == focus:
+            if protocol == "tmux" and not self.last_frame:
+                self.last_frame = time.monotonic()
+                return self.replay
             return b""
         cleanup = b""
         if self.rect and (self.rect != (top, w, h) or self.key[0] != self.device):

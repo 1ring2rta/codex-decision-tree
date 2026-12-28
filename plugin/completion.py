@@ -120,18 +120,18 @@ class Completion:
         # the native matches. Restore its original fill when filtering ends.
         target = None
         if self.edge and not self.hidden and query and NAME.startswith(query):
-            target = (self.edge, cols, len(query) >= 4)
+            name = NAME if query == NAME else self.primary
+            target = (self.edge, cols, len(query) >= 4, name)
         if target == self.painted and not (refresh and target):
             return b""
         out = b""
         if self.painted and (not target or self.painted[0] != target[0]):
-            row, width, _ = self.painted
+            row, width = self.painted[:2]
             style, fill = self.edges.get(row, (b"", b" "))
             out += f"\033[{row};1H\033[0m".encode() + style + fill * width
         if target:
-            row, width, selected = target
+            row, width, selected, name = target
             lead = "› " if selected else "  "
-            name = NAME if query == NAME else self.primary
             if name == FOCUS:
                 hint = "focus graph · Enter" if selected else "focus graph · /dec + Tab"
             else:

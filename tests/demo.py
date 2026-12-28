@@ -128,9 +128,11 @@ def quick_tour(records):
 def live_images():
     """Give the real tmux client a remote PTY without pixel metrics."""
 
+    window = tmux("display-message", "-p", "-t", "test", "#{window_id}").strip()
+
     def option():
         return tmux(
-            "display-message", "-p", "-t", "test", "#{allow-passthrough}"
+            "display-message", "-p", "-t", window, "#{allow-passthrough}"
         ).strip()
 
     if (
@@ -185,6 +187,31 @@ def live_images():
             key("Right")
             assert receive(image)[0] == initial
             wait_for("Validation accuracy")
+            # With focus-events off, tmux restores the text grid but loses
+            # images. No key or terminal reply should be needed on return.
+            other = tmux(
+                "new-window",
+                "-P",
+                "-F",
+                "#{window_id}",
+                "-t",
+                "test",
+                "echo Second-window-visible && exec cat",
+            ).strip()
+            try:
+                receive(b"Second-window-visible")
+                until = time.monotonic() + 2
+                while option() != "off" and time.monotonic() < until:
+                    time.sleep(0.02)
+                assert option() == "off"
+                tmux("select-window", "-t", window)
+                restored = receive(image)
+                assert restored[0] == initial and not re.search(query, restored.string)
+                assert option() == "on"
+                assert tmux("show-options", "-sv", "focus-events").strip() == "off"
+                assert len(tmux("list-clients").splitlines()) == 1
+            finally:
+                tmux("kill-window", "-t", other, check=False)
             key("Escape")
             wait_for("Next input")
             assert option() == "off"
@@ -270,8 +297,8 @@ def joined_tour(records):
 
 def map_tour(records):
     def geometry():
-        # Compare the actual upper pane, including every bend in the paths.
-        # Ignore the highlight, review marks and text in the inspector.
+        # Compare node positions in the upper pane, ignoring colors and
+        # inspector text. The text overview has no connecting lines.
         lines = screen().splitlines()
         end = next(i for i, line in enumerate(lines) if "Esc Chat" in line)
         drawing = "\n".join(re.split("[│┃]", row)[0] for row in lines[2:end])

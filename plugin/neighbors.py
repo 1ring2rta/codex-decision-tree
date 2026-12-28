@@ -17,13 +17,17 @@ from keys import DOWN, END, HOME, LEFT, LIST, PGDN, PGUP, RIGHT, UP
 from panel import BOLD, RESET, RULE, fit, pair
 
 
-def connections(view):
+def connections(view, related):
     """Keep causal links, origins and references distinct, including reverse links."""
     graph, items, n = view.graph, view.parts.items, view.node
     left, right = [], []
 
-    def group(side, name, color, numbers):
-        cards = tuple(
+    def group(side, name, color, cards):
+        if cards:
+            side.append((name, color, cards))
+
+    def visible(numbers):
+        return tuple(
             dict.fromkeys(
                 p
                 for p in numbers
@@ -32,35 +36,35 @@ def connections(view):
                 and view.parts.root(p) in graph.position
             )
         )
-        if cards:
-            side.append((name, color, cards))
 
+    # The graph already indexes the live, distinct decision IDs. Keep the
+    # lists in place even when there are thousands of downstream cards.
+    children = graph.children.get(n, ())
     if n > 0:
         group(left, "Inputs", TEAL, graph.parents[n])
-        group(right, "Downstream", PEACH, graph.children.get(n, ()))
+        group(right, "Downstream", PEACH, children)
         group(
             left,
             "Derived from",
             SKY,
-            (p for p in graph.origins[n] if p not in graph.parents[n]),
+            visible(p for p in graph.origins[n] if p not in graph.parents[n]),
         )
     else:
         item = items[n]
-        group(left, "Attached to", TEAL, [item["parent"], *item["also"]])
-    children = set(graph.children.get(n, ()))
-    group(
-        right,
-        "Derived",
-        SKY,
-        (p for p in graph.derived.get(n, ()) if p not in children),
-    )
-    if n > 0:
-        group(right, "Related", PURPLE, graph.related(n))
+        group(left, "Attached to", TEAL, visible([item["parent"], *item["also"]]))
+    if derived := graph.derived.get(n):
+        if children:
+            downstream = set(children)
+            derived = [p for p in derived if p not in downstream]
+        group(right, "Derived", SKY, derived)
+    group(right, "Related", PURPLE, related)
     group(
         right,
         "Attached",
         GOLD,
-        (p for p, item in items.items() if item["parent"] == n or n in item["also"]),
+        visible(
+            p for p, item in items.items() if item["parent"] == n or n in item["also"]
+        ),
     )
     return left, right
 
@@ -82,10 +86,11 @@ class Neighborhood:
     def __init__(self, view):
         self.version = view.panel.graph_seq
         self.node = view.node
-        left, right = connections(view)
+        self.related = view.graph.related(view.node) if view.node > 0 else ()
+        left, right = connections(view, self.related)
         self.lanes = {-1: left, 1: right}
-        self.entries = {
-            side: [(name, color, n) for name, color, ids in groups for n in ids]
+        self.count = {
+            side: sum(len(ids) for _, _, ids in groups)
             for side, groups in self.lanes.items()
         }
         self.index = {-1: 0, 1: 0}
@@ -95,12 +100,18 @@ class Neighborhood:
         self.hits = {}
 
     def __bool__(self):
-        return any(self.entries.values())
+        return any(self.count.values())
+
+    def entry(self, side, index):
+        for name, color, ids in self.lanes[side]:
+            if index < len(ids):
+                return name, color, ids[index]
+            index -= len(ids)
 
     @property
     def current(self):
         if self.side:
-            return self.entries[self.side][self.index[self.side]]
+            return self.entry(self.side, self.index[self.side])
 
     def move(self, key):
         """A second outward arrow reaches the next kind of connection."""
@@ -110,7 +121,7 @@ class Neighborhood:
             side = -1 if key == LEFT else 1
             if self.side == -side:
                 self.side = 0
-            elif not self.entries[side]:
+            elif not self.count[side]:
                 return True
             elif self.side != side:
                 self.side = side
@@ -120,12 +131,12 @@ class Neighborhood:
                 for title, _, cards in self.lanes[side]:
                     start += len(cards)
                     if title == name:
-                        self.index[side] = start % len(self.entries[side])
+                        self.index[side] = start % self.count[side]
                         break
             return True
         if not self.side:
             return False
-        i, count = self.index[self.side], len(self.entries[self.side])
+        i, count = self.index[self.side], self.count[self.side]
         moves = {
             UP: (i - 1) % count,
             DOWN: (i + 1) % count,
@@ -155,8 +166,8 @@ class Neighborhood:
         return f"  {move}   Enter {verb}   Esc Map"
 
     def column(self, view, side, height, cols, x, y):
-        entries = self.entries[side]
-        if not entries:
+        size = self.count[side]
+        if not size:
             return [" " * cols] * height
         active = self.hover or self.current
         at = self.index[side]
@@ -164,8 +175,8 @@ class Neighborhood:
         groups = self.lanes[side]
         headings = height >= 2 * len(groups)
         if not headings:
-            groups = [(None, None, entries)]
-        spaced = height >= 2 * len(entries) + len(groups)
+            groups = [(None, None, range(size))]
+        spaced = height >= 2 * size + len(groups)
         out = []
         offset = 0
         for i, (name, color, cards) in enumerate(groups):
@@ -176,7 +187,8 @@ class Neighborhood:
             if headings:
                 pos = f"{index+1}/{len(cards)}" if count < len(cards) else ""
                 out.append(line(color + BOLD, pair("  " + name, pos, cols), cols))
-            for entry in entries[first : first + count]:
+            for j in range(first, first + count):
+                entry = self.entry(side, j)
                 n = entry[2]
                 lit = entry == active
                 self.hits.setdefault(y + len(out), []).append((x, x + cols, entry))
@@ -190,26 +202,50 @@ class Neighborhood:
             offset += len(cards)
         return out + [" " * cols] * (height - len(out))
 
-    def render(self, view, menu, height, cols, top):
+    def render(self, view, menu, height, cols, work):
         self.hits.clear()
         active = self.hover or self.current
         self.page = max(1, height - 6)
         head = []
         # Reserve the same space during hover. Never move a click target
         # under the pointer as a longer preview replaces a shorter one.
-        if height >= 8:
-            name, color, n = active or ("Current", TEAL, view.node)
+        if height >= 5:
+            name, color, n = active or ("Connections", TEAL, view.node)
             # The menu explains where a held card can be edited. A neighbor
             # preview uses the same redacted body as the main graph.
             body = Canvas.body(view, n) if active else menu.text
-            text = label(n) + "  ·  " + name + "    " + plain(body)
-            limit = 2 if height >= 17 else 1
-            rows = excerpt(preview(text, cols - 4, limit), cols - 4, limit)
-            head = [line(color, "  " + s, cols) for s in rows]
-            head += [" " * cols] * (limit - len(rows))
-            head.append(line(RULE, "─" * cols, cols))
-        room = height - len(head)
-        top += len(head)
+            title = f"  {name}   {label(n)}   " if cols >= 36 else f" {label(n)}  "
+            if cols - len(work) - len(title) < 12:
+                work = ""
+            width = max(0, cols - len(work) - len(title))
+            limit = 2 if height >= 16 else 1
+            rows = (
+                excerpt(preview(plain(body), width, limit), width, limit)
+                if width
+                else []
+            )
+            head = [
+                color
+                + BOLD
+                + title[:cols]
+                + RESET
+                + TEXT
+                + fit(rows[0] if rows else "", width)
+                + RESET
+                + TEAL
+                + work
+                + RESET
+            ]
+            if limit == 2:
+                head.append(
+                    line(
+                        TEXT, " " * len(title) + rows[1] if len(rows) > 1 else "", cols
+                    )
+                )
+            if height >= 8:
+                head.append(line(RULE, "─" * cols, cols))
+        top = len(head)
+        room = height - top
         if cols < 66 or room < 4:
             if self.side:
                 return head + self.column(view, self.side, room, cols, 0, top)
@@ -231,14 +267,21 @@ class Neighborhood:
             return head + strips + menu.render(room - len(strips), cols)
         width = min(67, cols - 34, max(37, (cols * 2) // 5))
         gap = 3
-        left = (cols - width - 2 * gap) // 2
-        right = cols - width - left - 2 * gap
+        space = cols - width - 2 * gap
+        left = space // 2
+        # Lend the empty side to short labels. Keep the actions centered
+        # once both columns have room for a full title.
+        if not self.count[-1]:
+            left = min(left, max(0, space - 42))
+        elif not self.count[1]:
+            left = max(left, min(space, 42))
+        right = space - left
         a = self.column(view, -1, room, left, 0, top)
         b = menu.render(room, width, focused=not self.side)
         c = self.column(view, 1, room, right, cols - right, top)
 
         def divider(side):
-            return RULE + " │ " + RESET if self.entries[side] else "   "
+            return RULE + " │ " + RESET if self.count[side] else "   "
 
         first, second = divider(-1), divider(1)
         return head + [

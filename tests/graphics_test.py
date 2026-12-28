@@ -27,7 +27,7 @@ from pixel_map import map_palette, tracks, curve
 from raster import Surface, cairo
 import sixel
 from terminal import Terminal
-from tmux_images import PaneImages, wrap
+from tmux_images import PaneImages, WindowChanges, wrap
 
 
 def unpack_png(data):
@@ -335,6 +335,69 @@ class PaneSettings(unittest.TestCase):
             pane.close()
             self.assertEqual(run.call_count, 3)
 
+    def test_new_override_while_hidden_is_not_replaced(self):
+        pane = PaneImages("%7")
+        on = self.client.replace(b"|off|", b"|on|")
+        with patch(
+            "tmux_images.tmux",
+            side_effect=[
+                self.client,
+                b"",
+                b"",
+                on,
+                b"on",
+                b"",
+                self.client,
+                b"off",
+            ],
+        ) as run:
+            self.assertIsNotNone(pane.open())
+            pane.close(hidden=True)
+            self.assertIsNone(pane.open())
+            self.assertTrue(pane.revoked)
+            self.assertEqual(
+                [
+                    call.args[1]
+                    for call in run.call_args_list
+                    if call.args[0] == "set-option"
+                ],
+                ["-p", "-pu"],
+            )
+
+    def test_window_changes_filter_fragmented_or_unrelated_messages(self):
+        with (
+            patch("tmux_images.subprocess.Popen") as launch,
+            patch("tmux_images.tmux") as run,
+        ):
+            cmd = launch.return_value
+            cmd.poll.return_value = None
+            with open(os.devnull, "rb") as pipe:
+                cmd.stdout = pipe
+                with self.assertRaises(ValueError):
+                    WindowChanges("-g")
+                launch.assert_not_called()
+                events = WindowChanges("%1")
+                with patch(
+                    "tmux_images.os.read",
+                    side_effect=[
+                        b"%begin 3 4 1\n$8 @11\n%end 3 4 1\n%session-window-",
+                        b"changed $5 @11\n%session-window-changed $8 @12\n",
+                        b"%output %1 unrelated\n%session-window-changed $85 @11\n",
+                        b"%session-window-changed $8 @12\n%session-window-changed $8 @11\n",
+                        b"",
+                    ],
+                ):
+                    self.assertIsNone(events.read())
+                    self.assertIs(events.read(), False)
+                    self.assertIsNone(events.read())
+                    self.assertIs(events.read(), True)
+                    with self.assertRaises(EOFError):
+                        events.read()
+                events.close()
+                events.close()
+                run.assert_called_once_with("wait-for", "-S", events.channel)
+                cmd.wait.assert_called_once()
+
 
 class Display(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -390,6 +453,53 @@ class Display(unittest.IsolatedAsyncioTestCase):
             cairo()
         except (ImportError, OSError, AttributeError):
             self.skipTest("Install libcairo2 for raster tests")
+
+    async def test_slash_completion_leaves_the_graph_alone(self):
+        t = self.t
+        self.ui.focus = False
+        self.v.act("scale")
+        t.master = 1
+        size = self.enterContext(
+            patch("terminal.termios.tcgetwinsize", return_value=(36, 130))
+        )
+        t.draw()
+        t.completion.edge = t.size[0] - 2
+        graph = self.enterContext(patch.object(t, "draw_map", wraps=t.draw_map))
+
+        async def type_keys(keys):
+            self.emit.reset_mock()
+            t.keys = keys
+            t.consume()
+            await asyncio.sleep(0)
+            return b"".join(call.args[1] for call in self.emit.call_args_list)
+
+        snapshot = t.paint
+        self.assertIn(b"/decision ", await type_keys("/"))
+        for ch in "decision":
+            await type_keys(ch)
+        self.assertIn(b"/decisions ", await type_keys("s"))
+        self.assertIn(b"/decision ", await type_keys("\x7f"))
+        self.assertNotIn(b"/decision", await type_keys("\x15/goal"))
+        await type_keys("\x15\033[200~/decision D02\033[201~")
+        graph.assert_not_called()
+        self.assertIs(snapshot, t.paint)
+        self.assertEqual(t.command, "/decision D02")
+
+        # A simultaneous graph notice or resize must still update both areas.
+        t.repaint()
+        await type_keys("\x7f")
+        t.handle("2")
+        t.repaint()
+        await asyncio.sleep(0)
+        self.assertEqual(graph.call_count, 2)
+        size.return_value = (34, 110)
+        await type_keys("\x7f")
+        self.assertEqual(t.size[1], 110)
+        await type_keys("2\r")
+        self.assertTrue(self.ui.captured)
+        self.assertEqual(self.v.prompt_selection(), (2,))
+        self.assertEqual(graph.call_count, 4)
+        t.master = None
 
     def open_map(self):
         self.ui.key(ENTER)
@@ -601,6 +711,53 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.v.board.change(self.v.board.rows[101], key_override=True)
         self.draw(89, 246)
         self.assertIsNot(g.scene.nodes, nodes)
+
+    async def test_switch_returns_the_cached_bitmap_once_after_checking_the_client(
+        self,
+    ):
+        g = self.large_live_map()
+        before = (self.v.prompt_selection(), self.ui.composer.work, self.ui.board.seq)
+        image = g.replay
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        self.addCleanup(os.close, read_fd)
+        events = Mock()
+        events.fileno.return_value = read_fd
+        # Don't make a real tmux client in this unit test.
+        with (
+            patch("graphics.WindowChanges", return_value=events),
+            patch.object(g.pane, "client", g.connection),
+        ):
+            g.start_events()
+            self.addCleanup(g.disconnect)
+            self.assertIs(g.events, events)
+            self.open.reset_mock()
+            g.visibility(False)
+            self.close.assert_called_once_with(hidden=True)
+            g.visibility(True)
+            self.t.handle("\033[I")
+            with patch.object(g.scene, "render", side_effect=AssertionError):
+                first = self.draw(89, 246)
+            self.open.assert_called_once()
+            self.assertIn(image, first)
+            self.assertNotIn(b"?2;1;0S", first)
+            self.assertEqual(self.draw(89, 246), b"")
+            self.assertEqual(
+                before,
+                (self.v.prompt_selection(), self.ui.composer.work, self.ui.board.seq),
+            )
+            g.visibility(False)
+            self.assertNotIn(b"1337;File=", self.draw(89, 246))
+            self.open.return_value = (48, 246, 90, 89)
+            g.visibility(True)
+            probe = self.draw(89, 246)
+            self.assertNotIn(b"1337;File=", probe)
+            self.assertIn(b"?2;1;0S", probe)
+            self.ui.key(ESC)
+            self.draw(89, 246)
+            events.close.assert_called_once()
+            self.assertIsNone(g.events)
+            self.assertFalse(g.hidden)
 
     async def test_tmux_motion_restores_the_last_marker_and_sleeps(self):
         g = self.large_live_map()
@@ -893,6 +1050,53 @@ class Display(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(parent.recv(1), b"?")
                 self.assertEqual(bool(g.rect), bool(size[0]))
             probe.assert_not_called()
+
+    async def test_demo_switch_interleaved_with_a_query_is_consumed_once(self):
+        import socket
+
+        g = self.t.graphics
+        parent, g.demo = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        self.addCleanup(parent.close)
+        self.addCleanup(g.demo.close)
+        self.addCleanup(g.disconnect)
+        parent.settimeout(0.5)
+        g.demo.settimeout(0.25)
+        g.repaint = Mock()
+        parent.sendall(b"1")
+        g.start_events()
+        self.assertEqual(parent.recv(1), b"w")
+        for notice in (b"<", b">", struct.pack("!HH", 9, 18)):
+            parent.sendall(notice)
+        self.assertEqual(g.demo_cell(), (9, 18))
+        self.assertEqual(parent.recv(1), b"?")
+        # This event was queued just before the size query drained the fd.
+        g.read_event()
+        self.assertIs(g.events, g.demo)
+        self.assertFalse(g.hidden)
+        g.repaint.assert_called_once_with()
+        parent.sendall(b"~")
+        g.read_event()
+        self.assertIsNone(g.events)
+        g.start_events()
+        self.assertIsNone(g.events)
+        g.disconnect()
+        g.read_event()
+        g.repaint.assert_called_once_with()
+
+    async def test_unavailable_control_mode_is_tried_once_per_live_map(self):
+        g = self.t.graphics
+        with (
+            patch("graphics.WindowChanges", side_effect=OSError) as start,
+            patch.object(g.pane, "client", (100, 80, 24, 23)),
+        ):
+            g.start_events()
+            g.start_events()
+            start.assert_called_once()
+            self.assertIsNone(g.events)
+            g.disconnect()
+            g.start_events()
+            self.assertEqual(start.call_count, 2)
+            g.disconnect()
 
     async def test_remote_png_repaints_only_changed_bands(self):
         self.require_cairo()

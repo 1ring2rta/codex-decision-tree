@@ -817,6 +817,7 @@ class Composer:
         self.last_window = self.last_epoch = None
         self.last_assistant_turns = ()
         self.history_version = 0
+        self._history = None
         self.portable = None
         self.received_prompt = False
         self.receipts = set()
@@ -1466,6 +1467,16 @@ class Composer:
             self.basis = None
             self.reply, self.reply_id = "", None
 
+    def request_history(self, epoch):
+        """Share one reply index between Main and previews after board refresh."""
+        # Visibility, selection and budgets belong to each plan. Only the
+        # decoded rows survive a change of those inputs. A local finish can
+        # precede the next SQLite data_version observation.
+        key = epoch, self.history_version, self.board.read_version
+        if self._history is None or self._history[0] != key:
+            self._history = key, self.history(epoch)
+        return self._history[1]
+
     def history(self, epoch):
         """Read only completed, attributed replies. An unknown epoch disables replay."""
         with closing(sqlite3.connect(self.board.db, timeout=0.25)) as db:
@@ -1746,7 +1757,7 @@ class Composer:
         projection = self.plan(
             inputs,
             window,
-            self.history(epoch),
+            self.request_history(epoch),
             parts=self.parts,
             current=turn,
             intent_scope=scope,

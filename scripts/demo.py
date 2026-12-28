@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import struct
 import subprocess
@@ -176,7 +177,7 @@ def display(env):
         return
     sys.path.insert(0, str(ROOT / "plugin"))
     from graphics import tmux_sixel
-    from tmux_images import PaneImages
+    from tmux_images import PaneImages, WindowChanges
 
     pane = os.environ.get("TMUX_PANE", "")
     images = PaneImages(pane)
@@ -188,8 +189,26 @@ def display(env):
 
     def reply():
         with parent:
+            events = None
             try:
-                while command := parent.recv(1):
+                while True:
+                    if (
+                        events
+                        and parent not in select.select([parent, events], [], [])[0]
+                    ):
+                        try:
+                            visible = events.read()
+                        except (OSError, EOFError):
+                            events.close()
+                            events = None
+                            parent.sendall(b"~")
+                            continue
+                        if visible is not None:
+                            if not visible:
+                                images.close(hidden=True)
+                            parent.sendall(b">" if visible else b"<")
+                        continue
+                    command = parent.recv(1)
                     if command == b"?":
                         size = tmux_sixel(pane) or (0, 0)
                         parent.sendall(struct.pack("!HH", *size))
@@ -198,7 +217,17 @@ def display(env):
                         parent.sendall(
                             struct.pack("!IIII", *client) if client else b"-"
                         )
+                    elif command == b"w" and images.client:
+                        try:
+                            events = events or WindowChanges(pane)
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            parent.sendall(b"-")
+                        else:
+                            parent.sendall(b"1")
                     elif command == b"-":
+                        if events:
+                            events.close()
+                            events = None
                         images.close()
                         parent.sendall(b"-")
                     else:
@@ -206,6 +235,8 @@ def display(env):
             except (OSError, struct.error):
                 pass
             finally:
+                if events:
+                    events.close()
                 images.close()
 
     worker = Thread(target=reply, daemon=True)

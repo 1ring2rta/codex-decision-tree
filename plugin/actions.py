@@ -11,7 +11,7 @@ from context_selector import dependency_order
 from graph import is_key
 from keys import ENTER, ESC, Picker
 from neighbors import Neighborhood
-from panel import BOLD, RESET, RULE, fit, prose
+from panel import BOLD, RESET, RULE, fit, pair, prose
 from reviews import ReviewPath
 
 
@@ -69,6 +69,9 @@ def review_options(view, included):
         sources or reviews.at_source or reviews.corrections or view.board.intent_reviews
     ):
         return []
+    if view.board.intent_reviews:
+        # Only a review of user constraints needs to revisit these paths.
+        included = tuple(included)
     entries = {}
     for via in included:
         source = sources.get(via)
@@ -260,15 +263,46 @@ class InputOptions:
         return action, f"{label(node)}  {star}{title}", text
 
 
-SUBMENUS = (list, BranchOptions, InputOptions)
-
-
 @dataclass(frozen=True)
 class RemoveLink:
     source: int
     source_revision: int
     target: int
     target_revision: int
+
+
+class MoreOptions:
+    """Format only visible link actions, using the revisions that opened the menu."""
+
+    def __init__(self, view, actions, related):
+        self.actions = actions
+        rows = view.board.rows
+        self.source = rows[view.number]
+        self.related = tuple(map(rows.__getitem__, related))
+        self.panel = view.panel
+
+    def __len__(self):
+        return len(self.actions) + len(self.related)
+
+    def __getitem__(self, index):
+        if index < 0:
+            index += len(self)
+            if index < 0:
+                raise IndexError(index)
+        if index < len(self.actions):
+            return self.actions[index]
+        target = self.related[index - len(self.actions)]
+        command = RemoveLink(
+            self.source["id"], self.source["revision"], target["id"], target["revision"]
+        )
+        return (
+            command,
+            "Remove link to " + label(target["id"]),
+            self.panel.card_text(target["id"]),
+        )
+
+
+SUBMENUS = (list, BranchOptions, InputOptions, MoreOptions)
 
 
 class Actions:
@@ -298,22 +332,17 @@ class Actions:
             self.text = "Open in the original working directory to edit this decision."
         options = []
         if enabled:
-            count = len(set(view.picks) | {node})
-            sources = (node, *view.picks)
-            included = tuple(
-                dependency_order(view.graph.parents, map(view.parts.root, sources))
-            )
-            names = " ".join(label(n) for n in included[:6])
-            if len(included) > 6:
-                names += f" +{len(included)-6}"
+            sources = tuple(dict.fromkeys((node, *view.picks)))
+            count = len(sources)
+            names = " + ".join(map(label, sources))
             options.append(
                 (
                     "work",
                     "Work from here" if count == 1 else f"Work from {count} cards",
                     (
-                        f"Chat and /goal will use {names}, then follow new decisions."
+                        f"Chat and /goal follow {names}."
                         if view.panel.bridge.native
-                        else f"Chat only · Use {names}, then follow new decisions. Full history stays visible."
+                        else f"Chat follows {names} · Full history"
                     ),
                 )
             )
@@ -350,7 +379,10 @@ class Actions:
                             "Inspect another input path for this decision.",
                         )
                     )
-            reviews = review_options(view, included)
+            reviews = review_options(
+                view,
+                dependency_order(view.graph.parents, map(view.parts.root, sources)),
+            )
             if not held and (also := view.review_picks):
                 if reviews and (joined := path_option(view.board, node, also=also)):
                     options.append(joined)
@@ -388,7 +420,7 @@ class Actions:
                     (
                         "edit",
                         "Edit decision",
-                        "Preview what changes, then send your correction to Main.",
+                        "Write a correction for Main.",
                     )
                 )
                 if node in view.panel.candidates:
@@ -396,7 +428,7 @@ class Actions:
                         (
                             "accept",
                             "Accept locally",
-                            "Move to Processed without sending a message.",
+                            "Mark as Processed. No message.",
                         )
                     )
         if not view.timeline and not view.inspect:
@@ -407,7 +439,7 @@ class Actions:
                     (
                         "Show cards around this node."
                         if view.canvas.overview
-                        else "See the graph as symbols with details on the right."
+                        else "See nodes and inspect one."
                     ),
                 )
             )
@@ -416,7 +448,7 @@ class Actions:
                     (
                         "pixels",
                         "Pixel map",
-                        "Show a live graph in this terminal or check image support.",
+                        "Check inline image support.",
                     )
                 )
         if enabled and node > 0 and not held and (inputs := InputOptions(view)):
@@ -424,7 +456,7 @@ class Actions:
                 (
                     inputs,
                     "Edit an input",
-                    f"Change a prerequisite and review only the path to {label(node)}.",
+                    f"Edit an input on the path to {label(node)}.",
                 )
             )
         if enabled:
@@ -488,20 +520,11 @@ class Actions:
                             "Reset your override on this choice.",
                         )
                     )
-                for target in view.graph.related(node):
-                    other = view.board.rows[target]
-                    more.append(
-                        (
-                            RemoveLink(node, self.revision, target, other["revision"]),
-                            "Remove link to " + label(target),
-                            view.panel.card_text(target),
-                        )
-                    )
             options.append(
                 (
-                    more,
+                    MoreOptions(view, more, self.neighbors.related),
                     "More actions",
-                    "Ask once, add notes, select cards or change the working position.",
+                    "Ask once, add notes, pick cards.",
                 )
             )
         elif not view.board.read_only:
@@ -564,7 +587,8 @@ class Actions:
         if view.trail:
             back = "Return from branch" if view.trail[-1][1] else "Return from link"
             browse.append(("return", back, "Go back to the previous card."))
-        if view.graph.frontier_path:
+        # Every nonempty graph has a frontier. Resolve it only on a jump.
+        if len(view.graph.timeline) > 1 or node < 0:
             browse.append(
                 (
                     "frontier",
@@ -576,7 +600,7 @@ class Actions:
             (
                 browse,
                 "Explore project",
-                "Read details, change views or revisit another card.",
+                "Read, change views or jump.",
             )
         )
         self.picker = Picker(options)
@@ -612,6 +636,8 @@ class Actions:
         size = len(self.picker.rows)
         if height >= 3:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
+            if size > height - 1:
+                title = pair(title, f"{self.picker.index + 1}/{size}", cols)
             line(TEAL + BOLD, title)
         if height >= size + 5 and (not self.neighbors or self.parent):
             for s in excerpt(preview(self.text, cols), cols, 2):

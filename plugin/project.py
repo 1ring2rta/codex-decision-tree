@@ -898,31 +898,26 @@ class Project:
 
     def action_lines(self, height, width):
         ui = self.panel
-        local = self.neighbors
-        head = []
-        if height >= 6:
-            title = "  Project graph" + ("   /   Connections" if local else "")
-            work = ""
-            if ui.composer and ui.composer.caption:
-                work = (
-                    ("Working · " if ui.bridge.native else "Chat only · ")
-                    + ui.composer.caption
-                    + "  "
-                )
-            head.append(cell(ACCENT, pair(title, work, width), width))
-        room = max(0, height - len(head) - 1)
-        if local:
-            body = local.render(self, self.menu, room, width, len(head))
+        work = ""
+        if ui.composer and (caption := ui.composer.caption):
+            scope = "Working" if ui.bridge.native else "Chat only"
+            work = f"{scope} · {caption}  "
+        room = max(0, height - 1)
+        if local := self.neighbors:
+            body = local.render(self, self.menu, room, width, work)
             hint = local.hints(width)
         else:
-            body = self.menu.render(room, width)
+            body = []
+            if height >= 6:
+                body.append(cell(ACCENT, pair("  Project graph", work, width), width))
+            body += self.menu.render(room - len(body), width)
             hint = self.hints(width, "↑↓ Choose", "Select", "Back")
         footer = (
             cell(REVIEW, "  " + ui.message, width)
             if ui.message
             else cell(ACCENT, hint, width)
         )
-        return head + body + [footer]
+        return body + [footer]
 
     def render(self, height, width):
         ui = self.panel

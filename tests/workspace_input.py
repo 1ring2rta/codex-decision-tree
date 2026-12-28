@@ -1864,12 +1864,15 @@ class Input(unittest.IsolatedAsyncioTestCase):
         t = self.term
         t.size = (60, 110, 0)
         t.overlay = False
-        with patch("terminal.emit"):
+        with patch("terminal.emit") as emit:
             t.handle(UP)
             t.relay_output(b"\033[8;3H\033[?25h")
             t.handle("/dec")
             t.relay_output(b"\033[8;7H\033[?25h")
-        self.assertEqual(t.completion.painted, (7, 110, True))
+        output = emit.call_args.args[1].decode()
+        row = output.split("\033[7;1H\033[0m\033[7;1m")[-1].split("\033[0m")[0]
+        self.assertTrue(row.startswith("› /decisions"))
+        self.assertEqual(len(row), 110)
 
     async def test_recalled_text_cannot_trigger_an_embedded_local_command(self):
         self.fixture()

@@ -586,6 +586,95 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertFalse(v.menu)
         self.assertFalse(ui.bridge.writer)
 
+    def test_work_hint_names_the_actual_cards_without_walking_the_graph(self):
+        self.fork()
+        v, ui, b = self.view, self.ui, self.board
+        note = ui.parts.add(2, b.rows[2], "Use the approved model")
+        ui.focus = True
+        v.sync()
+        v.select(note)
+        v.picks = {3: None, note: None}
+        # No pending reviews. Opening the menu should not consume the iterator.
+        path = iter((3, 2, 1))
+        with patch("actions.dependency_order", return_value=path):
+            ui.key(ENTER)
+            self.assertIn("Chat and /goal follow C01 + D03.", self.screen(23, 127))
+            self.assertEqual(next(path), 3)
+            self.assertNotIn("frontier_path", vars(v.graph))
+        ui.key(ENTER)
+        self.assertEqual(self.composer.work, (note, 3))
+
+    def test_small_workspace_keeps_the_last_action_and_saved_work_in_view(self):
+        self.fork()
+        v, ui = self.view, self.ui
+        ui.focus = True
+        v.select(2)
+        v.act("scale")
+        self.assertNotIn("0 key", self.screen(12, 79))
+        ui.key(ENTER)
+        text = self.screen(12, 79)
+        title = text.splitlines()[0]
+        self.assertIn("Connections", title)
+        self.assertIn("Fit a classifier.", title)
+        self.assertIn("Working · D03 + D04", title)
+        self.assertIn("8. Explore project", text)
+        self.assertIn("1/8", self.screen(11, 79))
+        ui.key(DOWN)
+        self.assertIn("2/8", self.screen(11, 79))
+        ui.key(RIGHT)
+        self.assertIn("D03", self.screen(12, 79).splitlines()[0])
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_one_sided_connections_use_the_space_for_names_and_clicks(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        title = "Participant classification"
+        b.record(
+            dict(decisions=[dict(b.rows[2]["value"], id=2, revision=1, title=title)])
+        )
+        ui.focus = True
+        for node in (1, 3):
+            v.select(node)
+            ui.key(ENTER)
+            text = self.screen(12, 79)
+            self.assertIn(title, text)
+            if node == 1:
+                self.assertIn("Chat and /goal follow D01.", text)
+            lines = text.splitlines()
+            y = next(i for i, line in enumerate(lines) if title in line)
+            x = lines[y].index(title) + len(title) - 1
+            v.mouse(35, x, y, False)
+            self.assertIn("› D02", self.screen(12, 79))
+            v.mouse(0, x, y, False)
+            self.assertEqual(v.node, 2)
+            ui.key(ESC)
+        self.assertEqual(self.composer.work, (3, 4))
+
+    def test_connections_only_visit_visible_rows_and_keep_original_revisions(self):
+        self.fork()
+        v, ui, b = self.view, self.ui, self.board
+        ui.focus = True
+        v.select(2)
+        v.sync()
+
+        class IndexedChildren(list):
+            def __iter__(self):
+                raise AssertionError("Copied all downstream cards")
+
+        v.graph.children[2] = IndexedChildren([3, 4])
+        with patch.object(ui, "card_text", wraps=ui.card_text) as text:
+            ui.key(ENTER)
+            text.assert_not_called()
+            self.assertIn("D03", self.screen(12, 79))
+            self.choose_action("More actions")
+        before = b.rows[5]["revision"]
+        b.change(b.rows[5], key_override=True)
+        self.assertNotEqual(b.rows[5]["revision"], before)
+        self.assertEqual(v.menu.picker.rows[-1][0].target_revision, before)
+        self.choose_action("Remove link to D05")
+        self.assertIn("Decision changed", ui.message)
+        self.assertEqual(v.graph.related(2), [5])
+
     def test_overview_previews_only_the_single_actionable_path(self):
         self.fork()
         b, v = self.board, self.view

@@ -99,6 +99,8 @@ def prose(text, limit):
 
 
 def fit(text, limit):
+    if limit > 0 and text.isascii() and text.isprintable():
+        return text.ljust(limit) if len(text) <= limit else text[: limit - 1] + "…"
     line = next(wrap(text, limit))
     if len(line) < len(text):
         line = next(wrap(line, limit - 1)) + "…"

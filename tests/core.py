@@ -18,6 +18,7 @@ from uuid import uuid4
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "plugin"), str(BASE / "dist/deps")]
 from board import Board, RULES, ORGANIZE
+from actions import MoreOptions
 from bridge import Bridge, encode
 from compose import Composer
 from mcp import TOOL
@@ -542,7 +543,7 @@ class TestGraph(unittest.TestCase):
         while True:
             for i, (command, name, _) in enumerate(menu.picker.rows):
                 if command == action or (
-                    isinstance(command, list)
+                    isinstance(command, (list, MoreOptions))
                     and any(row[0] == action for row in command)
                 ):
                     for _ in range(i):
