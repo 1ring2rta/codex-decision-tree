@@ -125,13 +125,15 @@ If an early choice keeps getting left out of a long request, open its actions an
 
 ### Zoom and navigation
 
-With the graph focused, choose **Enter → Zoom out**. Each symbol represents one card. **◆** marks a key decision, **●** an ordinary decision and **○** a note or discussion. The selected node **◉** and its connections light up. Read the choice, its inputs and its consequences on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
+With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to trace its direct inputs in teal and downstream decisions in orange. Dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
+Select a pending card to see what **Review this path** would check. If one edit started the review, the map traces its path in teal and the inspector shows how much work can wait. On D52 in the [demo](validation/README.md#one-edit-across-190-decisions), that reads **11 to review · 98 for later**. If several edits apply, choose one from the review menu. Hovering shows the nearby connections of the card under the pointer.
+
 Use the arrows or click a node to select it for your next prompt. In terminals that forward pointer motion, hover to inspect a different card. Move away to return to the selection. Hovering and zooming leave **Next input** and **Working** alone.
 
-The map keeps its layout as you move. If a target is off screen, the view scrolls just far enough to show it. Inputs and work origins sit to the left of their results. A join goes one column beyond its deepest input, so a direct arrow can span several columns. A loop shares one column. Related links appear in the inspector and leave the layout unchanged.
+The map keeps its layout as you move. If a target is off screen, the view scrolls just far enough to show it. Inputs and work origins sit to the left of their results. A join goes one column beyond its deepest input, so a connection can span several columns. A loop shares one column. Related links appear in the inspector and leave the layout unchanged.
 
 **Enter → Explore project → Next frontier** visits branch ends wherever they appear.
 
@@ -409,6 +411,21 @@ Native thread goal syntax follows the current Codex model catalog. Catalogs offe
 
 Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 
+### Terminal images
+
+Only the left side of the zoomed-out map uses pixels. The inspector and chat stay in the terminal font. The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). The adapter reads terminal replies that Codex already receives. It leaves terminal and tmux settings alone.
+
+| Connection | How the overview is drawn |
+| --- | --- |
+| VS Code integrated terminal | Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support) in Settings and open a new terminal. Once the image addon reports support, the map uses cell-sized PNGs, including on a remote PTY with no pixel measurements. |
+| Kitty or Ghostty | The [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) places a separate selection layer over the fixed map. |
+| iTerm2 or WezTerm | The adapter sends [inline PNGs](https://iterm2.com/documentation-images.html) in bands so an arrow key can update only the bands that changed. |
+| A terminal advertising SIXEL | The map uses SIXEL when the host also supplies cell dimensions. |
+| tmux | The pane and its single attached client must both support SIXEL. The adapter checks the client window size for whole-cell placement. Missing or fractional dimensions and multiple clients select the text map. Passthrough stays untouched. |
+| Other terminals, missing Cairo or oversized images | A text map keeps the same navigation, colors and inspector. **◉** marks your selection. **○** marks a note or discussion. |
+
+To compare the two views in VS Code, try `bin/codex-decision-tree --demo map` outside tmux. Then run `CODEX_DECISIONS_GRAPHICS=text bin/codex-decision-tree --demo map` to force text for that run. In each demo, open `/decision D52` and choose **Enter → Zoom out**. Both demos use temporary projects.
+
 ### Resume with explicit permissions
 
 To review a project in read-only mode, run `bin/codex resume --last -s read-only -a on-request`. Check **Configuration** in `/status`. A thread ID and the startup picker work too. Omitting either flag keeps the thread's saved value for that setting.
@@ -440,6 +457,7 @@ python3 tests/launcher.py
 python3 -IS tests/host_install.py
 python3 tests/workspace_input.py
 python3 tests/workspace_layout.py
+python3 tests/graphics_test.py
 python3 tests/continuity.py
 python3 tests/intent.py
 python3 tests/history.py

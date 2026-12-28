@@ -4,7 +4,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import sqlite3
 
-from canvas import GOLD, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, preview
+from canvas import GOLD, PEACH, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, preview
 from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
@@ -342,7 +342,8 @@ class ContextPreview:
         if parents:
             yield TEAL, "Depends on", names(parents, width - 12)
         if children:
-            yield TEAL, "Feeds", names(children, width - 8)
+            downstream = PEACH if view.canvas.overview and not view.modal else TEAL
+            yield downstream, "Feeds", names(children, width - 8)
         origins = graph.origins.get(node, ())
         derived = graph.derived.get(node, ())
         if origins:
@@ -603,7 +604,7 @@ class ContextPreview:
         """Reserve a right-hand inspector, even on a narrow split."""
         if width < 9:
             return width
-        return width - min(44, max(26, width // 3), width // 2) - 3
+        return width - min(42, max(26, width // 3), width // 2) - 3
 
     def inspect_node(self, view, height, width):
         """Local hover must never select a prompt or ask the model for context."""
@@ -650,6 +651,13 @@ class ContextPreview:
             line(REVIEW, ui.hold_hint(number))
         else:
             line(RULE, "─" * width)
+            if canvas.review and height > len(out):
+                path = canvas.review
+                now = len(path.nodes)
+                summary = f"{now} to review · {path.outside} for later"
+                if len(summary) > width:
+                    summary = f"{now} now · {path.outside} later"
+                line(TEAL, summary)
             for style, name, ids in self.relations(view, width, n):
                 line(style, name, ids)
             if (

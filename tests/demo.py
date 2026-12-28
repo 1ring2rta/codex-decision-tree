@@ -143,11 +143,17 @@ def map_tour(records):
     directory = Path(__file__).resolve().parents[1] / "docs/validation"
     film = (directory / "map.html").read_text().split("const D=", 1)[1]
     scene, _ = json.JSONDecoder().raw_decode(film)
+    layout, _ = json.JSONDecoder().raw_decode(film.split("const layout=", 1)[1])
     assert (
         scene["hash"]
         == hashlib.sha256((directory / "predictions.csv").read_bytes()).hexdigest()
     )
     assert [n["id"] for n in scene["nodes"]] == list(range(1, 191))
+    assert set(map(int, layout["points"])) == set(before)
+    assert len(layout["edges"]) == 255
+    assert {(a, b) for a, b, *_ in layout["edges"]} == {
+        (parent, n["id"]) for n in scene["nodes"] for parent in n["parents"]
+    }
     for n in scene["nodes"]:
         row = before[n["id"]]["value"]
         assert n["txt"] == row["decision"]
@@ -201,6 +207,7 @@ def map_tour(records):
     pending = {i for i, r in edited.items() if r.get("needs_review")}
     assert len(pending) == 109 and 52 in pending and 2 not in pending
     assert pending == {n["id"] for n in scene["nodes"] if n["pending"]}
+    assert pending == set(map(int, layout["paths"]))
     assert all(edited[n] == before[n] for n in before.keys() - pending - {1})
     send("/decision D52")
     wait_for("↑↓←→ Move")
@@ -208,18 +215,40 @@ def map_tour(records):
     wait_for("◉")
     wait_for("Validation accuracy")
     wait_for("Review from D01")
+    wait_for("11 to review · 98 for later")
     assert geometry() == original
     tui.choose("Review this path")
     wait_for("11 to review · 98 left for later")
     assert records() == edited
     key("Enter")
     wait_for("93.85% (6,900/7,352)")
-    assert "57/59 → 0/59" in screen() and "98 decisions still need review" in screen()
+    assert "One person walking. Same 59 samples." in screen()
+    assert "98 decisions still need review" in screen()
+    assert "It mistook 59 of 59 for climbing stairs." in screen()
+    result = " ".join(screen().split())
+    assert "Trained with this person 57/59 correct" in result
+    assert "Trained without this person 0/59 correct" in result
+    for split in ("before", "after"):
+        marks = scene[split]["marks"]
+        assert len(marks) == 59
+        assert "".join("●" if item == 1 else "×" for item in marks) in screen()
     after = records()
     checked = {41, *range(43, 53)}
     assert {n for n in pending if not after[n]["needs_review"]} == checked
+    assert checked == set(layout["paths"]["52"]) == set(layout["checked"])
+    assert pending - checked == set(map(int, layout["remaining"]))
+    for paths in (layout["paths"], layout["remaining"]):
+        allowed = set(map(int, paths))
+        for target, path in paths.items():
+            assert int(target) in path and set(path) <= allowed
     assert all(after[n]["value"] == before[n]["value"] for n in checked)
     assert all(after[n] == edited[n] for n in edited.keys() - checked)
+    send("/decision D52")
+    wait_for("98 to review")
+    wait_for("↑↓←→ Move")
+    assert geometry() == original
+    key("Escape")
+    wait_for("Next input · D52")
 
 
 if __name__ == "__main__":

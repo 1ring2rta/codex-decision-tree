@@ -1,10 +1,13 @@
 """Play the recorded UCI HAR example through the real decision tool and TUI."""
 
 import csv
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -153,6 +156,45 @@ class Replay(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
 
 
+@contextmanager
+def display(env):
+    # Keep the demo isolated. The adapter can request a fresh cell size
+    # after a tmux reattach, but cannot send any commands to the server.
+    for key in ("TERM_PROGRAM", "LC_TERMINAL", "CODEX_DECISIONS_GRAPHICS"):
+        if value := os.environ.get(key):
+            env[key] = value
+    if not os.environ.get("TMUX"):
+        yield ()
+        return
+    env["TERM_PROGRAM"] = "tmux"
+    if env.get("CODEX_DECISIONS_GRAPHICS", "auto").lower() not in ("auto", "sixel"):
+        yield ()
+        return
+    sys.path.insert(0, str(ROOT / "plugin"))
+    from graphics import tmux_sixel
+
+    pane = os.environ.get("TMUX_PANE", "")
+    try:
+        parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    except OSError:
+        yield ()
+        return
+
+    def reply():
+        with parent:
+            try:
+                while parent.recv(1) == b"?":
+                    size = tmux_sixel(pane) or (0, 0)
+                    parent.sendall(struct.pack("!HH", *size))
+            except (OSError, struct.error):
+                pass
+
+    with child:
+        Thread(target=reply, daemon=True).start()
+        env["CODEX_DECISIONS_DISPLAY_FD"] = str(child.fileno())
+        yield (child.fileno(),)
+
+
 def run():
     if sys.argv[1:] not in ([], ["map"]) or not (
         sys.stdin.isatty() and sys.stdout.isatty()
@@ -226,11 +268,13 @@ trust_level = "trusted"
         if cli := os.environ.get("CODEX_DECISIONS_CLI"):
             env["CODEX_DECISIONS_CLI"] = str(Path(cli).absolute())
         try:
-            return subprocess.run(
-                [ROOT / "bin/codex-decision-tree", tour.start if tour else START],
-                cwd=project,
-                env=env,
-            ).returncode
+            with display(env) as descriptors:
+                return subprocess.run(
+                    [ROOT / "bin/codex-decision-tree", tour.start if tour else START],
+                    cwd=project,
+                    env=env,
+                    pass_fds=descriptors,
+                ).returncode
         finally:
             demo.shutdown()
 

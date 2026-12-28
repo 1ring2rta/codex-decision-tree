@@ -43,9 +43,11 @@ bin/codex-decision-tree --demo map
 
 [![CLI replay. The cursor moves across the same map. D52 picks up a review from D01.](assets/zoom.webp)](assets/overview.png)
 
-These frames come from the upper pane of Codex CLI 0.180.0 in tmux. The replay skips the menus and pauses on selected cards. The [CLI test](../../tests/demo.py) checks the [sample decisions](map.json), dependencies, navigation links and review list against the animation. A local script supplies model replies. The adapter performs the edits, selects the review path and records the outcomes.
+These frames come from the upper pane of Codex CLI 0.180.0 running in xterm.js with its image addon enabled. The replay skips the menus and pauses on selected cards. The [CLI test](../../tests/demo.py) checks the [sample decisions](map.json), dependencies, navigation links and review list against the animation. A local script supplies model replies. The adapter performs the edits, selects the review path and records the outcomes. See [terminal images](../guide.md#terminal-images) for VS Code and tmux.
 
-Open [map.html](map.html) locally to play the 40-second animation with sound or select **Explore map** to inspect the example. Switching splits compares the two saved runs above. The sample project is scripted. The scores come from [predictions.csv](predictions.csv), and the highlights come from the graph engine. The animated view uses its own layout. The original soundtrack and sound effects were generated with Sound.
+The [12-second introduction](assets/one-edit.webp) follows the edit back to the same chat. The last line is a draft. The [18-second technical replay](assets/validation.webp) shows what the edit changed for one person walking. Each dot is a correct prediction and each cross is a mistake. The first run trained on other samples from that person. The second excluded them from training and mistook every one of their 59 walking samples for climbing stairs.
+
+Open [map.html](map.html) locally for the technical replay with sound. Pause at 9 seconds and choose **Explore map** to follow the same 11 decisions. Enter from the last frame to see the 98 still waiting. Change D01 to compare the two saved runs. The positions, connections and review lists come from the CLI graph. The clips use close-ups and time cuts from the scripted session. The predictions come from [predictions.csv](predictions.csv). Sound generated the original instrumental track.
 
 ## Which activity had the lowest recall?
 

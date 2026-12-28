@@ -33,11 +33,23 @@ class MapTour:
         self.cards = [spec["groups"][row["group"][0]] | row for row in spec["choices"]]
         self.window, self.person = window, person
         walks = [r for r in rows if r["participant"] == "14" and r["actual"] == "1"]
+
+        def predictions(key):
+            return "".join("●" if row[key] == row["actual"] else "×" for row in walks)
+
+        first, second = predictions("window_prediction"), predictions(
+            "person_prediction"
+        )
+        before = f"{first.count('●')}/{len(first)}"
+        after = f"{second.count('●')}/{len(second)}"
+        upstairs = sum(r["person_prediction"] == "2" for r in walks)
         self.walk = (
-            f"Participant 14 · Walking · "
-            f"{sum(r['window_prediction'] == '1' for r in walks)}/{len(walks)} → "
-            f"{sum(r['person_prediction'] == '1' for r in walks)}/{len(walks)} correct. "
-            f"The second run predicted upstairs on {sum(r['person_prediction'] == '2' for r in walks)} windows."
+            f"One person walking. Same {len(walks)} samples.\n\n"
+            "~~~\n"
+            f"Trained with this person     {before:>5} correct  {first}\n"
+            f"Trained without this person  {after:>5} correct  {second}\n"
+            "~~~\n\n"
+            f"It mistook {upstairs} of {len(walks)} for climbing stairs."
         )
         self.pending = self.steps = None
         self.stage = 0

@@ -12,6 +12,7 @@ import tty
 from bridge import ERRORS
 from completion import Completion, FOCUS, NAME
 from graph import CARD
+from graphics import Graphics
 from keys import UP, DOWN
 from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, DELETE, RESET, fit
 from viewport import CLEAR, Viewport
@@ -87,6 +88,14 @@ class Terminal:
         self.size = None
         self.rail = None
         self.paint = b""
+        self.graphics = Graphics()
+        self.kitty_keys = (
+            os.environ.get("TERM") == "xterm-kitty"
+            and not os.environ.get("TMUX")
+            and os.environ.get("TERM_PROGRAM") != "vscode"
+        )
+        self.graph_keys = False
+        self.legacy_key = False
         self.caret = b""
         self.completion = Completion()
         self.viewport = Viewport()
@@ -167,10 +176,21 @@ class Terminal:
         self.pending_draw = False
         if self.master is None or self.released:
             return
+        if self.kitty_keys:
+            self.graph_keyboard(
+                self.panel.captured
+                or self.graph_command()
+                or (self.graph_keys and self.legacy_key)
+            )
         if self.panel.stock_requested and self.handoff_timer is None:
             self.handoff_timer = self.loop.call_later(0.18, self.try_stock)
         height, width = termios.tcgetwinsize(0)
         if height < 3 or width < 12:
+            if self.graphics.rect:
+                emit(1, self.graphics.clear((height, width)))
+                self.paint = b""
+                self.lines = []
+                self.project_lines = []
             if self.project_mouse:
                 emit(1, self.mouse_mode(False))
             return
@@ -185,7 +205,8 @@ class Terminal:
         if self.viewport.top:
             emit(
                 1,
-                self.graph_cursor(False)
+                self.graphics.clear((height, width))
+                + self.graph_cursor(False)
                 + self.mouse_mode(False)
                 + self.viewport.resize(0, height),
             )
@@ -262,20 +283,32 @@ class Terminal:
         self.overlay = False
         self.hint = ""
         if self.size != size or self.viewport.top != top:
-            self.present(self.viewport.resize(top, child), b"")
+            self.present(
+                self.graphics.clear((height, width)) + self.viewport.resize(top, child),
+                b"",
+            )
             self.lines = []
             self.size = size
             self.completion = Completion(workspace=True)
             termios.tcsetwinsize(self.master, (child, width))
 
-        lines = view.workspace_lines(top, width - 1, inline=not self.child_alt)
-        out = [f"\033[{i+1};1H{RESET}{line}\033[K" for i, line in enumerate(lines)]
+        lines, pixels = self.graphics.draw(
+            view,
+            (height, width),
+            view.workspace_lines,
+            top,
+            width - 1,
+            inline=not self.child_alt,
+        )
+        out = [
+            self.graphics.row(i, line, workspace=True) for i, line in enumerate(lines)
+        ]
         changed = [
             s for i, s in enumerate(out) if i >= len(self.lines) or self.lines[i] != s
         ]
-        if changed:
+        if changed or pixels:
             self.lines = out
-            self.paint = self.frame(out)
+            self.paint = self.frame(out) + self.graphics.replay
         if self.notice_timer:
             self.notice_timer.cancel()
             self.notice_timer = None
@@ -286,8 +319,10 @@ class Terminal:
             focused and view.bar is not None, hover=focused and view.pointing
         ) + self.graph_cursor(focused)
         menu = self.menu_frame()
-        if changed or mode or menu:
-            self.present(mode + (self.frame(changed) if changed else b"") + menu, b"")
+        if changed or mode or menu or pixels:
+            self.present(
+                mode + pixels + (self.frame(changed) if changed else b"") + menu, b""
+            )
 
     def graph_cursor(self, focused):
         if focused == self.graph_cursor_hidden:
@@ -296,6 +331,26 @@ class Terminal:
         if focused:
             return b"\033[?25l"
         return b"\033[?25h" if self.native_cursor else b""
+
+    def graph_command(self):
+        cmd = self.command
+        return bool(
+            self.panel.board
+            and cmd.startswith("/dec")
+            and (
+                FOCUS.startswith(cmd)
+                or NAME.startswith(cmd)
+                or cmd.startswith((FOCUS + " ", NAME + " "))
+            )
+        )
+
+    def graph_keyboard(self, enabled):
+        # With release reporting enabled, older kitty versions send a
+        # second plain CR on key-up. Request press/repeat only while our
+        # command or controls own Enter. Restore the child's exact mode.
+        if self.graph_keys != enabled:
+            emit(1, b"\033[>5u" if enabled else b"\033[<u")
+            self.graph_keys = enabled
 
     def mouse_mode(self, enabled, *, hover=False):
         mode = b"1003" if hover else b"1002" if enabled else False
@@ -317,13 +372,15 @@ class Terminal:
             self.notice_timer = None
         prefix = b""
         if self.project_size is None:
+            prefix += self.graphics.clear((height, width))
+            self.paint = b""
             self.graph_cursor_hidden = False
             # Save the normal terminal including scrollback. A child using
             # its own alternate screen must instead redraw on return.
             self.own_alt = not self.child_alt
             self.redraw_chat = self.child_alt
             if self.own_alt:
-                prefix = b"\033[?1049h"
+                prefix += b"\033[?1049h"
             if self.viewport.top:
                 prefix += b"\033[r"
         if self.project_size != (height, width):
@@ -335,15 +392,18 @@ class Terminal:
                 termios.tcsetwinsize(self.master, (rows, self.size[1]))
             self.project_size = height, width
             self.project_lines = []
-            prefix += b"\033[2J"
-        lines = self.panel.project.render(height, width - 1)
+            prefix += self.graphics.clear((height, width)) + b"\033[2J"
+        view = self.panel.project
+        lines, pixels = self.graphics.draw(
+            view, (height, width), view.render, height, width - 1
+        )
         if not self.panel.fullscreen:
             # Sync can dismiss actions on a revised or retired card.
             self.repaint()
-        view = self.panel.project
         prefix += self.mouse_mode(view.bar is not None, hover=view.pointing)
+        lines = [self.graphics.row(i, line) for i, line in enumerate(lines)]
         diff = "".join(
-            f"\033[{i+1};1H{RESET}{line}"
+            line
             for i, line in enumerate(lines)
             if i >= len(self.project_lines) or self.project_lines[i] != line
         )
@@ -352,12 +412,13 @@ class Terminal:
         if self.panel.caret:
             r, c = self.panel.caret
             cursor = f"\033[{r+1};{c+1}H\033[?25h"
-        emit(1, prefix + (diff + RESET + cursor).encode())
+        emit(1, prefix + pixels + (diff + RESET + cursor).encode())
 
     def close_project(self):
         emit(
             1,
-            self.mouse_mode(False)
+            self.graphics.clear()
+            + self.mouse_mode(False)
             + b"\033[0m\033[?25h"
             + (b"\033[?1049l" if self.own_alt else b"\033[2J"),
         )
@@ -451,6 +512,9 @@ class Terminal:
         if self.released:
             return
         self.released = True
+        self.graph_keyboard(False)
+        if self.graphics.rect:
+            emit(1, self.graphics.clear())
         self.frame_cursor = None
         if self.graph_cursor_hidden:
             self.graph_cursor_hidden = False
@@ -706,6 +770,20 @@ class Terminal:
             return
         # Terminal replies belong to the child even when the sidebar has focus.
         if raw.startswith(ESC + "[") and raw[-1] in "RcnyIO":
+            if DEVICE_ATTRIBUTES.fullmatch(raw):
+                # Observe Codex's DA1 reply without consuming it or sending a probe.
+                attributes = raw[3:-1]
+                if self.graphics.attributes != attributes:
+                    self.graphics.attributes = attributes
+                    if self.graphics.checked:
+                        self.repaint()
+            elif (
+                raw == ESC + "[I"
+                and self.graphics.multiplexed()
+                and self.graphics.checked
+            ):
+                self.graphics.checked = None
+                self.repaint()
             # Codex can restore line editing before the last device query
             # returns. Writing that reply to the PTY prints it over the exit
             # report. Keep forwarding replies to any active raw-mode app.
@@ -721,6 +799,17 @@ class Terminal:
             self.send(self.viewport.reply(raw))
             return
         key = KEYS.get(raw, raw)
+        if self.kitty_keys:
+            # A menu can return to chat on key-down. Popping the mode there
+            # would turn the same physical release into a chat submission.
+            self.legacy_key = key in (ENTER, "\t", "\x7f")
+            if (
+                self.graph_keys
+                and not self.panel.captured
+                and not self.legacy_key
+                and not self.graph_command()
+            ):
+                self.graph_keyboard(False)
         self.history_from_empty = False
         if self.panel.side_open:
             # Side and main can both have a parked draft. Wait for an
@@ -919,8 +1008,13 @@ class Terminal:
                 self.loop.remove_signal_handler(sig)
             os.close(master)
             self.master = None
+            if self.graphics.demo is not None:
+                self.graphics.demo.close()
             try:
+                self.graph_keyboard(False)
                 if self.child_alt:
+                    if self.graphics.rect:
+                        emit(1, self.graphics.clear())
                     if self.viewport.top:
                         emit(1, self.viewport.release(inline=False))
                     emit(1, b"\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1049l")

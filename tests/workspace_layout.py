@@ -345,6 +345,48 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(b.seq, initial[-1])
         self.assertFalse(ui.bridge.writer)
 
+    def test_overview_previews_only_the_single_actionable_path(self):
+        self.fork()
+        b, v = self.board, self.view
+        self.ui.focus = True
+        v.sync()
+        v.select(3)
+        v.act("scale")
+        self.screen(19, 148)
+        points = v.canvas.cards.copy()
+        wires = v.canvas.lines.copy()
+        self.assertFalse(v.canvas.review_nodes)
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        id=1,
+                        revision=1,
+                        decision="Use a held-out group.",
+                        reason="Why",
+                        impact="Result",
+                    )
+                ]
+            ),
+            turn="change",
+        )
+        before = v.prompt_selection(), self.composer.work, b.seq
+        self.assertIn("2 to review · 1 for later", self.screen(19, 148))
+        self.assertEqual(v.canvas.review, b.path_review(1, 3))
+        self.assertEqual(v.canvas.review_nodes, {1, 2, 3})
+        self.assertEqual((points, wires), (v.canvas.cards, v.canvas.lines))
+        x, y = v.canvas.cards[4]
+        v.mouse(35, x, v.canvas.offset + y, False)
+        self.assertNotIn("for later", self.screen(19, 148))
+        self.assertFalse(v.canvas.review_nodes)
+        v.mouse(35, 146, 0, False)
+        self.assertIn("2 to review", self.screen(19, 148))
+        self.assertEqual(before, (v.prompt_selection(), self.composer.work, b.seq))
+        self.assertFalse(self.ui.bridge.writer)
+        b.record(dict(decisions=[dict(id=3, revision=2, review="keep")]))
+        self.assertNotIn("for later", self.screen(19, 148))
+        self.assertFalse(v.canvas.review_nodes)
+
     def test_no_cursor_dependent_columns_lanes_or_ports(self):
         self.fork()
         b, v = self.board, self.view
@@ -627,6 +669,11 @@ class WorkspaceLayout(unittest.TestCase):
         b.correct(b.rows[5], "Second change")
         ui.focus = True
         v.select(6)
+        v.act("scale")
+        self.assertNotIn("for later", self.screen(19, 148))
+        self.assertEqual(len(list(b.path_reviews(6))), 2)
+        self.assertFalse(v.canvas.review_nodes)
+        v.act("scale")
         ui.key(ENTER)
         ui.key(DOWN)
         ui.key(ENTER)

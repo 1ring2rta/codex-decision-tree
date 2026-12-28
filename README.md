@@ -1,16 +1,14 @@
 # Codex Decision Tree
 
-**Change an early decision and keep the work that still fits.**
+**Change an early decision in Codex CLI. Keep working in the same chat.**
 
-Codex Decision Tree gives Codex CLI an editable graph of the choices it makes on your behalf. Open `/decision` and pick a card. Its dependencies and your original instructions shape the next model request.
+Codex fills in details you leave open. Type `/decision` to see those choices, change one and find the work that depends on it.
 
-[![Animated example. The map expands from D52 to 190 decisions. Changing the validation split on D01 lights up 109 decisions for review.](docs/validation/assets/one-edit.webp)](docs/validation/README.md#one-edit-across-190-decisions)
+[![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](#quick-start)
 
-**[Explore 190 decisions](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/map.html)** · [Watch the CLI](docs/validation/assets/zoom.webp) · [Replay it locally](docs/validation/README.md#one-edit-across-190-decisions)
+In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Choose **Review this path** and leave the other 98 for later.
 
-The classifier scored **98.48%**. Then we noticed the same people in training and validation. Save the HTML and open it locally for a 40-second animation. Choose **Explore map**, select **D52** and switch the split to **By person**. [What changed?](#we-held-out-the-wrong-thing)
-
-[Try the demo](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
+[Try it](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
 ## Quick start
 
@@ -20,14 +18,14 @@ On Linux, use the official standalone Codex CLI, Bash and Python 3.11+ with pip.
 git clone https://github.com/1ring2rta/codex-decision-tree.git
 cd codex-decision-tree
 scripts/install.sh /absolute/path/to/official/bin/codex
-bin/codex-decision-tree --demo
+bin/codex-decision-tree --demo map
 ```
 
-In this [four-card demo](docs/workspace.svg), type `train` and press **Enter**. Run `/decision` and press **Home** to select the validation split. Choose **Enter → Edit decision → Split by person**, review the impact and apply. Watch the shuffle disappear while the metric and all 561 features stay.
+1. Type `/decision D01` and choose **Enter → Zoom out** to see all 190 decisions.
+2. Choose **Enter → Edit decision**. Select the first suggestion and confirm the impact.
+3. Type `/decision D52`. The teal path shows what needs checking for this report. Choose **Enter → Review this path** to see the list before confirming.
 
-Both demos use the real CLI, scripted local replies and [recorded predictions](docs/validation/). They need no API key. **Ctrl+D** exits and removes the temporary workspace.
-
-For the 190-card project, run `bin/codex-decision-tree --demo map`. Type `/decision D01` and choose **Enter → Zoom out**. Jump to D52 and back. The nodes and connections stay in place. [Change the split and review just the path to the score.](docs/validation/README.md#one-edit-across-190-decisions)
+The demo runs the official CLI with scripted local replies. It needs no API key. **Ctrl+D** exits and removes the temporary project. For a smaller [four-card tour](docs/workspace.svg), run `bin/codex-decision-tree --demo`.
 
 ## Work on your project
 
@@ -39,13 +37,20 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | In chat, press PgUp or PgDn | Scroll the conversation. On a Mac keyboard, use Fn+↑ or Fn+↓. |
 | Run `/decision` | Focus the upper graph. Use ← → to follow a path and ↑ ↓ to switch branches. |
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
-| Choose **Enter → Zoom out** | See the structure and read one card on the right. Hover to inspect, click to select. **Zoom in** restores cards. |
+| Choose **Enter → Zoom out** | Trace inputs in teal and downstream decisions in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
 | In the graph, press Enter | Edit a choice, ask a question or combine cards. |
 | Press Esc in the graph | Return to the Codex prompt. The preview stays visible above it. |
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
 | Type `/decisions off` | Hand this thread back to the official CLI. Other sessions keep their settings. |
 
+The [overview](docs/guide.md#terminal-images) uses curves in terminals with inline images. The text map has the same controls.
+
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
+
+Your next prompt uses the selected decisions, their prerequisites and the instructions that still apply. Open **Context** to inspect them. The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
+
+<details>
+<summary>How Codex picks up the work</summary>
 
 When Codex records a new branch, it can use that branch’s prerequisites [before writing the first patch](docs/validation/README.md#before-the-first-patch). **Context** shows those inputs. **Working** moves when the turn finishes successfully.
 
@@ -61,9 +66,16 @@ Two choices can point to the [same file](docs/validation/README.md#two-cards-one
 
 To open a particular branch from the shell, use [`bin/codex-decision-tree --at "$thread/D01+C02"`](docs/guide.md#open-a-card-from-the-shell). A running goal keeps its working position until you send your next ordinary message.
 
+</details>
+
 ## Give another agent one task
 
-Publication is paused. You can still check the validation score. Try this offline in the checkout, even before installing Codex.
+Pick the work you want to hand off. The [handoff](docs/handoff.md) includes the decisions, instructions and file references that task needs. A paused branch can wait while independent work continues.
+
+<details>
+<summary>Try an offline handoff</summary>
+
+Run this from the checkout, even before installing Codex.
 
 ```sh
 bin/codex-decision-tree --handoff docs/validation/handoff.json --for score
@@ -83,16 +95,18 @@ What if a second worker interpreted the score? When you return to the chart, Cod
 
 [Watch the report change in 16 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Repeat the test](docs/validation/README.md#same-rule-new-evidence)
 
-<details>
-<summary>Earlier demos</summary>
-
-**Back to D01 from D52** · [Terminal replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Run the test](docs/validation/README.md#back-to-d01-from-d52)
-
-**Can we keep the chart?** · [18-second animation](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html) · [Run the test](tests/return_order.py)
-
 </details>
 
-## We held out the wrong thing
+## Technical example
+
+<details>
+<summary>How one decision changed an activity recognition test</summary>
+
+[![18-second CLI replay. Changing who appears in training changes the predictions for the same 59 samples of one person walking.](docs/validation/assets/validation.webp)](docs/validation/README.md#one-edit-across-190-decisions)
+
+[Save the interactive map](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/map.html) and open it locally. Pause at 9 seconds and choose **Explore map** to inspect the 11 decisions behind the score. [See the full terminal view](docs/validation/assets/zoom.webp) or [reproduce the results](docs/validation/README.md#what-changed).
+
+### We held out the wrong thing
 
 I got **98.48%** validation accuracy with logistic regression. Then I noticed the first entry in the decision sidebar.
 
@@ -114,7 +128,7 @@ Codex dropped the window shuffle. The 561 features and the scoring rule stayed t
 
 I retrained the model. Across the same 7,352 windows, accuracy fell to **93.85%**.
 
-Participant 14 had 59 windows labeled “walking.” The first model got 57 right. Once I held that person out, the classifier called **all 59** “upstairs.”
+For one person, the test included 59 windows of walking. With other recordings from that person in training, the classifier got 57 right. Once I excluded that person from training, it called **all 59** “upstairs.” The data identifies this person as participant 14.
 
 ![Participant 14. Correct walking predictions fell from 57 out of 59 to zero.](docs/validation/assets/walks.png)
 
@@ -125,6 +139,17 @@ The model didn’t call a single one “upstairs.”
 *[UCI HAR](https://doi.org/10.24432/C54S4K) by Reyes-Ortiz et al. ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Terminal replay with scripted replies. Scores from the [training run](docs/validation/).*
 
 [Download the interactive article](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/article.html) · [PDF](docs/validation/article.pdf) · [Reproduce the results](docs/validation/)
+
+</details>
+
+<details>
+<summary>Earlier demos</summary>
+
+**Back to D01 from D52** · [Terminal replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Run the test](docs/validation/README.md#back-to-d01-from-d52)
+
+**Can we keep the chart?** · [18-second animation](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html) · [Run the test](tests/return_order.py)
+
+</details>
 
 ## Contributing
 

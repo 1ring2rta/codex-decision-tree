@@ -61,6 +61,7 @@ jobs:
           python3 -IS tests/preview.py
           python3 -IS tests/workspace_input.py
           python3 -IS tests/workspace_layout.py
+          python3 -IS tests/graphics_test.py
           python3 -IS tests/launcher.py
           python3 -IS tests/host_install.py
 
