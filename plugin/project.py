@@ -429,6 +429,10 @@ class Project:
                             return
                         self.canvas.hover = None
                         self.act(key)
+                        if key == "details":
+                            # Context links land on the input list. Its row
+                            # depends on the width of the first details frame.
+                            self.page = None
                         self.panel.repaint()
                     else:
                         self.panel.key(key)
@@ -569,7 +573,7 @@ class Project:
         if self.inspect and key not in (ENTER, TRANSCRIPT):
             if key in (ESC, "q"):
                 self.inspect = False
-            elif (page := scroll(key, self.page, self.page_size)) is not None:
+            elif (page := scroll(key, self.page or 0, self.page_size)) is not None:
                 self.page = page
             return
         if key == ENTER:
@@ -921,6 +925,8 @@ class Project:
                 card.extend(entries)
         room = self.page_size = max(1, height - 1)
         total = max(len(card), len(entries))
+        if self.page is None:
+            self.page = len(card) - len(entries) if entries and not right else 0
         self.page = min(self.page, max(0, total - room))
 
         def column(rows, cols):

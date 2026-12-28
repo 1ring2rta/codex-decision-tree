@@ -1805,6 +1805,70 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual((c.work, v.prompt_selection(), b.seq, c.basis), state)
         self.assertFalse(self.ui.bridge.writer)
 
+    def test_context_and_preview_open_the_same_details_from_either_layout(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        for size in ((12, 79), (24, 149)):
+            v.browsed = ui.focus = False
+            self.screen(*size)
+            self.assertFalse(any(hit[-1] == "details" for hit in v.controls))
+            ui.focus = True
+            for title in ("Context", "Preview"):
+                if title == "Preview":
+                    v.select(2)
+                frame = self.screen(*size)
+                x, y = self.point(title, *size)
+                before = v.node, v.prompt_selection(), c.work, self.board.seq
+                v.mouse(0, x + len(title), y, False)
+                v.mouse(35, x, y, False)
+                v.mouse(0, x, y, True)
+                self.assertFalse(v.inspect)
+                with patch.object(c, "plan", side_effect=AssertionError):
+                    v.mouse(0, x + len(title) - 1, y, False)
+                    self.assertTrue(v.inspect)
+                    self.assertIn("Esc Back", self.screen(*size))
+                    ui.key(ESC)
+                    self.assertEqual(self.screen(*size), frame)
+                self.assertEqual(
+                    (v.node, v.prompt_selection(), c.work, self.board.seq), before
+                )
+        self.assertFalse(ui.bridge.writer)
+
+    def test_context_hit_follows_a_selection_and_disappears_with_the_label(self):
+        self.fork()
+        ui, v = self.ui, self.view
+        ui.focus = True
+        v.select(2)
+        v.act("pick")
+        v.select(3)
+        x, y = self.point("Preview", 14, 79)
+        self.assertLess(self.point("Selected", 14, 79)[1], y)
+        v.mouse(0, x, y, False)
+        self.assertTrue(v.inspect)
+        ui.key(ESC)
+        self.assertEqual(v.prompt_selection(), (3, 2))
+        self.assertNotIn("Preview", self.screen(8, 79))
+        self.assertFalse(any(hit[-1] == "details" for hit in v.controls))
+
+    def test_context_click_lands_on_the_list_in_a_stacked_inspector(self):
+        self.long_path()
+        v, ui = self.view, self.ui
+        for width in (67, 99, 100, 157):
+            frame = self.screen(10, width)
+            v.mouse(0, *self.point("Context", 10, width), False)
+            opened = self.screen(10, width)
+            self.assertIn("Main input", opened.splitlines()[0])
+            self.assertIn("● D11", opened)
+            self.assertEqual("Compare reports" in opened, width >= 100)
+            ui.key(HOME)
+            top = self.screen(10, width)
+            self.assertIn("Choice 11 for the report.", top)
+            ui.key(ESC)
+            self.assertEqual(self.screen(10, width), frame)
+            v.act("details")
+            self.assertEqual(self.screen(10, width), top)
+            ui.key(ESC)
+
     def test_details_reuse_the_split_and_scroll_both_columns_to_the_end(self):
         self.long_path()
         v = self.view
@@ -1982,7 +2046,8 @@ class WorkspaceLayout(unittest.TestCase):
         menu = self.screen(10, 79)
         self.assertNotIn("Connections", menu)
         self.assertIn("D01   Actions   Separate tests.", menu.splitlines()[1])
-        self.assertIn("5. Explore project", menu)
+        self.assertIn("5. View details", menu)
+        self.assertNotIn("Explore project", menu)
         self.assertNotIn("Zoom out", menu)
         self.assertFalse(menu.splitlines()[-3].strip())
         self.assertIn("Chat and /goal follow D01.", menu)
@@ -1995,10 +2060,12 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertNotIn("pick", actions)
         self.assertTrue({"note", "ask", "mark"} <= actions)
         ui.key(ESC)
-        self.choose_action("Explore project")
-        self.assertEqual([cmd for cmd, _, _ in v.menu.picker.rows], ["read", "details"])
-        ui.key(ESC)
-        ui.key(ESC)
+        self.choose_action("View details")
+        self.assertTrue(v.inspect)
+        self.assertIn("Reproducibility", self.screen(10, 79))
+        ui.key(ENTER)
+        self.choose_action("Close details")
+        self.assertFalse(v.inspect)
         ui.parts.add(1, b.rows[1], "Keep the first set.")
         self.assertEqual(height(v, 24, 79), 12)
         self.assertIn("↑↓←→ Move", self.screen(12, 79))

@@ -587,17 +587,23 @@ class Actions:
                     f"Preview one decision started from {origin}. Working stays in place.",
                 )
             )
+        details = (
+            "details",
+            "Close details" if view.inspect else "View details",
+            (
+                "Return to the previous view."
+                if view.inspect
+                else "Read the card and its input list."
+            ),
+        )
+        self.explore = None
+        if single and not (view.timeline or view.trail):
+            # The whole project already fits in this card's details.
+            self.picker = Picker([*options, details])
+            return
         browse = [
             ("read", "Read all", "Scroll through choices, notes and replies."),
-            (
-                "details",
-                "Close details" if view.inspect else "View details",
-                (
-                    "Return to the previous view."
-                    if view.inspect
-                    else "Read the card and its input list."
-                ),
-            ),
+            details,
         ]
         if not single or view.timeline:
             browse.append(
@@ -620,13 +626,7 @@ class Actions:
         # until this submenu opens, and never offer a jump back to itself.
         self.explore = browse
         self.graph = view.graph
-        options.append(
-            (
-                browse,
-                "Explore project",
-                "Read, change views or jump.",
-            )
-        )
+        options.append((browse, "Explore project", "Read, change views or jump."))
         self.picker = Picker(options)
 
     def choose(self, key):

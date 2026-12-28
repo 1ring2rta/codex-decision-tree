@@ -176,7 +176,7 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 
-Click **View details** in the focused graph or choose **Enter → Explore project → View details** for the full list in request order. When space allows, details open above chat. Wide terminals show the card and the list side by side. On narrower screens, scroll down past the card. **Esc** returns to the same position and selection.
+Click **Context** or **Preview** to go straight to the inputs in request order. To start at the card, choose **Enter → Explore project → View details**. With just one card, choose **Enter → View details**. Wide terminals show both side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
 
 **Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
 
@@ -401,7 +401,7 @@ If you edited an earlier prompt in stock Codex, the graph [checks which turns re
 
 ### Project graph
 
-An empty map usually takes three rows. A single decision takes ten when space permits. **Enter Actions** opens a short menu above chat. Zoom, multi-selection and the timeline appear once you add a second card, note or discussion. **Enter Connections** shows neighbors alongside the menu. On tall screens, the average number of cards per column helps size the graph. A single wide fork leaves more room for chat along the rest of the path. Moving the cursor or switching focus keeps the split steady.
+An empty map usually takes three rows. A single decision takes ten when space permits. Its **Actions** menu opens above chat. Adding a second card, note or discussion brings in **Explore project**, zoom and multi-selection. **Enter Connections** shows neighbors alongside the menu. The split stays steady as you move the cursor or switch focus.
 
 The header counts decisions and flags choices that need review or are unavailable. On a narrow screen, a long path shows the selected cards and how many decision texts fit. Press **Enter** for direct connections.
 

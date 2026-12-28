@@ -551,9 +551,13 @@ For a fork at an earlier turn, the adapter checks the parent's turn IDs and the 
 
 ### Reading a long dependency path
 
-At D52 the current task can depend on a split chosen at D01. On a short budget, `select_key_choices` can place the full text of that split beside D52 and its nearest inputs. The working choices, visible review markers and cited evidence keep their places. The adapter also keeps the first half of the nearby inputs and a visible input per working choice when available.
+At D52 the current task can depend on a split chosen at D01. On a short budget, `select_key_choices` can place the full text of that split beside D52 and its nearest inputs. During this step the adapter protects working choices, review markers, cited evidence, the first half of nearby inputs and a visible input per working choice when available.
 
 Only choices already on this path compete for space. Manual stars come first, followed by processed key decisions. Ties favor decisions with more dependents on this path, then the original order. An automatic key cannot reduce the number of visible key decisions. Only the bytes already assigned to decisions can change hands. User rules, selected material and result summaries retain their allocations.
+
+When an ordinary native request already needs another page, recent work can use up to 1/16 of the existing budget. The adapter prices distinct file hints from the working cards and their visible direct inputs. A joint edit needs all its owners there, including at least one working card. Only more distant, unprocessed choices can move to the next page. Stars, corrections and the sources of visible user rules stay in place. Reviews, explicit material and agent reports keep their usual allocation.
+
+That space can hold [a reply excerpt and file hints](../tests/patch_page_test.py). Compaction can make an excerpt eligible without moving the decision boundary. The first lookup that needs file order ranks the remaining paths. Later reads on the same cursor reuse that order.
 
 The host emits the winning cards in selection order. Their IDs can skip intervening cards. Read the IDs on the cards themselves when rendering **Context** or requesting missing text. The full dependency schedule, reply versions and handoff scope stay the same.
 

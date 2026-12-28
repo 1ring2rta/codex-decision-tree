@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from patch_path_test import FileProject, changed, choice
 from bridge import encode
 from components import Components
-from context_pages import projected_bytes
+from context_pages import inline_nodes, projected_bytes, reply_cost
 from context_selector import evidence_distances
 from mcp import TOOL
 from patch_paths import TurnPatches
@@ -80,6 +80,115 @@ class Locations(FileProject):
     def selections(self, turn="read"):
         yield self.c.project(turn, 128000)["context"], self.c.native_pages
         yield self.c.read_work()["decision_context"], self.c.work_read.pages
+
+    def test_crowded_path_keeps_the_work_after_compaction(self):
+        tip = self.chain(86)
+        stars = (tip - 4, tip - 20, tip - 68)
+        for n in stars:
+            self.board.change(self.board.rows[n], key_override=True)
+        owners = (tip - 1, tip)
+        names = [f"analysis/participant/diagnostic-{n}.py" for n in range(16)]
+        self.begin("edit", owners, project=False)
+        self.c.project("edit", 270000, 1)
+        self.item(start=True)
+        self.item(edits=[changed(self.cwd / name) for name in names])
+        answer = "Keep the threshold fixed. " * 14 + "Inspect recall by age."
+        self.c.reply = answer
+        self.finish()
+        self.begin("report", (tip,), project=False)
+        before = self.c.project(
+            "report", 270000, 1, assistant_turns=["edit"], complete_window=True
+        )
+        after = self.c.project(
+            "report", 270000, 2, assistant_turns=[], complete_window=True
+        )
+        self.assertFalse(before["recalled"])
+        self.assertEqual(after["recalled"], [["edit", answer]])
+        packet = after["context"]
+        for field in (
+            "choices",
+            "dependency_groups",
+            "omitted_count",
+            "decision_cursor",
+        ):
+            self.assertEqual(before["context"][field], packet[field])
+        shown = {row["id"] for row in packet["choices"] if "decision" in row}
+        self.assertTrue(shown.issuperset(f"D{n}" for n in (*stars, *owners)))
+        schedule = [n for group in packet["dependency_groups"] for n in group]
+        self.assertCountEqual(schedule, [r["id"] for r in packet["choices"]])
+        sources = tuple(f"D{n}" for n in owners)
+        self.assertTrue(groups(packet))
+        self.assertLessEqual(
+            projected_bytes(packet) + reply_cost("edit", sources, answer), 16384
+        )
+        pages = self.c.native_pages
+        self.assertCountEqual(
+            self.all_groups(packet, pages), [(name, sources) for name in names]
+        )
+        rest = [
+            r["id"]
+            for p in self.walk(packet, pages, "decision_cursor")
+            for r in p["choices"]
+        ]
+        self.assertCountEqual(
+            [*shown, *rest], ["D01", *(f"D{n:02}" for n in range(5, tip + 1))]
+        )
+
+    def test_file_ranking_is_shared_by_both_reads_and_skipped_until_needed(self):
+        tip = self.chain()
+        self.many([f"early-{n}.py" for n in range(20)])
+        self.begin("read", (tip,), project=False)
+        files = self.board.files
+        with patch.object(files, "near_work", wraps=files.near_work) as rank:
+            packet = self.c.project("read", 128000)["context"]
+            pages = self.c.native_pages
+            rank.assert_not_called()
+            choices = list(self.walk(packet, pages, "decision_cursor"))
+            self.assertTrue(groups(choices[0]))
+            locations = list(self.walk(packet, pages))
+            self.assertGreater(len(locations), 1)
+            self.assertEqual(groups(choices[0])[0], groups(locations[0])[0])
+            rank.assert_called_once()
+
+    def test_only_work_or_a_joint_patch_with_immediate_inputs_can_claim_room(self):
+        tip = self.chain(86)
+        names = [f"diagnostics/participant/step-{n}.py" for n in range(18)]
+        self.many(names, (tip, 3), "outside")
+        self.many(names, (tip, 1), "distant")
+        self.many(names, (tip - 1,), "parent")
+        self.begin("read", (tip,), project=False)
+        files = self.board.files
+        with patch.object(files, "work_bytes", wraps=files.work_bytes) as price:
+            packet = self.c.project("read", 270000)["context"]
+            price.assert_called_once()
+        with patch.object(files, "work_bytes", return_value=0):
+            original = self.c.project("read", 270000, 2)["context"]
+        self.assertEqual(packet["choices"], original["choices"])
+        self.assertNotIn(3, inline_nodes(packet))
+        self.assertNotIn("D03", str(self.all_groups(packet, self.c.native_pages)))
+
+    def test_one_small_file_cannot_displace_a_long_decision(self):
+        tip = self.chain(86)
+        self.save("score.py", nodes=(tip,))
+        files = self.board.files
+        self.assertEqual(files.work_bytes({tip}, [tip], {"score.py"}, 1024), 0)
+        self.assertEqual(files.work_bytes({tip}, [tip], (), 24), 0)
+        self.begin("read", (tip,), project=False)
+        first = self.c.project("read", 270000)["context"]
+        with patch.object(files, "work_bytes", return_value=0):
+            original = self.c.project("read", 270000, 2)["context"]
+        self.assertEqual(first["choices"], original["choices"])
+
+    def test_replaced_file_index_is_rejected_before_deferred_ranking(self):
+        self.many([f"score-{i}.py" for i in range(30)])
+        self.begin("read", (1,))
+        first = self.c.project("read", 128000)["context"]
+        pages = self.c.native_pages
+        files = self.board.files
+        files.invalidate()
+        with patch.object(files, "near_work", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.read(pages, patch_cursor=first["patch_cursor"])
 
     def test_choice_page_and_independent_lookup_both_recover_a_prerequisite(self):
         self.save("folds.py")

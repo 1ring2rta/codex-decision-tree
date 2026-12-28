@@ -117,7 +117,14 @@ class Summary:
             rules = self.rule_line(room)
             if len(rules) <= room:
                 parts.append(rules)
-        return separator.join(parts + self.notices)
+        # A clipped second notice often leaves only the start of a filename.
+        # The inspector has room for the full text.
+        text = separator.join(parts)
+        for notice in self.notices:
+            if text and cell_width(text + separator + notice) > width:
+                break
+            text = text + separator + notice if text else notice
+        return text
 
 
 class ContextPreview:
@@ -410,6 +417,8 @@ class ContextPreview:
             yield DIM, f"{s.missing} more on request"
         if s.rules or s.omitted_rules:
             yield SKY, s.rule_line(width)
+        for notice in s.notices:
+            yield from ((SKY, row) for row in prose(notice, width))
         if history := self.reply_line():
             yield from ((TEAL, row) for row in prose(history, width))
 
@@ -434,6 +443,12 @@ class ContextPreview:
         if refs:
             yield PURPLE, "Related", names(refs, width - 10)
 
+    def heading(self, view, width, x, y):
+        title = "Context" if self.active else "Preview"
+        if view.panel.focus and len(title) <= width:
+            view.controls.append((y, x, x + len(title), "details"))
+        return title
+
     def render(self, view, height, width, *, origin=None):
         workspace = origin is not None
         self.update(view, workspace=workspace)
@@ -443,7 +458,7 @@ class ContextPreview:
             out.append(style + fit(pair(text, right, width), width) + RESET)
 
         if workspace:
-            heading = "Context" if self.active else "Preview"
+            heading = self.heading(view, width, *origin)
             line(
                 TEAL + BOLD, heading, names(self.nodes, width - len(heading) - 2, " + ")
             )
@@ -825,7 +840,7 @@ class ContextPreview:
             for i, (a, b) in enumerate(zip(drawing, details))
         ]
 
-    def workspace_notes(self, view, width, enabled, side, show_context):
+    def workspace_notes(self, view, width, enabled):
         ui = view.panel
         if enabled and (source := view.graph.review_sources.get(view.number)):
             origin = view.board.rows[source]
@@ -840,15 +855,6 @@ class ContextPreview:
             yield TEAL, "Review   " + receipt
         if view.picks:
             yield PURPLE, "◆ Selected   " + names(view.picks, width - 16, " + ")
-        if not side:
-            yield from self.workspace_context(view, width - 4, show_context)
-        if routes := view.routes_by_id.get(view.node):
-            titles = "   ".join(name for name, _ in routes[:2])
-            if len(routes) > 2:
-                titles += f"   +{len(routes)-2}"
-            yield SKY, "Alternatives   " + titles
-        if view.board.organize:
-            yield DIM, "Main will organize existing choices on the next turn."
 
     def workspace(self, view, height, width, *, split=False):
         """Render just the browsing surface, above the native composer."""
@@ -936,14 +942,28 @@ class ContextPreview:
             or view.routes_by_id
             or view.board.organize
         )
-        slots = 2 if height <= 12 else 5 if extras else 3
+        # One summary and one line for rules, warnings or nearby links.
+        # A completed review elsewhere needs at most one receipt row.
+        slots = 2
+        if height > 12 and extras:
+            slots += 2 if ui.review_count or view.picks else 1
         slots = max(0, min(height // 3, height - 6 - top, slots))
         if side:
             slots = min(slots, int(bool(extras)))
         # A short split can leave no visible context line. Don't plan a
         # model request just to discard it behind the selection or review.
-        rows = self.workspace_notes(view, width, enabled, side, show_context)
-        notes = list(islice(rows, slots))
+        notes = list(islice(self.workspace_notes(view, width, enabled), slots))
+        summary_row = len(notes)
+        if not side and summary_row < slots:
+            rows = self.workspace_context(view, width - 4, show_context)
+            notes.extend(islice(rows, slots - summary_row))
+        if len(notes) < slots and (routes := view.routes_by_id.get(view.node)):
+            titles = "   ".join(name for name, _ in routes[:2])
+            if len(routes) > 2:
+                titles += f"   +{len(routes)-2}"
+            notes.append((SKY, "Alternatives   " + titles))
+        if len(notes) < slots and view.board.organize:
+            notes.append((DIM, "Main will organize existing choices on the next turn."))
         if view.single_card and not side:
             slots = min(slots, len(notes))
         bottom = bool(scroll or slots)
@@ -968,6 +988,8 @@ class ContextPreview:
             drawing.append(RULE + "─" * map_width + RESET)
         if not view.bar:
             view.drag = None
+        if not side and show_context and summary_row < slots:
+            self.heading(view, width - 4, 2, len(out) + len(drawing) + summary_row)
         drawing.extend(
             style + fit("  " + text, map_width) + RESET for style, text in notes
         )

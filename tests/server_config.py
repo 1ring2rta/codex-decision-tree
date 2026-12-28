@@ -106,7 +106,8 @@ def server_config():
     tui.wait_for("Enter Actions")
     tui.wait_for("Use CSV only")
     tui.key("Enter")
-    tui.wait_for("Explore project")
+    tui.wait_for("View details")
+    assert "Explore project" not in tui.screen()
     assert (
         "Turn on tracking" not in tui.screen() and "Edit decision" not in tui.screen()
     )

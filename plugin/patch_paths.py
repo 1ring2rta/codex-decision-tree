@@ -2,6 +2,7 @@
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field as data_field
+from functools import cached_property
 from hashlib import sha256
 from itertools import chain, islice
 import json
@@ -65,7 +66,7 @@ def fit_groups(refs, room, limit):
     return list(rows.values()), consumed
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PatchPages:
     """File hints for one delivered selection. No file contents or project reads."""
 
@@ -75,7 +76,9 @@ class PatchPages:
     refs: tuple[tuple[str, tuple[str, ...]], ...]
     review: bool
     notes: dict[int, int] = data_field(default_factory=dict)
-    by_card: dict = data_field(default_factory=dict)
+    anchors: frozenset = frozenset()
+    distances: tuple = ()
+    files: "PathIndex | None" = data_field(default=None, compare=False, repr=False)
     snapshot: int | None = data_field(default=None, compare=False)
     review_id: int | None = None
     key: str = data_field(default_factory=lambda: uuid4().hex, compare=False)
@@ -96,34 +99,50 @@ class PatchPages:
         )
 
     @classmethod
-    def for_cards(cls, board, refs, parts, anchors, previous, *, review=False):
+    def for_cards(
+        cls, board, refs, parts, anchors, previous, *, review=False, distances=()
+    ):
         if not refs:
             return None
-        # Give each group one text-page hint, even if its sources are on
-        # different pages. The direct lookup works in either reading order.
-        by_card = defaultdict(list)
         notes = {}
-        for ref in refs:
-            owner = None
-            for name in ref[1]:
-                if owner is None and name in anchors:
-                    owner = name
-                if name[0] == "C":
-                    n = -int(name[1:])
-                    if n not in notes:
-                        notes[n] = material_version(parts.items[n])
-            if owner:
-                by_card[owner].append(ref)
+        if parts.items:
+            for _, group in refs:
+                for name in group:
+                    if name[0] == "C":
+                        n = -int(name[1:])
+                        if n not in notes:
+                            notes[n] = material_version(parts.items[n])
         page = cls(
             revision(board),
             board.files.generation,
             tuple(refs),
             review,
             notes,
-            dict(by_card),
+            frozenset(anchors),
+            distances,
+            board.files,
             snapshot=board.read_version,
         )
         return next((old for old in previous if old == page), page)
+
+    @cached_property
+    def ordered(self):
+        # Eligibility and material versions are fixed on delivery. Rank only
+        # after a read has checked the index generation for this cursor.
+        if not self.distances:
+            return self.refs
+        return tuple(self.files.near_work(self.refs, dict(self.distances)))
+
+    @cached_property
+    def by_card(self):
+        # Give a joint patch one hint even if its cards span multiple pages.
+        groups = defaultdict(list)
+        for ref in self.ordered:
+            for name in ref[1]:
+                if name in self.anchors:
+                    groups[name].append(ref)
+                    break
+        return groups
 
     def cursor(self, start=0):
         return f"{self.key}:{start}"
@@ -160,7 +179,9 @@ class PatchPages:
             result["review_only"] = True
         if self.review_id is not None:
             result["review_id"] = self.review_id
-        rows, count = fit_groups(islice(self.refs, start, None), 8192 - 192, PAGE_PATHS)
+        rows, count = fit_groups(
+            islice(self.ordered, start, None), 8192 - 192, PAGE_PATHS
+        )
         if not count:
             raise ValueError("File group exceeds the page size")
         result["past_patches"] = rows
@@ -172,15 +193,15 @@ class PatchPages:
 
     def suggest(self, board, result):
         """Use spare space on text pages, without consuming the separate index."""
+        if not self.current(board):
+            return
         matches = [
             self.by_card[row["id"]]
             for key in ("choices", "material", "pending")
             for row in result.get(key, ())
-            if "reply_part" not in row and row["id"] in self.by_card
+            if "reply_part" not in row and row["id"] in self.anchors
         ]
         if not matches and not self.review:
-            return
-        if not self.current(board):
             return
         if self.review:
             result[self.field] = self.cursor()
@@ -440,8 +461,11 @@ class PathIndex:
             if fresh or not nodes:
                 hidden.add(path)
             if nodes and scope not in groups[path]:
-                recency[path, nodes] = len(recency)
-                records[nodes[0]].append((path, nodes, size))
+                # A request can retain hundreds of these pairs until its last
+                # page. Share the index's immutable keys across all cursors.
+                ref = path, nodes
+                recency[ref] = len(recency)
+                records[nodes[0]].append((ref, size))
                 groups[path][scope] = (nodes, group_size)
         self.by_node = dict(records)
         self.recency = recency
@@ -460,7 +484,7 @@ class PathIndex:
         self.version = version, withdrawn
         self.invalidate()
 
-    def groups(self, nodes, hidden):
+    def _entries(self, nodes, hidden):
         """Round-robin the full selection, retaining only complete patch scopes."""
         if not self.by_node:
             return
@@ -469,11 +493,30 @@ class PathIndex:
         allowed = set(names)
         while queues:
             entries = queues.popleft()
-            for path, group, _ in entries:
+            for entry in entries:
+                path, group = entry[0]
                 if path not in hidden and allowed.issuperset(group):
-                    yield path, group
+                    yield entry
                     queues.append(entries)
                     break
+
+    def groups(self, nodes, hidden):
+        for ref, _ in self._entries(nodes, hidden):
+            yield ref
+
+    def work_bytes(self, work, nearby, hidden, limit):
+        """Price distinct visible files with at least one working owner."""
+        owners = set(map(label, work))
+        header = size = len(',"past_patches":[]')
+        seen = set()
+        for (path, group), cost in self._entries(nearby, hidden):
+            if path in seen or owners.isdisjoint(group) or header + cost > limit:
+                continue
+            size += cost
+            if size >= limit:
+                return limit
+            seen.add(path)
+        return size if seen else 0
 
     def has_active(self, selection, hidden, *, beyond=None):
         """Check the in-memory index without creating pages for a preview."""
@@ -486,11 +529,9 @@ class PathIndex:
             if n in self.names and n not in selection.review
         }
         return any(
-            path not in hidden
-            and (path, nodes) not in sent
-            and allowed.issuperset(nodes)
+            ref[0] not in hidden and ref not in sent and allowed.issuperset(ref[1])
             for owner in allowed
-            for path, nodes, _ in self.by_node.get(owner, ())
+            for ref, _ in self.by_node.get(owner, ())
         )
 
     def near_work(self, refs, distances):
@@ -507,12 +548,17 @@ class PathIndex:
         }
         last = (len(distances), len(distances))
         peers = defaultdict(list)
+        # One patch can touch many files with exactly the same owners.
+        buckets = {}
         for ref in refs:
             group = ref[1]
-            closest = owners.get(group[0], last)
-            for name in group[1:]:
-                closest = min(closest, owners.get(name, last))
-            peers[closest].append(ref)
+            bucket = buckets.get(group)
+            if bucket is None:
+                closest = owners.get(group[0], last)
+                for name in group[1:]:
+                    closest = min(closest, owners.get(name, last))
+                buckets[group] = bucket = peers[closest]
+            bucket.append(ref)
         # Visit each owner newest first. The closest owner schedules the
         # file once. Later sources join that file without using another slot.
         by_path = {}
@@ -571,16 +617,20 @@ class PathIndex:
                 live.append(ref)
 
         missing = set()
+        distances = ()
         if live:
             if get_distances and len(live) > 1:
-                live = list(self.near_work(live, get_distances()))
+                # Insertion order breaks ties between equally close owners.
+                distances = tuple(get_distances().items())
             missing = {n for _, nodes in live for n in nodes}
             missing.difference_update(
                 row["id"] for row in packet["choices"] if "decision" in row
             )
             missing.difference_update(row["id"] for row in packet.get("material", ()))
         return (
-            PatchPages.for_cards(board, live, parts, missing, previous),
+            PatchPages.for_cards(
+                board, live, parts, missing, previous, distances=distances
+            ),
             PatchPages.for_cards(board, review, parts, pending, previous, review=True),
         )
 
@@ -624,7 +674,7 @@ class PathIndex:
         seen = set()
         while queues and len(seen) < MAX_PATHS and remaining > 24:
             entries = queues.popleft()
-            for path, nodes, size in entries:
+            for (path, nodes), size in entries:
                 if (
                     path in hidden
                     or size > remaining

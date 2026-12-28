@@ -206,6 +206,18 @@ def workspace():
     assert not any(item.get("name") == "decision_context" for item in first)
     wait_for("Use CSV only")
     wait_for("Working · D01")
+    focus_graph()
+    click("Enter Actions")
+    click("View details")
+    wait_for("Esc Back")
+    click("Esc Back")
+    click("Context")
+    wait_for("Main input")
+    wait_for("Esc Back")
+    key("Escape")
+    wait_for("Enter Actions")
+    back_to_chat()
+    assert len(requests) == 2
 
     send("graph-fixture")
     assert reply(4, "graph-fixture", "D01", tool=True, after=("D06", "D07")) == ["D01"]
@@ -265,6 +277,12 @@ def workspace():
     key("C-u")
     wait_for("› Ask Codex to do anything")
     focus_graph()
+    click("Preview")
+    wait_for("● D01")
+    wait_for("Esc Back")
+    click("Esc Back")
+    wait_for("┏◇ D01")
+    assert "Working · D07" in screen() and len(requests) == 5
     click("Enter Connections")
     click("Explore project")
     click("‹ Explore project")

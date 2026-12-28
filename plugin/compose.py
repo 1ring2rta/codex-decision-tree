@@ -522,7 +522,7 @@ def promote_keys(packet, rows, owners, index, selection, charges, available):
         and not row.get("result_hold")
     }
     if keys.issubset(full):
-        return available, charges.keys()
+        return available, visible
 
     def size(item):
         # Choice, separator and its ID in the dependency schedule.
@@ -552,7 +552,7 @@ def promote_keys(packet, rows, owners, index, selection, charges, available):
         minimum=size(dict(id="D01", revision=1, decision="", key=True)),
     )
     if selected == tuple(shown):
-        return available, charges.keys()
+        return available, visible
     chosen = {n: visible[n] for n in pinned if n in visible and n not in full}
     room = spare + sum(shown.values())
     for n in selected:
@@ -566,8 +566,42 @@ def promote_keys(packet, rows, owners, index, selection, charges, available):
         if n not in chosen and charge <= room:
             chosen[n] = visible[n]
             room -= charge
-    packet["choices"] = [chosen[n] for n in rows if n in chosen]
-    return available + room, chosen.keys()
+    return available + room, {n: chosen[n] for n in rows if n in chosen}
+
+
+def reserve_work_files(
+    choices, rows, owners, charges, rules, files, hidden, available, limit
+):
+    """Make a little room for recent work on a path that already needs a page."""
+    near = owners.copy()
+    for n in owners.intersection(choices):
+        near.update(rows[n]["value"].get("depends_on", ()))
+    # A path can belong to several cards, in any order. Require the whole
+    # group on the working cards or their visible, direct prerequisites.
+    nearby = (n for n, item in choices.items() if n in near and "decision" in item)
+    target = files.work_bytes(owners, nearby, hidden, limit)
+    if not target or available >= target:
+        return available
+    keep = {ref for rule in rules for ref in rule.get("nodes", ())}
+    for n in reversed(charges):
+        item = choices.get(n)
+        if (
+            n in near
+            or not item
+            or item.get("key")
+            or "status" in item
+            or item["id"] in keep
+            or processed(rows[n])
+            or charges[n] > target
+        ):
+            continue
+        if available + charges[n] > limit:
+            break
+        del choices[n]
+        available += charges[n]
+        if available >= target:
+            break
+    return available
 
 
 def packet(
@@ -579,7 +613,8 @@ def packet(
     intents=None,
     *,
     page_replies=False,
-    page_patches=False,
+    files=None,
+    hidden=(),
     intent_scope=None,
     releases=None,
     results=None,
@@ -587,6 +622,7 @@ def packet(
 ):
     """Spend a bounded UTF-8 budget on actual choices before background material."""
     budget = max(1024, min(16384, (window or 128000) // 12))
+    page_patches = files and files.has_active(selection, hidden)
     result = dict(work=[], choices=[])
     # Undoing a join can expose more roots than a user can pick by hand.
     # Keep the complete selection locally and bound even the list of IDs.
@@ -799,9 +835,39 @@ def packet(
             or any(item.get("status") == "read_details" for item in result["choices"])
         ):
             owners = {items[n]["root"] if n < 0 else n for n in roots}
-            available, included = promote_keys(
+            available, chosen = promote_keys(
                 result, rows, owners, index, selection, charges, available
             )
+            # Keep the decision boundary independent of which replies survived
+            # compaction. Only an existing file trail can earn this space.
+            if (
+                page_replies
+                and page_patches
+                and len(charges) < len(rows)
+                and available < budget // 16
+                and not (
+                    selection.review
+                    or selection.recoverable
+                    or selection.material
+                    or selection.results
+                    or selection.result_status
+                    or routes
+                    or changes
+                )
+            ):
+                available = reserve_work_files(
+                    chosen,
+                    rows,
+                    owners,
+                    charges,
+                    result.get("user_intent", ()),
+                    files,
+                    hidden,
+                    available,
+                    budget // 16,
+                )
+            included = chosen.keys()
+            result["choices"] = list(chosen.values())
         else:
             included = charges.keys()
         result["dependency_groups"] = [
@@ -2246,7 +2312,8 @@ class Composer:
             selection,
             self.board.intents,
             page_replies=page_replies,
-            page_patches=self.board.files.has_active(selection, self.patches.replaced),
+            files=self.board.files,
+            hidden=self.patches.replaced,
             intent_scope=intent_scope,
             releases=self.board.release_notices,
             results=self.board.results,
