@@ -139,16 +139,105 @@ class Locations(FileProject):
         self.many([f"early-{n}.py" for n in range(20)])
         self.begin("read", (tip,), project=False)
         files = self.board.files
-        with patch.object(files, "near_work", wraps=files.near_work) as rank:
+        with (
+            patch.object(files, "near_work", wraps=files.near_work) as rank,
+            patch.object(files, "groups", wraps=files.groups) as rotate,
+        ):
             packet = self.c.project("read", 128000)["context"]
             pages = self.c.native_pages
             rank.assert_not_called()
+            rotate.assert_not_called()
             choices = list(self.walk(packet, pages, "decision_cursor"))
             self.assertTrue(groups(choices[0]))
             locations = list(self.walk(packet, pages))
             self.assertGreater(len(locations), 1)
             self.assertEqual(groups(choices[0])[0], groups(locations[0])[0])
             rank.assert_called_once()
+
+    def test_search_narrows_before_ranking_and_keeps_each_scope(self):
+        self.many(["eval/评估[v1].py", "eval/report.py", "Eval/other.py"], (1,), "eval")
+        self.save("eval/report.py", "same", (2,))
+        self.save("eval/joint.py", "both", (2, 1))
+        self.save("eval/private.py", "elsewhere", (2, 3))
+        self.many([f"archive/{n}.py" for n in range(38)], (2,), "other")
+        self.begin("read", (2,), project=False)
+        self.enterContext(patch("patch_paths.MAX_PATHS", 0))
+        for first, pages in self.selections():
+            cursor = first["patch_cursor"]
+
+            def find(text):
+                return self.read(
+                    pages, patch_cursor=dict(cursor=cursor, match_path=text)
+                )
+
+            files = self.board.files
+            with patch.object(files, "near_work", wraps=files.near_work) as rank:
+                self.assertEqual(
+                    groups(find("评估[v1]")), [("eval/评估[v1].py", ("D01",))]
+                )
+                self.assertEqual(
+                    find("private"), dict(patch_group_total=0, past_patches=[])
+                )
+                hit = find("eval/")
+                self.assertEqual(hit["patch_group_total"], 4)
+                self.assertCountEqual(
+                    groups(hit),
+                    [
+                        ("eval/评估[v1].py", ("D01",)),
+                        ("eval/report.py", ("D01",)),
+                        ("eval/report.py", ("D02",)),
+                        ("eval/joint.py", ("D02", "D01")),
+                    ],
+                )
+                self.assertTrue(
+                    all(len(call.args[0]) <= 4 for call in rank.call_args_list)
+                )
+            all_refs = self.all_groups(first, pages)
+            self.assertEqual(len(all_refs), 43)
+            self.assertEqual(hit, find("eval/"))
+            self.assertNotIn("D03", str(all_refs))
+
+    def test_matching_pages_are_independent_bounded_and_expire_with_the_source(self):
+        self.many([f"fold/scores/{n}.py" for n in range(38)])
+        self.begin("read")
+        first, pages = next(self.selections())
+        cursor = first["patch_cursor"]
+
+        def find(value, start=cursor):
+            return self.read(pages, patch_cursor=dict(cursor=start, match_path=value))
+
+        unfiltered = self.read(pages, patch_cursor=cursor)
+        filtered = find("scores")
+        self.assertEqual(find("scores"), filtered)
+        self.assertNotEqual(filtered["patch_cursor"], unfiltered["patch_cursor"])
+        for bad in ["", " ", 7, None, "\n", "x" * 257, {"match_path": "old"}]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                find(bad)
+        for wrong in (unfiltered["patch_cursor"], filtered["patch_cursor"]):
+            with self.assertRaises(ValueError):
+                find("fold", wrong)
+        for bad in [
+            {"cursor": cursor},
+            {"cursor": cursor, "match_path": "fold", "review_id": 1},
+            {"cursor": {}, "match_path": "ok"},
+        ]:
+            with self.assertRaises(ValueError):
+                self.read(pages, patch_cursor=bad)
+        self.assertEqual(
+            groups(filtered)
+            + [x for p in self.walk(filtered, pages) for x in groups(p)],
+            [x for p in self.walk(first, pages) for x in groups(p)],
+        )
+        for text in ["fold", "scores/", "old/sco", ".py", "re"]:
+            latest = find(text)
+        with self.assertRaises(ValueError):
+            self.read(pages, patch_cursor=filtered["patch_cursor"])
+        self.assertEqual(unfiltered, self.read(pages, patch_cursor=cursor))
+        self.patch_file("move", "fold/scores/2.py", movePath="new.py")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(pages, patch_cursor=latest["patch_cursor"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            find("no match")
 
     def test_only_work_or_a_joint_patch_with_immediate_inputs_can_claim_room(self):
         tip = self.chain(86)
@@ -341,6 +430,11 @@ class Locations(FileProject):
         writer.finish(note, "interrupted", "changed")
         with self.assertRaisesRegex(ValueError, "changed"):
             self.read(pages, patch_cursor=first["patch_cursor"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.read(
+                pages,
+                patch_cursor=dict(cursor=first["patch_cursor"], match_path="missing"),
+            )
         parents, _ = self.c.portable_selection((1,))
         self.assertNotIn("patch_cursor", parents)
         self.assertFalse(groups(parents))
@@ -358,6 +452,10 @@ class Locations(FileProject):
             (pending,) = self.walk(first, pages, "review_cursor")
             expected = [("valid.py", ("D01", "D02")), ("old.py", ("D02",))]
             self.assertCountEqual(groups(pending), expected)
+            match = dict(cursor=pending["patch_cursor"], match_path="valid")
+            hit = self.read(pages, patch_cursor=match)
+            self.assertTrue(hit["review_only"])
+            self.assertEqual(groups(hit), expected[:1])
             self.assertNotIn("D03", str(pending))
             (review,) = self.walk(pending, pages)
             self.assertTrue(review["review_only"])

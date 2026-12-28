@@ -813,6 +813,8 @@ class WorkspaceLayout(unittest.TestCase):
         self.choose_action("Edit a shared input")
         self.assertEqual(v.menu.picker.rows.nodes, [1, 2])
         self.assertIn("D03 + D04", v.menu.title)
+        heading = self.screen(14, 96).splitlines()[0].split("Working")[0]
+        self.assertEqual(heading.strip(), "‹ Edit a shared input · D03 + D04")
         ui.key(ENTER)
         self.assertEqual((ui.target, ui.edit_tip, ui.edit_also), (1, 3, (4,)))
         self.assertIn("Review paths to D03 + D04", "".join(v.render(20, 80)))
@@ -1340,6 +1342,8 @@ class WorkspaceLayout(unittest.TestCase):
         ui.key(ENTER)
         self.choose_action("Branches from D03 + D04")
         self.assertEqual(len(v.menu.picker.rows), 1)
+        heading = self.screen(14, 96).splitlines()[0].split("Working")[0]
+        self.assertEqual(heading.strip(), "‹ Branches from D03 + D04 · 1")
         self.assertIn("D06", v.menu.picker.rows[0][1])
         ui.key(ESC)
         ui.key(ESC)
@@ -1357,6 +1361,110 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.prompt_selection(), (4, 3))
         self.assertEqual(c.work, (3, 4))
         self.assertFalse(ui.bridge.writer)
+
+    def origin_cards(self):
+        from patch_paths import PathIndex, TurnPatches
+
+        self.fork()
+        b = self.board
+        b.files = PathIndex(b.home)
+        paths = TurnPatches()
+        for name, sources in (
+            ("scores.py", [4, 3]),
+            ("print.py", [3]),
+            ("other.py", [3, 4, 5]),
+        ):
+            paths.begin(dict(id=name, status="inProgress"), sources)
+            paths.complete(
+                b.home,
+                dict(
+                    id=name,
+                    status="completed",
+                    changes=[dict(path=name, kind=dict(type="update"))],
+                ),
+            )
+        with b.write() as db:
+            paths.store(db, "edit", b.files.workspace)
+        for text, start in (("Table", [3, 4]), ("Chart", [4, 3]), ("Other", [3])):
+            b.record(
+                dict(
+                    decisions=[
+                        dict(
+                            decision=text, reason="Why", impact="Report", depends_on=[2]
+                        )
+                    ]
+                ),
+                origins=start,
+            )
+        self.composer.use((6, 7))
+        self.screen(15, 99)
+        self.ui.focus = True
+
+    def test_origin_preview_is_lazy_reversible_and_keeps_the_original_join(self):
+        self.origin_cards()
+        b, c, ui, v = self.board, self.composer, self.ui, self.view
+        before = c.work, v.prompt_selection(), b.seq
+        self.assertEqual(before[:2], ((6, 7), None))
+        with patch.object(b.files, "groups", wraps=b.files.groups) as lookup:
+            ui.key(ENTER)
+            self.assertNotIn("Preview with", self.screen(15, 99))
+            lookup.assert_not_called()
+            self.choose_action("More actions")
+            self.assertTrue(lookup.called)
+        ui.key(END)
+        text = self.screen(13, 79)
+        self.assertIn("Preview with D03 + D04", text)
+        self.assertIn("+2 decisions · +2 file hints · scores.py", text)
+        self.assertNotIn("other.py", text)
+        ui.key(ESC)
+        ui.key(ESC)
+        self.assertEqual((c.work, v.prompt_selection(), b.seq), before)
+        ui.key(ENTER)
+        self.choose_action("More actions")
+        v.mouse(0, *self.point("Preview with D03"), False)
+        self.assertEqual(v.prompt_selection(), (6, 7, 3, 4))
+        self.assertIn("D06 + D07 + D03 + D04", self.screen(13, 79))
+        self.assertFalse(c.native_pages or c.input_pages or ui.bridge.writer)
+        data = c.portable_selection(v.prompt_selection())[0]
+        files = {p["path"]: p["nodes"] for p in data["past_patches"]}
+        self.assertEqual(files, {"scores.py": ["D04", "D03"], "print.py": ["D03"]})
+        ui.key(ENTER)
+        self.choose_action("Explore project")
+        self.choose_action("Return from branch")
+        self.assertEqual((c.work, v.prompt_selection(), b.seq), before)
+        self.assertNotIn("past_patches", c.portable_selection(c.work)[0])
+
+    def test_changed_or_ambiguous_origins_cannot_expand_a_preview(self):
+        from actions import OriginTarget
+        from branch_pages import origin_preview
+
+        self.origin_cards()
+        b, c, ui, v = self.board, self.composer, self.ui, self.view
+        self.assertIsNone(origin_preview(b, (6, 7), (), 3))
+        self.assertIsNone(origin_preview(b, (6, 8), (), 8))
+        self.assertIsNone(origin_preview(b, (6, -1), (), 8))
+        self.assertIsNone(origin_preview(b, (6,), {"scores.py"}, 8))
+        ui.bridge.native = False
+        self.assertIsNotNone(OriginTarget.option(v))
+        self.assertIn("Chat only", self.screen(13, 79))
+        ui.bridge.native = True
+        stale = OriginTarget.option(v)[0]
+        v.select(7)
+        v.picks = {6: None}
+        with self.assertRaisesRegex(ValueError, "changed"):
+            stale.open(v)
+        fresh = OriginTarget.option(v)[0]
+        c.patches.replaced.add("scores.py")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            fresh.open(v)
+        c.patches.replaced.clear()
+        self.assertEqual(fresh, OriginTarget.option(v)[0])
+        b.correct(b.rows[3], "Change the metric.")
+        self.assertIsNone(OriginTarget.option(v))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            fresh.open(v)
+        self.assertEqual((v.prompt_selection(), c.work), ((7, 6), (6, 7)))
+        self.assertFalse(v.trail or ui.bridge.writer)
 
     def test_wide_fork_renders_visible_cards_and_rejects_a_changed_target(self):
         from board import Board
@@ -1842,7 +1950,9 @@ class WorkspaceLayout(unittest.TestCase):
         v.act("pick")
         v.select(3)
         x, y = self.point("Preview", 14, 79)
-        self.assertLess(self.point("Selected", 14, 79)[1], y)
+        text = self.screen(14, 79)
+        self.assertNotIn("Selected", text)
+        self.assertIn("D03 + D02", text.splitlines()[y])
         v.mouse(0, x, y, False)
         self.assertTrue(v.inspect)
         ui.key(ESC)
@@ -2088,8 +2198,9 @@ class WorkspaceLayout(unittest.TestCase):
         self.choose_action("Explore project")
         self.assertEqual(
             [cmd for cmd, _, _ in v.menu.picker.rows],
-            ["read", "details", "timeline", "next", "frontier"],
+            ["read", "details", "timeline", "next"],
         )
+        self.assertEqual(v.menu.picker.rows[-1][2], "Open · Frontier")
 
     def test_explore_only_offers_jumps_to_another_decision(self):
         b, ui, v = self.board, self.ui, self.view
@@ -2117,9 +2228,15 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertNotIn("frontier_path", vars(v.graph))
             self.choose_action("Explore project")
             actions = [cmd for cmd, _, _ in v.menu.picker.rows]
-            self.assertEqual(
-                actions[3:], [] if n == 2 else ["next", "next_key", "frontier"]
-            )
+            self.assertEqual(actions[3:], [] if n == 2 else ["next_key"])
+            if n == 1:
+                _, title, hint = v.menu.picker.rows[-1]
+                self.assertIn("D02", title)
+                self.assertEqual(hint, "Open · Key · Frontier")
+                self.choose_action("Next key decision")
+                self.assertEqual(v.node, 2)
+                self.assertIsNone(v.menu)
+                continue
             ui.key(ESC)
             ui.key(ESC)
 

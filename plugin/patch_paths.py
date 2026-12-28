@@ -1,7 +1,7 @@
 """Remember where a local patch landed. Never open a project file here."""
 
 from collections import defaultdict, deque
-from dataclasses import dataclass, field as data_field
+from dataclasses import dataclass, field as data_field, replace
 from functools import cached_property
 from hashlib import sha256
 from itertools import chain, islice
@@ -167,6 +167,33 @@ class PatchPages:
                     return False
         return True
 
+    @cached_property
+    def searches(self):
+        # Only a query with another page needs a continuation. Leave ordinary
+        # projections and single-page searches free of additional receipts.
+        return {}
+
+    def search(self, board, match):
+        """Narrow the already authorized groups before ranking any paths."""
+        if not isinstance(match, str) or not (
+            0 < len(match) <= 256 and match.isprintable() and match.strip()
+        ):
+            raise ValueError("Expected a literal path fragment in match_path")
+        if match in self.searches:
+            return self.searches[match].page(board, 0)
+        page = replace(
+            self,
+            refs=tuple(ref for ref in self.refs if match in ref[0]),
+            key=uuid4().hex,
+            issued={0},
+        )
+        data = page.page(board, 0)
+        if self.field in data:
+            if len(self.searches) == 4:
+                self.searches.pop(next(iter(self.searches)))
+            self.searches[match] = page
+        return data
+
     def page(self, board, start):
         if start not in self.issued:
             raise ValueError("Invalid patch_cursor position")
@@ -182,7 +209,7 @@ class PatchPages:
         rows, count = fit_groups(
             islice(self.ordered, start, None), 8192 - 192, PAGE_PATHS
         )
-        if not count:
+        if not count and self.count:
             raise ValueError("File group exceeds the page size")
         result["past_patches"] = rows
         end = start + count
@@ -518,21 +545,28 @@ class PathIndex:
             seen.add(path)
         return size if seen else 0
 
-    def has_active(self, selection, hidden, *, beyond=None):
-        """Check the in-memory index without creating pages for a preview."""
+    def _active(self, selection, hidden, beyond):
+        """Iterate eligible groups once when a caller does not need branch order."""
         if not self.by_node:
-            return False
+            return
         sent = included(beyond) if beyond else ()
         allowed = {
             self.names[n]
             for n in chain(selection.order, selection.material)
             if n in self.names and n not in selection.review
         }
-        return any(
-            ref[0] not in hidden and ref not in sent and allowed.issuperset(ref[1])
-            for owner in allowed
-            for ref, _ in self.by_node.get(owner, ())
-        )
+        for owner in allowed:
+            for ref, _ in self.by_node.get(owner, ()):
+                if (
+                    ref[0] not in hidden
+                    and ref not in sent
+                    and allowed.issuperset(ref[1])
+                ):
+                    yield ref
+
+    def has_active(self, selection, hidden, *, beyond=None):
+        """Check the in-memory index without creating pages for a preview."""
+        return next(self._active(selection, hidden, beyond), None) is not None
 
     def near_work(self, refs, distances):
         """Offer distinct paths near work before repeating a shared filename.
@@ -606,15 +640,21 @@ class PathIndex:
                 or (reviewable is not None and n not in reviewable)
             )
         }
-        sent = included(packet)
-        live, review = [], []
-        for ref in self.groups(chain(selection.order, selection.material), hidden):
-            if not unavailable.isdisjoint(ref[1]):
-                continue
-            if not pending.isdisjoint(ref[1]):
-                review.append(ref)
-            elif ref not in sent:
-                live.append(ref)
+        review = []
+        if get_distances and not pending:
+            # near_work orders every group by distance and patch recency
+            # when read. Avoid scheduling the same files twice.
+            live = list(self._active(selection, hidden, packet))
+        else:
+            sent = included(packet)
+            live = []
+            for ref in self.groups(chain(selection.order, selection.material), hidden):
+                if not unavailable.isdisjoint(ref[1]):
+                    continue
+                if not pending.isdisjoint(ref[1]):
+                    review.append(ref)
+                elif ref not in sent:
+                    live.append(ref)
 
         missing = set()
         distances = ()

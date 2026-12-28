@@ -549,9 +549,16 @@ class TestGraph(unittest.TestCase):
         self.assertIsNotNone(menu)
         while True:
             for i, (command, name, _) in enumerate(menu.picker.rows):
-                if command == action or (
-                    isinstance(command, (list, MoreOptions))
-                    and any(row[0] == action for row in command)
+                if (
+                    command == action
+                    or (
+                        command is menu.explore
+                        and action in {"next", "next_key", "frontier"}
+                    )
+                    or (
+                        isinstance(command, (list, MoreOptions))
+                        and any(row[0] == action for row in command)
+                    )
                 ):
                     for _ in range(i):
                         ui.key(DOWN)

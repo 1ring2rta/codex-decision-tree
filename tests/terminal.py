@@ -357,16 +357,17 @@ def check_exit(*, inline=False):
     assert flags.strip() == "0 1 0", flags
 
 
-def wait_for(text, timeout=10):
+def wait_for(text, timeout=10, *, also=()):
+    """Check related lines in the same frame, including during a split redraw."""
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         contents = screen()
         if "rejected initialize: Already initialized" in contents:
             raise AssertionError("App Server rejected a second initialize")
-        if text in contents:
-            return
+        if text in contents and all(part in contents for part in also):
+            return contents
         time.sleep(0.12)
-    raise AssertionError("missing " + text)
+    raise AssertionError("missing " + " / ".join((text, *also)))
 
 
 def key(*args):

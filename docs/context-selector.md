@@ -204,13 +204,21 @@ Each initial list fits up to eight complete names in 1 KiB, using the remaining 
 
 ### Finding files on a long path
 
-In the [D52 example](../tests/patch_pages.py), the split at D01 fits in the first packet while it has a star. Once the user removes the star, the split moves to a later page. That page includes its `settings.py` location. When other evidence fills the page, Main can still look up files directly. The same lookup works for a single card with 25 files.
+In the [D52 example](../tests/patch_pages.py), Main needs the split settings from D01 after compaction. If the first packet omits the path, Main can pass its initial `patch_cursor` to `record_decision` with a literal, case-sensitive fragment of the relative path.
+
+```json
+{"decisions":[],"patch_cursor":{"cursor":"<initial patch_cursor>","match_path":"settings.py"}}
+```
+
+The lookup searches only the remaining file hints in that selection or review. It preserves each edit's owners. An empty result means no remaining hint matched. Check the current files before relying on any path.
+
+To list every remaining group, pass the original cursor alone.
 
 ```json
 {"decisions":[],"patch_cursor":"<cursor from the current selection>"}
 ```
 
-Pass this to `record_decision`. Follow the returned `patch_cursor` until absent. The result contains `past_patches` and `patch_group_total`, the number of source groups left out of the initial list. A page fits up to 12 distinct names in 8 KiB. A shared path can continue on another page with additional groups. Merge by path and keep each group intact.
+For either lookup, follow the returned `patch_cursor` unchanged until absent. The result contains `past_patches` and `patch_group_total`, the total number of matching groups across pages. A page fits up to 12 distinct names in 8 KiB. A shared path can continue on another page with additional groups. Merge by path and keep each group intact. Each initial cursor keeps up to four paged searches open. To restart an older search, send its fragment with the initial cursor again.
 
 The first lookup starts with the working cards and the reports marked `refresh_first`. Direct inputs follow, then more distant prerequisites. Cards at the same distance take turns, each offering its newest paths first. The selector ranks a joint edit by its closest card and keeps all its sources together. It offers one edit per filename in each batch before filling in other edits to those files.
 

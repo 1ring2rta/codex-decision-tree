@@ -279,9 +279,11 @@ def joined_tour(records):
     wait_for("12 to review · 97 left for later")
     assert "D52 + D42" in screen() and records() == before
     key("Enter")
-    wait_for("97 decisions still need review", 16)
-    assert "93.85% (6,900/7,352)" in screen()
-    assert "21/21 → 0/21" in screen()
+    wait_for(
+        "97 decisions still need review",
+        16,
+        also=("93.85% (6,900/7,352)", "21/21 → 0/21"),
+    )
     after = records()
     assert (
         not after[1].get("correction")
@@ -402,17 +404,21 @@ def map_tour(records):
     wait_for("11 to review · 98 left for later")
     assert records() == edited
     key("Enter")
-    wait_for("93.85% (6,900/7,352)")
-    assert "One person walking. Same 59 samples." in screen()
-    assert "98 decisions still need review" in screen()
-    assert "It mistook 59 of 59 for climbing stairs." in screen()
-    result = " ".join(screen().split())
+    frame = wait_for(
+        "93.85% (6,900/7,352)",
+        also=(
+            "One person walking. Same 59 samples.",
+            "98 decisions still need review",
+            "It mistook 59 of 59 for climbing stairs.",
+        ),
+    )
+    result = " ".join(frame.split())
     assert "Trained with this person 57/59 correct" in result
     assert "Trained without this person 0/59 correct" in result
     for split in ("before", "after"):
         marks = scene[split]["marks"]
         assert len(marks) == 59
-        assert "".join("●" if item == 1 else "×" for item in marks) in screen()
+        assert "".join("●" if item == 1 else "×" for item in marks) in frame
     after = records()
     checked = {41, *range(43, 53)}
     assert {n for n in pending if not after[n]["needs_review"]} == checked

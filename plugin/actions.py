@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import chain, islice
 
-from branch_pages import branches, describe
+from branch_pages import branches, describe, origin_preview
 from canvas import SELECTED, TEAL, TEXT, preview, excerpt
 from components import label, plain
 from compose import MAX_WORK
@@ -180,6 +180,39 @@ def branch_sources(view):
     return work if work and work[0] == view.node else (view.node,)
 
 
+@dataclass(frozen=True)
+class OriginTarget:
+    work: tuple
+    add: tuple
+    version: tuple
+
+    @classmethod
+    def option(cls, view):
+        ui, board = view.panel, view.board
+        if not (ui.workspace and ui.composer and board.enabled):
+            return
+        work = branch_sources(view)
+        result = origin_preview(board, work, ui.composer.patches.replaced, MAX_WORK)
+        if result:
+            add, count, paths, examples = result
+            version = revision(board), board.files.generation
+            ids = " + ".join(map(label, add))
+            names = ", ".join(plain(p.rsplit("/", 1)[-1]) for p in examples)
+            cards = "decision" if count == 1 else "decisions"
+            files = "file hint" if paths == 1 else "file hints"
+            hint = f"+{count} {cards} · +{paths} {files} · {names}"
+            return cls(work, add, version), f"Preview with {ids}", hint
+
+    def open(self, view):
+        view.board.refresh()
+        fresh = self.option(view)
+        if not fresh or fresh[0] != self:
+            raise ValueError("Inputs changed. Open the card again.")
+        view.visit(view.node)
+        view.picks = dict.fromkeys((*self.work[1:], *self.add))
+        view.inspect = False
+
+
 class BranchOptions:
     """Format just the visible rows, even for a project with a wide fork."""
 
@@ -293,11 +326,16 @@ class MoreOptions:
     """Format only visible link actions, using the revisions that opened the menu."""
 
     def __init__(self, view, actions, related):
-        self.actions = actions
+        self.base = self.actions = actions
         rows = view.board.rows
         self.source = rows[view.number]
         self.related = tuple(map(rows.__getitem__, related))
         self.panel = view.panel
+
+    def prepare(self, view):
+        self.actions = self.base
+        if option := OriginTarget.option(view):
+            self.actions = [*self.base, option]
 
     def __len__(self):
         return len(self.actions) + len(self.related)
@@ -321,6 +359,43 @@ class MoreOptions:
 
 
 SUBMENUS = (list, BranchOptions, InputOptions, MoreOptions)
+
+
+def jumps(view):
+    """Combine identical one-card destinations without ranking a long path."""
+    graph, node = view.graph, view.node
+    rows = {}
+    roles = {}
+    for cards, action, name, hint in (
+        (view.panel.candidates, "next", "Open", "Review flagged choices first."),
+        (graph.keys, "next_key", "Key", "Jump to a starred card."),
+        (
+            graph.frontier,
+            "frontier",
+            "Frontier",
+            "Jump between branch ends at any depth.",
+        ),
+    ):
+        count = len(cards) - (node in cards)
+        if not count:
+            continue
+        title = "Next " + name.lower() + (" decision" if action != "frontier" else "")
+        if count > 1:
+            rows[action] = action, title, hint
+            continue
+        target = next(n for n in cards if n != node)
+        roles.setdefault(target, []).append(name)
+        if target not in rows or action == "next_key":
+            rows[target] = (
+                action,
+                title + "  " + label(target),
+                view.panel.card_text(target),
+            )
+    for target, row in rows.items():
+        if len(roles.get(target, ())) > 1:
+            yield row[0], row[1], " · ".join(roles[target])
+        else:
+            yield row
 
 
 class Actions:
@@ -613,23 +688,16 @@ class Actions:
                     "Switch between the map and time order.",
                 )
             )
-        if not single and len(view.panel.candidates) > (node in view.panel.candidates):
-            browse.append(
-                ("next", "Next open decision", "Review flagged choices first.")
-            )
-        if not single and len(view.graph.keys) > (node in view.graph.keys):
-            browse.append(("next_key", "Next key decision", "Jump to a starred card."))
         if view.trail:
             back = "Return from branch" if view.trail[-1][1] else "Return from link"
             browse.append(("return", back, "Go back to the previous card."))
         # Even a long path can have only one end. Defer the graph walk
         # until this submenu opens, and never offer a jump back to itself.
         self.explore = browse
-        self.graph = view.graph
         options.append((browse, "Explore project", "Read, change views or jump."))
         self.picker = Picker(options)
 
-    def choose(self, key):
+    def choose(self, key, view):
         # A click has the same authority as a number, including on rows
         # past the ninth. Only a real Enter can confirm a local change.
         self.confirm = False
@@ -649,16 +717,10 @@ class Actions:
                 self.parent = self.title, self.picker
                 if isinstance(command, InputOptions):
                     name += " · " + " + ".join(map(label, (command.tip, *command.also)))
-                if command is self.explore and self.graph.frontier != {
-                    self.neighbors.node
-                }:
-                    command = command + [
-                        (
-                            "frontier",
-                            "Next frontier",
-                            "Jump between branch ends at any depth.",
-                        )
-                    ]
+                if isinstance(command, MoreOptions):
+                    command.prepare(view)
+                if command is self.explore and not view.single_card:
+                    command = [*command, *jumps(view)]
                 self.title, self.picker = name, Picker(command)
             elif key == ENTER or (
                 not isinstance(command, RemoveLink)
@@ -668,7 +730,7 @@ class Actions:
             else:
                 self.confirm = True
 
-    def render(self, height, width, *, focused=True, x=0, y=0):
+    def render(self, height, width, *, focused=True, x=0, y=0, work=""):
         pad = 2 if width >= 29 else 0
         cols = width - pad * 2
         lines = []
@@ -686,12 +748,16 @@ class Actions:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
             if self.parent:
                 target(title, ESC)
+                if not isinstance(self.picker.rows, (BranchOptions, InputOptions)):
+                    title += "   " + label(self.neighbors.node)
             if size > height - 1:
                 title = pair(title, f"{self.picker.index + 1}/{size}", cols)
+            elif self.parent:
+                title = pair(title, work, cols)
             elif not self.parent and not self.neighbors and height < size + 5:
                 title += "   " + " ".join(self.text[:width].split())
             line(TEAL + BOLD, title)
-        if height >= size + 5 and (not self.neighbors or self.parent):
+        if height >= size + 5 and not self.neighbors and not self.parent:
             for s in excerpt(preview(self.text, cols), cols, 2):
                 line(TEXT, s)
             line(RULE, "─" * cols)

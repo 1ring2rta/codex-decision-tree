@@ -288,9 +288,23 @@ TOOL = {
                 "description": "With decisions=[], compare compacted excerpts in the next prior_replies. Use card IDs like D09 or C02 for the latest direct results, or turn IDs shown there for exact excerpts. Add reply_cursor to compare them with the next page.",
             },
             "patch_cursor": {
-                "type": "string",
-                "maxLength": 56,
-                "description": "With decisions=[] alone, read more historical patch locations for the current selection or review. Follow patch_cursor until absent. Combine source groups by path. Each group is one edit scope. Check files before relying on them.",
+                "description": "With decisions=[], read remaining file hints for this selection or review. To filter, supply the initial cursor and a literal path substring. Follow returned cursors unchanged. Keep edit groups separate. Verify current files.",
+                "anyOf": [
+                    {"type": "string", "maxLength": 56},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "cursor": {"type": "string", "maxLength": 56},
+                            "match_path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256,
+                            },
+                        },
+                        "required": ["cursor", "match_path"],
+                        "additionalProperties": False,
+                    },
+                ],
             },
             "material_cursor": {
                 "type": "string",

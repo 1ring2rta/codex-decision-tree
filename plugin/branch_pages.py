@@ -3,8 +3,8 @@
 from uuid import uuid4
 
 from context_pages import tool_bytes
-from context_selector import direct_branches
-from graph import is_key, label
+from context_selector import dependency_order, direct_branches
+from graph import LiveParents, is_key, label
 from record_pages import PAGE_BYTES
 
 
@@ -18,6 +18,40 @@ def branches(rows, work, candidates):
             if n in rows and not rows[n].get("retired")
         ),
     )
+
+
+def origin_preview(board, work, hidden, limit):
+    """Offer a complete starting set only if it recovers a missing shared edit."""
+    files = board.files
+    if not files.by_node or not work or len(work) >= limit:
+        return
+    rows = board.selection_rows
+    parents = LiveParents(rows)
+    origins = rows.get(work[0], {}).get("derived_from", ())
+    if not origins or any(n not in parents for n in (*work, *origins)):
+        return
+    scope = set(origins)
+    if any(set(rows[n].get("derived_from", ())) != scope for n in work[1:]):
+        return
+    # Check the precise joint ownership first. A file on a more distant
+    # dependency alone should never suggest adding a whole branch.
+    shared = [ref for ref in files.groups(origins, hidden) if len(ref[1]) == len(scope)]
+    if not shared:
+        return
+    current = set(dependency_order(parents, work))
+    add = tuple(n for n in origins if n not in current)
+    if not add or len(work) + len(add) > limit:
+        return
+    extra = set(dependency_order(parents, add)) - current
+    for n in current | extra:
+        row = rows[n]
+        if row.get("needs_review") or row.get("result_hold") or row.get("correction"):
+            return
+    seen = {path for path, _ in files.groups(current, hidden)}
+    missing = sorted((r for r in shared if r[0] not in seen), key=files.recency.get)
+    if missing:
+        paths = {path for path, _ in files.groups(current | extra, hidden)} - seen
+        return add, len(extra), len(paths), tuple(path for path, _ in missing[:2])
 
 
 def describe(n, row):

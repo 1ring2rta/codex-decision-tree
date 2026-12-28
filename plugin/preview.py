@@ -25,6 +25,7 @@ from panel import (
 )
 
 BRIEF_CHOICES = 6
+FILES_AVAILABLE = "Files on request"
 
 
 def empty_rows(view, width):
@@ -55,6 +56,15 @@ def names(nodes, width, separator=" ", *, format_id=label):
             return (result + f" +{left+1}").strip()
         result = candidate
     return result
+
+
+def joined_names(nodes, width):
+    """Drop spaces before dropping any selected ID."""
+    if len(nodes) * 6 - 3 <= width:
+        full = " + ".join(map(label, nodes))
+        if len(full) <= width:
+            return full
+    return names(nodes, width, "+")
 
 
 def patch_notice(paths):
@@ -110,7 +120,7 @@ class Summary:
             return title if self.omitted_rules else f"Rules {len(self.rules)}"
         return prefix + labels
 
-    def notice_line(self, warnings, width, separator):
+    def notice_line(self, warnings, width, separator, *, shown=""):
         parts = list(warnings)
         if self.rules or self.omitted_rules:
             room = width - sum(len(line) + len(separator) for line in parts)
@@ -121,6 +131,8 @@ class Summary:
         # The inspector has room for the full text.
         text = separator.join(parts)
         for notice in self.notices:
+            if notice == shown:
+                continue
             if text and cell_width(text + separator + notice) > width:
                 break
             text = text + separator + notice if text else notice
@@ -364,7 +376,7 @@ class ContextPreview:
                 patch_notice(paths) + (" · more on request" if more_files else "")
             )
         elif more_files:
-            notices.append("Files on request")
+            notices.append(FILES_AVAILABLE)
         targets = plan.selection.recall_targets
         excerpts = [targets[turn] for turn, _ in plan.recalled if turn in targets]
         return Summary(
@@ -410,7 +422,7 @@ class ContextPreview:
         title = "Main input" if self.active else "Preview"
         yield TEAL, pair(title, s.count, width)
         if len(self.nodes) > 1 or self.nodes != (view.node,):
-            yield SKY, names(self.nodes, width, " + ")
+            yield SKY, joined_names(self.nodes, width)
         for style, text in s.items:
             yield from ((style, row) for row in prose(text, width))
         if s.missing:
@@ -460,7 +472,7 @@ class ContextPreview:
         if workspace:
             heading = self.heading(view, width, *origin)
             line(
-                TEAL + BOLD, heading, names(self.nodes, width - len(heading) - 2, " + ")
+                TEAL + BOLD, heading, joined_names(self.nodes, width - len(heading) - 2)
             )
             if delta := self.difference(width):
                 line(SKY, delta)
@@ -651,6 +663,26 @@ class ContextPreview:
         right = work.rjust(width - len(title) - len(stats) - 1)
         return f"{ACCENT}{title}{RESET}{DIM}{stats}{RESET}{TEAL}{right} {RESET}"
 
+    def join_line(self, width, history):
+        """Fit the selected IDs first. Keep reply counts on the next line if needed."""
+        s = self.summary
+        total = len(s.items) + s.missing
+        short = f"{s.sent}/{total}" if s.sent < total else str(total)
+        spare = width - len("+".join(map(label, self.nodes)))
+        count = s.count if len(s.count) <= spare else short
+        right = ""
+        if history and len(history) + len(count) + 2 <= spare:
+            right, history = history, ""
+        elif (
+            FILES_AVAILABLE in s.notices
+            and len(FILES_AVAILABLE) + len(short) + 2 <= spare
+        ):
+            right = FILES_AVAILABLE
+            if len(right) + len(count) + 2 > spare:
+                count = short
+        room = width - len(count) - (len(right) + 2 if right else 0)
+        return joined_names(self.nodes, room), count, right, history
+
     def workspace_context(self, view, width, enabled):
         """Keep the cursor's proposed context separate from the saved position."""
         history = ""
@@ -659,22 +691,27 @@ class ContextPreview:
             history = self.reply_line()
             title = "Context" if self.active else "Preview"
             brief = self.summary.missing or len(self.summary.items) > BRIEF_CHOICES
-            if brief:
-                count = self.summary.count
-                room = width - len(title) - len(count) - len(history) - 8
-                choices = names(self.nodes, max(8, room), " + ")
+            right = ""
+            if brief or view.picks:
+                room = width - len(title) - 6
+                if view.picks:
+                    choices, count, right, history = self.join_line(room, history)
+                else:
+                    count = self.summary.count
+                    choices = joined_names(
+                        self.nodes, max(8, room - len(count) - len(history) - 2)
+                    )
                 summary = f"{title}   {choices}   {count}"
             else:
                 choices = names(self.summary.order, width - len(title) - 3)
                 summary = f"{title}   {choices}"
-            right = ""
-            if history and len(summary) + len(history) + 2 <= width:
+            if not right and history and len(summary) + len(history) + 2 <= width:
                 if sources := self.summary.recall_sources:
                     room = width - len(history) - len(summary) - 5
                     if room >= 4:
                         history += " · " + names(sources, room)
                 right, history = history, ""
-            elif not brief and not history and width >= 48:
+            elif not right and not brief and not history and width >= 48:
                 right = self.difference(width - len(summary) - 1)
             yield TEAL, pair(summary, right, width)
             warnings = []
@@ -694,7 +731,7 @@ class ContextPreview:
             ink = REVIEW if warnings else SKY
             if history:
                 warnings.append(history)
-            if extra := self.summary.notice_line(warnings, width, "   "):
+            if extra := self.summary.notice_line(warnings, width, "   ", shown=right):
                 yield ink, extra
             if brief:
                 # The card shows the nearest inputs. Enter exposes every
@@ -840,7 +877,7 @@ class ContextPreview:
             for i, (a, b) in enumerate(zip(drawing, details))
         ]
 
-    def workspace_notes(self, view, width, enabled):
+    def workspace_notes(self, view, enabled):
         ui = view.panel
         if enabled and (source := view.graph.review_sources.get(view.number)):
             origin = view.board.rows[source]
@@ -853,8 +890,6 @@ class ContextPreview:
             yield REVIEW, f"Review from {label(source)}   " + caption
         if view.node > 0 and (receipt := ui.review_status(view.node)):
             yield TEAL, "Review   " + receipt
-        if view.picks:
-            yield PURPLE, "◆ Selected   " + names(view.picks, width - 16, " + ")
 
     def workspace(self, view, height, width, *, split=False):
         """Render just the browsing surface, above the native composer."""
@@ -938,7 +973,6 @@ class ContextPreview:
         extras = (
             ui.review_count
             or view.has_reviews
-            or view.picks
             or view.routes_by_id
             or view.board.organize
         )
@@ -946,13 +980,15 @@ class ContextPreview:
         # A completed review elsewhere needs at most one receipt row.
         slots = 2
         if height > 12 and extras:
-            slots += 2 if ui.review_count or view.picks else 1
+            slots += 2 if ui.review_count else 1
         slots = max(0, min(height // 3, height - 6 - top, slots))
         if side:
             slots = min(slots, int(bool(extras)))
-        # A short split can leave no visible context line. Don't plan a
-        # model request just to discard it behind the selection or review.
-        notes = list(islice(self.workspace_notes(view, width, enabled), slots))
+        # With a single free row, show the join without planning a request.
+        notes = list(islice(self.workspace_notes(view, enabled), slots))
+        if not side and view.picks and len(notes) + 1 == slots:
+            ids = joined_names(view.prompt_selection(), width - 16)
+            notes.append((PURPLE, "◆ Selected   " + ids))
         summary_row = len(notes)
         if not side and summary_row < slots:
             rows = self.workspace_context(view, width - 4, show_context)

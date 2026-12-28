@@ -139,7 +139,7 @@ Use the arrows or click a node to select it for your next prompt. In terminals t
 
 The map keeps its layout as you move. If a target is off screen, the view scrolls just far enough to show it. Inputs and work origins sit to the left of their results. A join goes one column beyond its deepest input, so a connection can span several columns. A loop shares one column. Related links appear in the inspector and leave the layout unchanged.
 
-**Enter → Explore project → Next frontier** visits branch ends wherever they appear. Each **Next** action appears only when it can take you to another card.
+**Enter → Explore project → Next frontier** visits branch ends wherever they appear. If the only open decision, key decision and frontier all lead to D02, the menu shows one jump to D02. Its hint reads **Open · Key · Frontier**.
 
 Wide maps without a saved working position open at the right edge with no fixed column limit. Scrolling moves the entire map through consecutive columns. The heading `2–4 / 5` means columns 2 through 4 of 5 are visible. The right edge of the screen may show an intermediate step when you scroll back.
 
@@ -208,7 +208,11 @@ Run `/decision`, click D03 or move to it with the arrows, then press **Esc**. **
 
 To cancel a preview, click **↩ Working** at the top right or choose **Enter → More actions → Cancel preview**. Both return to chat and clear any cards you temporarily selected. If a turn finished while you were exploring, your next input follows the latest working branches. This also works with **Full conversation**. If you already pressed **Esc**, use `/decision` to focus the graph again.
 
-Choose **Enter → Work from here** to set the position without sending anything. To bring D04 into the same request, select D04, choose **More actions → Select to combine**, move back to D03 and choose **Work from 2 cards**. Up to seven extra cards can join the current card.
+Type `/decision D03+D04` to preview two cards together. To pick them on the map, open D04, choose **More actions → Select to combine** and move to D03. Choose **Work from 2 cards** to set the position immediately. One selection can include up to eight cards.
+
+If the work on D05 started at D03, **Enter → More actions → Preview with D03** can bring back a file last edited there. Highlight the row to see how many decisions and file hints it adds. This shortcut appears when the cards share a starting set, that set has an edit missing from the current paths, and the whole selection fits. A pending edit, review or unavailable input keeps the shortcut hidden.
+
+Choose the row to preview the combined inputs. **↩ Working** cancels the preview. **Esc** keeps it for your next instruction. When Codex takes that instruction, the combined cards become **Working**.
 
 While Codex is working, **Enter** sends a follow-up with the current preview. If a tool is still running, it finishes on the original path. You can browse another card in the meantime. **Tab** leaves the follow-up in Codex's editable queue. It uses the preview shown when Codex sends it.
 

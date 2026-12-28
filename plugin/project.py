@@ -10,6 +10,7 @@ from actions import (
     BlockerTarget,
     BranchTarget,
     InputTarget,
+    OriginTarget,
     RemoveLink,
     ReviewTarget,
 )
@@ -554,7 +555,7 @@ class Project:
                 if key == ENTER and local.current:
                     self.open_neighbor(local.current[2])
                     return
-            command = self.menu.choose(key)
+            command = self.menu.choose(key, self)
             if command:
                 self.menu = None
                 if command != ESC:
@@ -645,7 +646,9 @@ class Project:
         row = self.board.rows[n]
         if isinstance(action, ReviewTarget):
             action.open(ui, at=n)
-        elif isinstance(action, (BranchTarget, BlockerTarget, InputTarget)):
+        elif isinstance(
+            action, (BranchTarget, BlockerTarget, InputTarget, OriginTarget)
+        ):
             action.open(self)
         elif isinstance(action, RemoveLink):
             self.board.remove_link(
@@ -1075,9 +1078,9 @@ class Project:
             hint = self.hints(width, "←→↑↓ Choose", verb, "Map")
         else:
             body = []
-            if height >= 6:
+            if height >= 6 and not self.menu.parent:
                 body.append(cell(ACCENT, pair("  Project graph", work, width), width))
-            body += self.menu.render(room - len(body), width, y=len(body))
+            body += self.menu.render(room - len(body), width, y=len(body), work=work)
             hint = self.hints(width, "↑↓ Choose", verb, "Back")
         if not ui.message:
             self.navigation(hint, height, width, enter=enter)

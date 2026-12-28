@@ -990,10 +990,26 @@ class Remainder:
         if extra or set(args) != {"decisions", field} or args["decisions"] != []:
             raise ValueError("Use just decisions=[] and one context cursor")
         cursor = args[field]
+        search = field == "patch_cursor" and isinstance(cursor, dict)
+        if search:
+            if set(cursor) != {"cursor", "match_path"}:
+                raise ValueError("Use the initial patch_cursor and match_path")
+            cursor = cursor["cursor"]
         if not isinstance(cursor, str) or len(cursor) > 56:
             raise ValueError(f"Invalid {field}")
         key, _, suffix = cursor.partition(":")
         receipt = next((r for r in receipts if r.field == field and r.key == key), None)
+        if not receipt and field == "patch_cursor" and not search:
+            receipt = next(
+                (
+                    page
+                    for r in receipts
+                    if r.field == field
+                    for page in r.searches.values()
+                    if page.key == key
+                ),
+                None,
+            )
         if not receipt or not suffix.isascii() or not suffix.isdecimal():
             raise ValueError(f"Use {field} from the active request")
         start = int(suffix)
@@ -1002,6 +1018,10 @@ class Remainder:
         board.refresh()
         if receipt.revision != revision(board):
             raise ValueError(f"The decision map changed. Use the latest {field}.")
+        if search:
+            if start:
+                raise ValueError("Search from the initial patch_cursor")
+            return receipt.search(board, args[field]["match_path"])
         return receipt.page(board, start)
 
     @staticmethod

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import implementation as project
 from long_project import compact, decision
 import terminal as tui
-from workspace import back_to_chat, context, focus_graph, graph
+from workspace import back_to_chat, click, context, focus_graph, graph
 
 CHECK = "Check for participant overlap."
 PROGRAM = "def valid(train, test):\n    return train.isdisjoint(test)\n"
@@ -67,6 +67,19 @@ def run():
     assert current["past_patches"] == [
         dict(path=folder.name + "/overlap.py", nodes=["D05"])
     ]
+    count = len(tui.requests)
+    focus_graph()
+    tui.key("Enter")
+    click("More actions")
+    tui.wait_for("Preview with D03")
+    tui.key("End")
+    tui.wait_for("+1 decision · +1 file hint · cohort.md")
+    click("Preview with D03")
+    tui.wait_for("D05 + D03")
+    click("Working · D05")
+    tui.wait_for("/decision Graph")
+    assert len(tui.requests) == count
+    assert context(project.send("Check the implementation again."))["work"] == ["D05"]
     focus_graph("Left")
     tui.wait_for("┏◇ D03")
     tui.wait_for("Patched  " + folder.name + "/cohort.md")

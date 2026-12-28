@@ -53,9 +53,33 @@ def read(first, stale):
         first, str(len(tui.requests)), dict(decisions=[], patch_cursor=stale)
     )
     assert "patch_cursor" in tui.record_result(rejected)["error"]
-    current = rejected
+    query = dict(cursor=data["patch_cursor"], match_path="settings.py")
+    current = yield tui.record_call(
+        rejected, str(len(tui.requests)), dict(decisions=[], patch_cursor=query)
+    )
+    match = tui.record_result(current)
+    assert match["patch_group_total"] == 1
+    assert "patch_cursor" not in match
+    (hit,) = match["past_patches"]
+    assert hit["nodes"] == ["D01"] and hit["path"].endswith("/settings.py")
     field = "patch_cursor" if files_only else "decision_cursor"
     locations = list(data.get("past_patches", ()))
+    if files_only:
+        folds = {row["path"] for row in locations}
+        token = dict(cursor=data[field], match_path="/fold_")
+        for _ in range(4):
+            current = yield tui.record_call(
+                current, str(len(tui.requests)), dict(decisions=[], patch_cursor=token)
+            )
+            batch = tui.record_result(current)
+            assert batch["patch_group_total"] == SUMMARIES - len(locations)
+            for row in batch["past_patches"]:
+                assert row["nodes"] == ["D01"] and "/fold_" in row["path"]
+                assert row["path"] not in folds
+                folds.add(row["path"])
+            if not (token := batch.get(field)):
+                break
+        assert not token and len(folds) == SUMMARIES
     choices = {r["id"] for r in data["choices"] if "decision" in r}
     visited = set()
     while token := data.get(field):
@@ -80,6 +104,9 @@ def read(first, stale):
     paths = {row["path"] for row in locations}
     assert len(paths) == len(locations) == (SUMMARIES + 1 if files_only else 1)
     (settings,) = [p for p in paths if p.endswith("/settings.py")]
+    if files_only:
+        assert folds == paths - {settings}
+    assert settings == hit["path"]
     assert re.fullmatch(r"case_[a-f0-9]{8}/settings[.]py", settings)
     request = yield project.tool(
         current, "exec_command", shlex.join(["cat", "--", settings])
