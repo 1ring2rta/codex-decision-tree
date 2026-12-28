@@ -26,7 +26,26 @@ For the person split, each fold holds out three people. For the window split, we
 
 [Predictions](predictions.csv) use the original one-based row order and activity codes. Codes 1 through 6 mean walking, going upstairs, going downstairs, sitting, standing and lying down. For participant 14, filter for `participant=14` and `actual=1`. Every `person_prediction` in that subset is 2. The interactive article reads the walking predictions for all 21 people from this run.
 
-The terminal screens show a local replay with Codex CLI 0.179.0, scripted model responses and monochrome rendering. The classifier was trained separately by [train.py](train.py).
+The article's terminal screens show a local replay with Codex CLI 0.179.0, scripted model responses and monochrome rendering. The classifier was trained separately by [train.py](train.py).
+
+## One edit across 190 decisions
+
+After [installation](../guide.md#install), run this from the repository root.
+
+```sh
+bin/codex-decision-tree --demo map
+```
+
+1. Type `/decision D01`. Choose **Enter → Zoom out**. Use the arrows or click to select a node. Hover to read it without changing your selection. **Esc** returns to the prompt.
+2. On D01, choose **Enter → Edit decision → Split by person**. Preview the impact and confirm. The graph traces 109 decisions back to D01. The other 80 stay unchanged, including D02, which just links to D01.
+3. Type `/decision D52` and choose **Enter → Review this path**. Check the list and confirm. The script verifies and keeps 11 scoring decisions. The other 98 stay open for later.
+4. Press **Ctrl+D** to leave the temporary project. For the four-card introduction, run `bin/codex-decision-tree --demo`.
+
+[![CLI replay. The cursor moves across the same map. D52 picks up a review from D01.](assets/zoom.webp)](assets/overview.png)
+
+These frames come from the upper pane of Codex CLI 0.180.0 in tmux. The replay skips the menus and pauses on selected cards. The [CLI test](../../tests/demo.py) checks the [sample decisions](map.json), dependencies, navigation links and review list against the animation. A local script supplies model replies. The adapter performs the edits, selects the review path and records the outcomes.
+
+Open [map.html](map.html) locally to play the 40-second animation with sound or select **Explore map** to inspect the example. Switching splits compares the two saved runs above. The sample project is scripted. The scores come from [predictions.csv](predictions.csv), and the highlights come from the graph engine. The animated view uses its own layout. The original soundtrack and sound effects were generated with Sound.
 
 ## Which activity had the lowest recall?
 

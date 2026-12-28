@@ -4,15 +4,11 @@
 
 Codex Decision Tree gives Codex CLI an editable graph of the choices it makes on your behalf. Open `/decision` and pick a card. Its dependencies and your original instructions shape the next model request.
 
-[![In a project with 52 decisions, the user edits the split on D01. Codex finds the scoring rule, keeps a teammate’s edit and continues at D52.](docs/back-to-d01.gif)](https://github.com/1ring2rta/codex-decision-tree/releases/tag/v0.1.0)
+[![Animated example. The map expands from D52 to 190 decisions. Changing the validation split on D01 lights up 109 decisions for review.](docs/validation/assets/one-edit.webp)](docs/validation/README.md#one-edit-across-190-decisions)
 
-**[40-second film](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4)** · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Replay the 52-decision test](docs/validation/README.md#back-to-d01-from-d52)
+**[Explore 190 decisions](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/map.html)** · [Watch the CLI](docs/validation/assets/zoom.webp) · [Replay it locally](docs/validation/README.md#one-edit-across-190-decisions)
 
-The replay uses a real Codex CLI session, scripted model replies and recorded predictions. The first split put every participant in both training and validation. [What changed when we held out people?](#we-held-out-the-wrong-thing)
-
-**[Can we keep the chart? · 18 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4)** · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay (download HTML)](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html)
-
-An agent is plotting your score against a target. Move the target to the top of the list and the chart still works. Remove it and the chart needs review. The animation follows a [scripted CLI test](tests/return_order.py).
+The classifier scored **98.48%**. Then we noticed the same people in training and validation. Save the HTML and open it locally for a 40-second animation. Choose **Explore map**, select **D52** and switch the split to **By person**. [What changed?](#we-held-out-the-wrong-thing)
 
 [Try the demo](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
@@ -29,7 +25,9 @@ bin/codex-decision-tree --demo
 
 In this [four-card demo](docs/workspace.svg), type `train` and press **Enter**. Run `/decision` and press **Home** to select the validation split. Choose **Enter → Edit decision → Split by person**, review the impact and apply. Watch the shuffle disappear while the metric and all 561 features stay.
 
-The demo uses the real CLI, scripted local replies and [recorded predictions](docs/validation/). It needs no API key. **Ctrl+D** exits and removes its temporary workspace.
+Both demos use the real CLI, scripted local replies and [recorded predictions](docs/validation/). They need no API key. **Ctrl+D** exits and removes the temporary workspace.
+
+For the 190-card project, run `bin/codex-decision-tree --demo map`. Type `/decision D01` and choose **Enter → Zoom out**. Jump to D52 and back. The nodes and connections stay in place. [Change the split and review just the path to the score.](docs/validation/README.md#one-edit-across-190-decisions)
 
 ## Work on your project
 
@@ -40,6 +38,8 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | In chat, press ↑ or ↓ | Recall previous inputs in the Codex editor. |
 | In chat, press PgUp or PgDn | Scroll the conversation. On a Mac keyboard, use Fn+↑ or Fn+↓. |
 | Run `/decision` | Focus the upper graph. Use ← → to follow a path and ↑ ↓ to switch branches. |
+| Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
+| Choose **Enter → Zoom out** | See the structure and read one card on the right. Hover to inspect, click to select. **Zoom in** restores cards. |
 | In the graph, press Enter | Edit a choice, ask a question or combine cards. |
 | Press Esc in the graph | Return to the Codex prompt. The preview stays visible above it. |
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
@@ -82,6 +82,15 @@ Suppose Codex centers a plot at **93.79%** and chooses a vector format in the sa
 What if a second worker interpreted the score? When you return to the chart, Codex gives the cited interpretation and its source priority over other reports. [Check the two assignments separately](docs/handoff.md#check-a-report-and-its-source). A matching report template tells you nothing about the current predictions.
 
 [Watch the report change in 16 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Repeat the test](docs/validation/README.md#same-rule-new-evidence)
+
+<details>
+<summary>Earlier demos</summary>
+
+**Back to D01 from D52** · [Terminal replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Run the test](docs/validation/README.md#back-to-d01-from-d52)
+
+**Can we keep the chart?** · [18-second animation](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html) · [Run the test](tests/return_order.py)
+
+</details>
 
 ## We held out the wrong thing
 

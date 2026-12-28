@@ -1428,6 +1428,8 @@ class Composer:
                 self.history_version += 1
             limit = max(MAX_WORK, len(self.work))
             if len(nodes) > limit:
+                if not self.work:
+                    return f"{len(nodes)} endpoints · Use /decision to choose up to {limit} working cards"
                 return f"Working position unchanged · {len(nodes)} cards exceed the limit of {limit}"
             if nodes:
                 self.review_seq = None

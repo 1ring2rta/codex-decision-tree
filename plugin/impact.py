@@ -337,8 +337,14 @@ class Impact(Page):
         elif preview:
             affected, elsewhere = ui.board.reviews.partition(self.number, affected)
         count = len(affected)
+        excluded = set(self.excluded)
+        others = [] if self.path else [n for n in self.outside if n not in excluded]
         yield "", ""
-        yield REVIEW if count else DIM, f"Downstream review · {count}"
+        summary = f"Downstream review · {count}"
+        # Keep both counts above the fold when the list spans many screens.
+        if preview and count > 4 and others:
+            summary += f"    Outside this review · {len(others)}"
+        yield REVIEW if count else DIM, summary
         held = ui.board.workspace_paths.held
         if count > RECORD_LIMIT and held:
             # Keep completed outcomes visible even when their inputs have
@@ -389,9 +395,6 @@ class Impact(Page):
             yield DIM, f"Other open reviews · {len(elsewhere)}"
             for row, owner in elsewhere:
                 yield DIM, f"{tag(row['id'])}   Review from {tag(owner)}"
-        others = (
-            [] if self.path else [n for n in self.outside if n not in self.excluded]
-        )
         if others:
             yield DIM, f"Outside this review · {len(others)}"
             # Put nearby choices first. Unrelated projects need no long listing.

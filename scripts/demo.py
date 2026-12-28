@@ -55,12 +55,20 @@ TRAIN = [
 ]
 
 
-def scores():
-    with (ROOT / "docs/validation/predictions.csv").open() as stream:
-        rows = list(csv.DictReader(stream))
+def scores(rows):
     for split in ("window", "person"):
         correct = sum(r[split + "_prediction"] == r["actual"] for r in rows)
         yield f"{correct/len(rows):.2%} ({correct:,}/{len(rows):,})"
+
+
+def record(call_id, **args):
+    return dict(
+        type="function_call",
+        call_id=call_id,
+        namespace="mcp__codex_decisions",
+        name="record_decision",
+        arguments=json.dumps(args),
+    )
 
 
 class Replay(BaseHTTPRequestHandler):
@@ -72,6 +80,8 @@ class Replay(BaseHTTPRequestHandler):
             return "Scripted UCI HAR demo"
         last = data["input"][-1]
         demo = self.server
+        if demo.tour:
+            return demo.tour.reply(data, record)
         if demo.pending and last.get("call_id") == demo.pending:
             demo.pending = None
             output = last["output"]
@@ -109,13 +119,7 @@ class Replay(BaseHTTPRequestHandler):
         if not any(t.get("name") == "mcp__codex_decisions" for t in data["tools"]):
             return "Scripted demo · Tracking is unavailable. Press Ctrl+D to exit."
         demo.pending = uuid4().hex
-        return dict(
-            type="function_call",
-            call_id=demo.pending,
-            namespace="mcp__codex_decisions",
-            name="record_decision",
-            arguments=json.dumps(dict(decisions=decisions)),
-        )
+        return record(demo.pending, decisions=decisions)
 
     def do_POST(self):
         if self.path != "/v1/responses":
@@ -150,15 +154,28 @@ class Replay(BaseHTTPRequestHandler):
 
 
 def run():
-    if len(sys.argv) != 1 or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise SystemExit("Run codex-decision-tree --demo in an interactive terminal.")
+    if sys.argv[1:] not in ([], ["map"]) or not (
+        sys.stdin.isatty() and sys.stdout.isatty()
+    ):
+        raise SystemExit(
+            "Run codex-decision-tree --demo [map] in an interactive terminal."
+        )
     if (ROOT / "dist/disabled").exists() or not (
         ROOT / "dist/deps/websockets"
     ).is_dir():
         raise SystemExit(
             "Enable the installed decision adapter before running the demo."
         )
-    window, person = scores()
+    validation = ROOT / "docs/validation"
+    with (validation / "predictions.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    window, person = scores(rows)
+    tour = None
+    if sys.argv[1:]:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from map_demo import MapTour
+
+        tour = MapTour(validation / "map.json", rows, window, person)
     with TemporaryDirectory(prefix="har-demo-", dir="/tmp") as tmp, ThreadingHTTPServer(
         ("127.0.0.1", 0), Replay
     ) as demo:
@@ -187,7 +204,7 @@ supports_websockets = false
 trust_level = "trusted"
 """
         )
-        demo.step, demo.pending = 0, None
+        demo.step, demo.pending, demo.tour = 0, None, tour
         demo.messages = [
             "Scripted UCI HAR demo · Start a fresh demo to replay the example.",
             "Scripted demo · Type train and press Enter to replay recorded UCI HAR scores. No model runs.",
@@ -210,7 +227,9 @@ trust_level = "trusted"
             env["CODEX_DECISIONS_CLI"] = str(Path(cli).absolute())
         try:
             return subprocess.run(
-                [ROOT / "bin/codex-decision-tree", START], cwd=project, env=env
+                [ROOT / "bin/codex-decision-tree", tour.start if tour else START],
+                cwd=project,
+                env=env,
             ).returncode
         finally:
             demo.shutdown()
