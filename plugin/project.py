@@ -95,6 +95,11 @@ class Project:
                 self.routes_by_id[trial.root].append((trial.name, trial.data["text"]))
         self.route_rows = min(3, max(map(len, self.routes_by_id.values()), default=0))
 
+    def available(self, node):
+        return node in self.graph.position or (
+            node in self.parts.items and self.parts.root(node) in self.graph.position
+        )
+
     def sync(self):
         self.panel.sync_graph()
         self.graph = self.panel.graph
@@ -123,9 +128,7 @@ class Project:
             self.menu = None
             self.panel.message = "Card changed. Open its actions again."
         self.order = None
-        self.picks = {
-            n: None for n in self.picks if self.parts.root(n) in self.graph.position
-        }
+        self.picks = {n: None for n in self.picks if self.available(n)}
         if self.number not in self.graph.position:
             self.inspect = False
             self.browsed = False
@@ -175,6 +178,15 @@ class Project:
         return len(self.graph.timeline) == 1 and not self.parts.items
 
     @property
+    def showing_details(self):
+        return self.inspect and not (
+            self.reading
+            or self.help
+            or self.panel.editing
+            or self.clear_seq is not None
+        )
+
+    @property
     def modal(self):
         return bool(
             self.panel.editing
@@ -206,11 +218,7 @@ class Project:
         except ValueError as exc:
             return self.panel.notice(str(exc))
         for node in nodes:
-            if (
-                node < 0
-                and node not in self.parts.items
-                or self.parts.root(node) not in self.graph.position
-            ):
+            if not self.available(node):
                 return self.panel.notice(f"{label(node)} unavailable · Check the graph")
         if focus:
             self.visit(nodes[0])
@@ -238,19 +246,24 @@ class Project:
     def workspace_lines(self, height, width, *, inline=False, split=False):
         ui = self.panel
         ui.caret = None
-        if not ui.captured:
+        captured = ui.captured
+        if not captured:
             self.canvas.hover = None
         self.sync()
-        if self.menu and ui.captured:
+        if captured and (self.menu or self.showing_details):
             self.bar = None
-            return self.action_lines(height, width)
+            return (
+                self.action_lines(height, width)
+                if self.menu
+                else self.inspector(height, width)
+            )
         opening = self.open_right
         lines = self.context_preview.workspace(
             self, max(1, height - 1), width, split=split
         )
         if opening:
             self.browsed = False
-        if ui.captured and height <= 2:
+        if captured and height <= 2:
             # A short split can leave room for a title but no map. Keep
             # both the focused card and the way back to chat visible.
             card = "No active decisions"
@@ -458,14 +471,13 @@ class Project:
         if key == "?" or self.help:
             self.help = not self.help
             return
-        if self.inspect:
-            if key in (ESC, "q", "\x03"):
-                self.inspect = False
-                return
-            if (page := scroll(key, self.page, self.page_size)) is not None:
-                self.page = page
-                return
         key = LIST.get(key, key)
+        if self.inspect and key not in (ENTER, TRANSCRIPT):
+            if key in (ESC, "q"):
+                self.inspect = False
+            elif (page := scroll(key, self.page, self.page_size)) is not None:
+                self.page = page
+            return
         if key == ENTER:
             if n is not None:
                 self.menu = Actions(self)
@@ -581,13 +593,13 @@ class Project:
             self.inspect = False
             self.select(n)
         elif action == "details":
-            self.timeline = False
             self.inspect = not self.inspect
             self.page = 0
         elif action == "zoom":
             self.timeline = self.inspect = False
             self.canvas.compact = not self.canvas.compact
         elif action == "scale":
+            self.inspect = False
             self.canvas.zoom()
             self.bar = self.drag = None
         elif action == "pixels":
@@ -622,18 +634,10 @@ class Project:
         elif action == "return":
             while self.trail:
                 previous, preview = self.trail.pop()
-                if previous in graph.position or (
-                    not self.timeline
-                    and previous in self.parts.items
-                    and self.parts.root(previous) in graph.position
-                ):
+                if self.available(previous) and (previous > 0 or not self.timeline):
                     if preview:
                         picks, browsed = preview
-                        if any(
-                            (p < 0 and p not in self.parts.items)
-                            or self.parts.root(p) not in graph.position
-                            for p in picks
-                        ):
+                        if not all(map(self.available, picks)):
                             continue
                         self.picks = dict.fromkeys(picks)
                     self.select(previous)
@@ -717,26 +721,27 @@ class Project:
                 result.append(" " * width)
         return result[:height]
 
-    def detail(self, height, width):
+    def card_info(self, height, width):
         ui, n = self.panel, self.number
         if n is None:
             return []
         if n in ui.held:
             lines = [(REVIEW, f"{tag(n)}   {ui.card_text(n)}")]
             lines.extend((DIM, s) for s in prose(ui.hold_hint(n), width))
-            return self.paginate(lines, height, width)
+            return lines
         row = self.board.rows[n]
         val = row["value"]
         group = " / ".join(val["group"])
         state = (
-            "REVIEW"
+            "Review"
             if row.get("needs_review")
-            else "PROCESSED" if processed(row) else "PENDING"
+            else "Processed" if processed(row) else ""
         )
-        manual = row.get("key_override") is not None
-        mark = "★ KEY" if is_key(row) else "DECISION"
-        source = "You" if manual else "Main"
-        title = pair(f"{tag(n)}   {mark} · {source}", state, width)
+        title = tag(n) + (" ★" if is_key(row) else "")
+        if val.get("title") and val["title"] != val["decision"]:
+            title += "  " + val["title"]
+        if state and width > len(state) + 5:
+            title = fit(title, width - len(state) - 1) + " " + state
         lines = [(GOLD if is_key(row) else ACCENT, title)]
         if group:
             lines.append((DIM, group))
@@ -745,29 +750,34 @@ class Project:
             for ref in ui.composer.intent_refs((n,)):
                 item = self.board.intents[ref]
                 scope = "Project" if item.get("project") else ids(item["nodes"])
-                lines.extend([("", ""), (TEAL, f"USER INTENT   I{ref:02} · {scope}")])
+                lines.extend([("", ""), (TEAL, f"User intent   I{ref:02} · {scope}")])
                 for text in plain(item["quote"]).splitlines():
                     lines.extend((TEXT, line) for line in prose(text, width))
-        affected = ui.affected(n)
-        for heading, value in (
-            ("WHY", val["reason"]),
-            ("IMPACT", val["impact"]),
-            ("DEPENDS ON", ids(self.graph.parents[n])),
-            ("AFFECTS", ids(affected)),
-            ("DERIVED FROM", ids(self.graph.origins[n])),
-            ("LED TO", ids(self.graph.derived.get(n, ()))),
-            ("RELATED", ids(self.graph.related(n))),
-        ):
+        for heading, value in (("Why", val["reason"]), ("Impact", val["impact"])):
             if value:
-                lines.extend(
-                    [("", ""), (PURPLE if heading == "RELATED" else TEAL, heading)]
-                )
+                lines.extend([("", ""), (TEAL, heading)])
                 lines.extend((TEXT, line) for line in prose(value, width))
-        if self.timeline and self.graph.key_path and height - len(lines) >= 5:
+        links = []
+        for heading, nodes in (
+            ("Depends on", self.graph.parents[n]),
+            ("Affects", ui.affected(n)),
+            ("Derived from", self.graph.origins[n]),
+            ("Led to", self.graph.derived.get(n, ())),
+            ("Related", self.graph.related(n)),
+        ):
+            if nodes:
+                shade = PURPLE if heading == "Related" else TEAL
+                links.extend(
+                    (shade, s) for s in prose(f"{heading:14}{ids(nodes)}", width)
+                )
+        if links:
+            lines.append(("", ""))
+            lines.extend(links)
+        if not self.inspect and self.graph.key_path and height - len(lines) >= 5:
             room = min(6, height - len(lines) - 2)
             keys = self.graph.key_path
             offset = max(0, min(len(keys) - room, bisect_left(keys, n) - room // 2))
-            lines.extend([("", ""), (GOLD, "KEY DECISIONS    ← →")])
+            lines.extend([("", ""), (GOLD, "Key decisions    ← →")])
             for other in keys[offset : offset + room]:
                 choice = ui.card_text(other)
                 lines.append(
@@ -776,9 +786,9 @@ class Project:
                         ("› " if other == n else "  ") + tag(other) + "  " + choice,
                     )
                 )
-        return self.paginate(lines, height, width)
+        return lines
 
-    def material(self, height, width):
+    def material(self, width):
         item = self.parts.items[self.node]
         lines = [
             (
@@ -794,18 +804,53 @@ class Project:
             lines.extend([("", ""), (TEAL, "MAIN")])
             for line in item["answer"].splitlines():
                 lines.extend((TEXT, s) for s in prose(line, width))
-        return self.paginate(lines, height, width)
+        return lines
 
-    def paginate(self, lines, height, width):
+    def detail(self, height, width):
+        lines = self.card_info(height, width)
         if len(lines) > height and height >= 3:
-            self.page_size = height - 1
-            self.page = min(self.page, len(lines) - self.page_size)
-            lines = lines[self.page : self.page + self.page_size] + [
-                (DIM, "↑↓ Scroll" if self.inspect else "View details for more")
-            ]
-        else:
-            self.page = 0
+            lines[height - 1] = (DIM, "View details for more")
         return [cell(style, s, width) for style, s in lines[:height]]
+
+    def inspector(self, height, width):
+        """Use one scroll position. A shorter column stays put at its end."""
+        context = self.panel.composer and self.board.enabled
+        right = min(72, width * 2 // 5) if context and width >= 100 else 0
+        left = width - right - 5 if right else width
+        card = self.material(left) if self.node < 0 else self.card_info(height, left)
+        entries = []
+        if context:
+            entries = list(self.context_preview.details(self, right or width))
+            if not right:
+                card.append(("", ""))
+                card.extend(entries)
+        room = self.page_size = max(1, height - 1)
+        total = max(len(card), len(entries))
+        self.page = min(self.page, max(0, total - room))
+
+        def column(rows, cols):
+            start = min(self.page, max(0, len(rows) - room))
+            out = [
+                cell(style, text, cols) for style, text in rows[start : start + room]
+            ]
+            return out + [" " * cols] * (room - len(out))
+
+        out = column(card, left)
+        if right:
+            out = [
+                a + RULE + "  │  " + RESET + b
+                for a, b in zip(out, column(entries, right))
+            ]
+        hint = "  Enter Actions    Esc Back" if width >= 27 else "Enter  Esc"
+        status = self.work_caption()
+        if total > room:
+            hint = self.hints(width, "↑↓ Scroll", "Actions", "Back")
+            position = f"{self.page + 1}–{self.page + room} / {total}  "
+            status = (
+                status + position if len(hint + status + position) < width else position
+            )
+        out.append(cell(ACCENT, pair(hint, status, width), width))
+        return out[-height:]
 
     def reading_lines(self, width):
         """Full choices in one scroll, with attachments beneath their root."""
@@ -905,12 +950,16 @@ class Project:
             return f" ↑↓  Enter {action}  Esc"
         return f"Enter {action}" if width >= len(action) + 6 else "↑↓ Enter Esc"
 
-    def action_lines(self, height, width):
+    def work_caption(self):
         ui = self.panel
-        work = ""
         if ui.composer and (caption := ui.composer.caption):
             scope = "Working" if ui.bridge.native else "Chat only"
-            work = f"{scope} · {caption}  "
+            return f"{scope} · {caption}  "
+        return ""
+
+    def action_lines(self, height, width):
+        ui = self.panel
+        work = self.work_caption()
         room = max(0, height - 1)
         if local := self.neighbors:
             body = local.render(self, self.menu, room, width, work)
@@ -939,6 +988,8 @@ class Project:
             return self.action_lines(height, width)
         if self.reading:
             return self.read_all(height, width)
+        if self.showing_details:
+            return self.inspector(height, width)
         graph = self.graph
         overview = self.canvas.overview and not self.modal and bool(graph.timeline)
         out = []
@@ -1081,10 +1132,6 @@ class Project:
                     )
                 )
                 footer.append((ACCENT, f"  Enter {action}   Esc Back"))
-            elif self.inspect:
-                footer.append(
-                    (ACCENT, self.hints(width, "↑↓ Scroll", "Actions", "Back"))
-                )
             else:
                 move = "↑↓ Move   ←→ Key" if self.timeline else "↑↓←→ Move"
                 footer.append((ACCENT, self.hints(width, move, "Actions", "Chat")))
@@ -1098,15 +1145,8 @@ class Project:
             footer.insert(
                 0, (TEAL, "  Main will organize existing choices on the next turn.")
             )
-        if ui.composer and ui.composer.caption and height >= 13 and not ui.editing:
-            footer.insert(
-                0,
-                (
-                    TEAL,
-                    ("  Working · " if ui.bridge.native else "  Chat only · ")
-                    + ui.composer.caption,
-                ),
-            )
+        if height >= 13 and not ui.editing and (work := self.work_caption()):
+            footer.insert(0, (TEAL, "  " + work.rstrip()))
         if self.picks and height >= 13 and not ui.editing:
             selected = "  ".join(label(n) for n in self.picks)
             footer.insert(
@@ -1122,19 +1162,13 @@ class Project:
             size
             and ui.composer
             and self.board.enabled
-            and not (
-                self.inspect or self.help or ui.editing or self.clear_seq is not None
-            )
+            and not (self.help or ui.editing or self.clear_seq is not None)
         )
         available = height - len(out) - len(footer) - 1
         side = show_context and not self.timeline and width >= 112 and available >= 13
         map_width = width - min(42, max(34, width // 4)) - 5 if side else width
         browsing = size and not (
-            self.timeline
-            or self.inspect
-            or self.help
-            or ui.editing
-            or self.clear_seq is not None
+            self.timeline or self.help or ui.editing or self.clear_seq is not None
         )
         if overview:
             map_width = self.context_preview.map_width(width)
@@ -1162,7 +1196,7 @@ class Project:
             out = []
             footer = footer[-height:]
         room = height - len(out) - len(footer) - 1
-        if not self.inspect and not self.help:
+        if not self.help:
             self.visible_rows = max(
                 1, room // (2 if self.timeline else 3 if self.canvas.compact else 5)
             )
@@ -1193,35 +1227,19 @@ class Project:
             )[:room]:
                 line(TEAL if entry.isupper() else TEXT, "  " + entry)
         elif size and room > 0 and not self.timeline:
-            # An editor or inspector can temporarily use the full terminal.
+            # An editor can temporarily use the full terminal.
             # Its different viewport must not scroll the map behind it.
             canvas = self.canvas if browsing else copy(self.canvas)
-            info = self.material if self.node < 0 else self.detail
-            if self.inspect and width < 92:
-                out.extend(info(room, width))
-            elif side:
+            if side:
                 right = min(42, max(34, width // 4))
                 left = width - right - 5
                 drawing = canvas.arrange(self, room, left)
                 preview = self.context_preview.render(self, room, right)
                 for strip, entry in zip(drawing, preview):
                     out.append(strip + RULE + "  │  " + RESET + entry)
-            elif self.inspect:
-                right = min(58, width * 2 // 5)
-                left = width - right - 5
-                drawing = canvas.arrange(self, room, left)
-                notes = info(room, right)
-                for i, strip in enumerate(drawing):
-                    out.append(
-                        strip
-                        + RULE
-                        + "  │  "
-                        + RESET
-                        + (notes[i] if i < len(notes) else " " * right)
-                    )
             else:
                 out.extend(canvas.arrange(self, room, width))
-            if not self.inspect and height >= 11 and width >= 52:
+            if height >= 11 and width >= 52:
                 start, _, shown, _ = canvas.viewport
                 total = canvas.layout.width
                 if shown < total:

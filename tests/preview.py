@@ -1,5 +1,6 @@
 """Graph legibility and read-only planning with a temporary thread."""
 
+import json
 import re
 import sys
 import unittest
@@ -956,6 +957,8 @@ class GraphPreview(unittest.TestCase):
             c.finish(str(i), True)
         opts = dict(assistant_turns=[], complete_window=True)
         first = c.project("now", 128000, 2, **opts)
+        first_bytes = c.cache.encoded
+        self.assertEqual(json.loads(first_bytes), dict(first, protocol=1))
         with patch.object(c, "plan", side_effect=AssertionError("second plan")):
             self.assertIn("Replies  3 recalled", self.screen())
             read = first["context"]["reply_cursor"]
@@ -965,6 +968,10 @@ class GraphPreview(unittest.TestCase):
             self.assertIn("4 more replies on request", self.screen())
             next_request = c.project("now", 128000, 2, **opts)
             self.assertEqual(len(next_request["recalled"]), 7)
+            self.assertEqual(
+                json.loads(c.cache.encoded), dict(next_request, protocol=1)
+            )
+            self.assertIsNot(c.cache.encoded, first_bytes)
             screen = self.screen()
             self.assertIn("Replies  7 recalled", screen)
             self.assertNotIn("more replies on request", screen)

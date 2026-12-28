@@ -237,18 +237,18 @@ class Terminal:
                 self.present(menu, b"")
             return
         if self.panel.fullscreen:
-            # Keep the numbered actions in the existing graph area when
-            # they fit. No alternate screen, pending chat buffer or resize.
+            # Keep actions and details above chat when they fit.
             view = self.panel.project
-            inline_menu = (
+            inline = (
                 self.panel.workspace
-                and view.menu
+                and (view.menu or view.showing_details)
                 and not self.panel.dialog
                 and not self.project_size
                 and width >= 67
+                and height >= 20
                 and self.viewport.top >= 10
             )
-            if not inline_menu:
+            if not inline:
                 self.draw_project(height, width)
                 return
         if self.project_size:
@@ -915,7 +915,7 @@ class Terminal:
             return
         if self.hint:
             self.panel.notice("")
-        if self.panel.workspace and self.panel.bridge.native_prompt:
+        if self.panel.native_input:
             self.send(raw)
             return
         if self.panel.board and self.command and self.completion.handle(self, key):
@@ -935,7 +935,7 @@ class Terminal:
             ):
                 self.submit_command(arg.upper())
                 return
-        if self.panel.workspace and not self.native_cursor and not self.mask:
+        if not self.native_cursor and not self.mask and self.panel.workspace:
             # Native pickers (e.g. /model) hide the composer cursor.
             self.send(raw)
             return

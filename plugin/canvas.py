@@ -433,6 +433,15 @@ class Canvas:
     def measure(self, view, viewport, h, card, limit=5):
         """Share spare height among the longest rows, never just the active card."""
         _, oy, columns, rows = viewport
+        shape = self.token, h, card, self.compact, limit, columns, rows
+        key = shape, viewport
+        if key == self.measure_key:
+            return
+        # Reuse only the overlap of two equal-sized views on the same graph.
+        # Dropping a card also drops its wrapping and highlight variants.
+        previous = (
+            self.cards if self.measure_key and self.measure_key[0] == shape else {}
+        )
         # On a scrolling surface the height of a row cannot depend on
         # which prose happens to be visible at the moment.
         scrolling = columns < self.layout.width or rows < self.layout.height
@@ -443,6 +452,9 @@ class Canvas:
         self.cards = {}
         consequences = heights.copy()
         for node in self.layout.visible(self.column_ids, oy, rows):
+            if node in previous:
+                self.cards[node] = previous[node]
+                continue
             i, j = self.layout.pos[node]
             text = self.body(view, node)
             lines = [] if self.compact else preview(text, max(2, card - 4), limit)
@@ -460,7 +472,7 @@ class Canvas:
                 effect = view.board.rows[node]["value"].get("impact")
                 if effect:
                     impact = preview("Impact  " + effect, max(2, card - 4), 2)
-            self.cards[node] = i, j, text, lines, impact
+            self.cards[node] = i, j, text, lines, impact, {}
             if lines and not scrolling:
                 desired[j] = max(desired[j], 2 + min(limit, len(lines) + extra))
                 consequences[j] = max(
@@ -480,6 +492,7 @@ class Canvas:
         for j, height in heights.items():
             self.bands[j] = (y, y + height // 2, y + height)
             y += height + gap
+        self.measure_key = key
 
     def prepare(self, view, w, *, workspace=False):
         token = self.layout_key(view)
@@ -678,11 +691,7 @@ class Canvas:
             # Keep a lone card near the title.
             x0 = min(3, x0) if workspace else 0
         self.viewport = (ox, oy, columns, rows)
-        limit = 8 if workspace else 5
-        measure_key = self.token, self.viewport, h, card, self.compact, limit
-        if self.measure_key != measure_key:
-            self.measure(view, self.viewport, h, card, limit)
-            self.measure_key = measure_key
+        self.measure(view, self.viewport, h, card, 8 if workspace else 5)
         grid = defaultdict(list)
 
         def left(i):
@@ -692,7 +701,7 @@ class Canvas:
         if view.panel.editing and view.panel.action == "Edit":
             view.panel.affected(view.number)
             preview = view.panel.preview_set
-        for node, (i, j, text, wrapped, impact) in self.cards.items():
+        for node, (i, j, text, wrapped, impact, painted) in self.cards.items():
             top, _, bottom = self.bands[j]
             active = n == node
             key = node in view.graph.keys
@@ -736,26 +745,29 @@ class Canvas:
             ref = node > 0 and (
                 view.graph.references[node] or view.graph.backlinks.get(node)
             )
-            content = card_lines(
-                node,
-                symbol,
-                status or " ",
-                caption,
-                text,
-                shade,
-                active,
-                key
-                or active
-                or node in layout.sources
-                or (node > 0 and node not in view.graph.standalone),
-                card,
-                bottom - top,
-                ref,
-                wrapped,
-                impact,
-                view.graph.parents.get(node, ()),
-                view.graph.origins.get(node, ()),
-            )
+            style = symbol, status, shade, active
+            content = painted.get(style)
+            if content is None:
+                content = painted[style] = card_lines(
+                    node,
+                    symbol,
+                    status or " ",
+                    caption,
+                    text,
+                    shade,
+                    active,
+                    key
+                    or active
+                    or node in layout.sources
+                    or (node > 0 and node not in view.graph.standalone),
+                    card,
+                    bottom - top,
+                    ref,
+                    wrapped,
+                    impact,
+                    view.graph.parents.get(node, ()),
+                    view.graph.origins.get(node, ()),
+                )
             for offset, line in enumerate(content):
                 y = top + offset
                 if 0 <= y < h:

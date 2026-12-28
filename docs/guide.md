@@ -168,6 +168,10 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 **Working** identifies the saved position. **Preview** shows which cards your next instruction would use after you navigate, including cards selected to combine. **+** and **−** show which decision IDs would enter or leave the current selection. Browsing makes no model call and leaves the working position unchanged.
 
+On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
+
+Use **Enter → Explore project → View details** to see the full list in request order. When space allows, details open above chat. Wide terminals show the card and the list side by side. On narrower screens, scroll down past the card. **Esc** returns to the same position and selection.
+
 **Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
 
 **Withdrawn  I01 · D01** means you dropped rule I01 on D01. If a feature audit still uses the same rule, selecting both paths shows the withdrawal alongside the rule for the audit. **Details on request** means Main can read the missing wording or older withdrawals. **Withdrawals on request** means the active rules left too little space for even one notice. [See what reaches Main after a restart](validation/README.md#drop-a-cutoff-on-one-branch).

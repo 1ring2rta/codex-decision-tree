@@ -217,6 +217,8 @@ class Neighborhood:
             title = f"  {name}   {label(n)}   " if cols >= 36 else f" {label(n)}  "
             if cols - len(work) - len(title) < 12:
                 work = ""
+            if work:
+                work = "  " + work
             width = max(0, cols - len(work) - len(title))
             limit = 2 if height >= 16 else 1
             rows = (

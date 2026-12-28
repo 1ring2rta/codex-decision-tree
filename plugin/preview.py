@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import islice
 import sqlite3
 from weakref import ref
 
@@ -21,6 +22,8 @@ from panel import (
     pair,
     prose,
 )
+
+BRIEF_CHOICES = 6
 
 
 def empty_rows(view, width):
@@ -67,6 +70,7 @@ def patch_notice(paths):
 @dataclass(frozen=True)
 class Summary:
     items: list
+    highlights: list
     notices: list
     rules: tuple
     omitted_rules: int
@@ -218,6 +222,8 @@ class ContextPreview:
         roots = {view.parts.root(n) for n in self.nodes}
         entries, review, details, unavailable = [], [], [], []
         visible = inline_nodes(data)
+        previous = set(self.baseline) if not self.active else set()
+        selected, blocked, added, rest = [], [], [], []
         blockers = {
             view.parts.root(work): causes
             for work, causes in plan.selection.work_blockers.items()
@@ -259,6 +265,14 @@ class ContextPreview:
             entries.append(
                 (shade, ("● " if n in roots else "↳ ") + label(n) + "  " + text)
             )
+            if n in roots:
+                selected.append(entries[-1])
+            elif status in ("needs_review", "unavailable"):
+                blocked.append(entries[-1])
+            elif previous and n not in previous:
+                added.append(entries[-1])
+            else:
+                rest.append(entries[-1])
         notices = []
         if unavailable:
             notices.append("Unavailable here  " + names(unavailable, 20, format_id=str))
@@ -347,6 +361,7 @@ class ContextPreview:
         excerpts = [targets[turn] for turn, _ in plan.recalled if turn in targets]
         return Summary(
             entries,
+            (selected + blocked + added + rest)[:BRIEF_CHOICES],
             notices,
             rules,
             data.get("omitted_intent_count", 0),
@@ -379,6 +394,23 @@ class ContextPreview:
         text = " · ".join(f"{n}{suffix}" for n, suffix in counts if n)
         prefix = "Replies  " if self.complete else "Index ≈ "
         return prefix + text if text else ""
+
+    def details(self, view, width):
+        """List the planned input in order, without opening pages or reading replies."""
+        self.update(view, workspace=view.panel.workspace)
+        s = self.summary
+        title = "Main input" if self.active else "Preview"
+        yield TEAL, pair(title, s.count, width)
+        if len(self.nodes) > 1 or self.nodes != (view.node,):
+            yield SKY, names(self.nodes, width, " + ")
+        for style, text in s.items:
+            yield from ((style, row) for row in prose(text, width))
+        if s.missing:
+            yield DIM, f"{s.missing} more on request"
+        if s.rules or s.omitted_rules:
+            yield SKY, s.rule_line(width)
+        if history := self.reply_line():
+            yield from ((TEAL, row) for row in prose(history, width))
 
     def relations(self, view, width, node=None):
         node = node or view.node
@@ -450,11 +482,17 @@ class ContextPreview:
             max(0, height - len(out) - history_height - 2),
         )
         room = max(1, height - len(out) - history_height - notice_count)
-        show = room if len(self.summary.items) <= room else max(1, room - 1)
-        for style, text in self.summary.items[:show]:
+        # Keep the full packet order in View details. A taller map should
+        # reveal the applicable user wording before distant prerequisites.
+        items = self.summary.items
+        if len(items) > BRIEF_CHOICES and rules and notice_count and room > 3:
+            room = max(3, room - 2 - bool(omitted))
+        short = len(items) > min(room, BRIEF_CHOICES)
+        rows = self.summary.highlights[: max(1, room - 1)] if short else items
+        for style, text in rows:
             line(style, text)
-        if len(self.summary.items) > show and room > 1:
-            line(DIM, f"  +{len(self.summary.items)-show} more")
+        if short and room > 1:
+            line(DIM, f"  +{len(items)-len(rows)} more · View details")
         # Only spend otherwise blank rows. Keep card and history space stable.
         spare = max(0, height - len(out) - history_height - notice_count)
         if show_rules and notice_count:
@@ -469,10 +507,22 @@ class ContextPreview:
                         else f"{shown} of {len(rules)}"
                     )
                 line(SKY, "User rules", count)
-                for _, scope, quote in rules[:shown]:
+                budget = spare - bool(omitted)
+                for i, (_, scope, quote) in enumerate(rules[:shown]):
                     if len(scope) > width - 10:
                         scope = names(scope.split("+"), width - 10, "+", format_id=str)
-                    line(TEXT, f"{scope}  {quote}")
+                    text = f"{scope}  {quote}"
+                    limit = min(3, budget - (shown - i - 1))
+                    lines = (
+                        excerpt(
+                            list(islice(prose(text, width), limit + 1)), width, limit
+                        )
+                        if limit > 1
+                        else [text]
+                    )
+                    for row in lines:
+                        line(TEXT, row)
+                    budget -= len(lines)
                 if omitted:
                     line(DIM, f"{shown} shown · {omitted} more on request")
             else:
@@ -583,7 +633,7 @@ class ContextPreview:
             self.update(view, workspace=True)
             history = self.reply_line()
             title = "Context" if self.active else "Preview"
-            brief = self.summary.missing or len(self.summary.items) > 6
+            brief = self.summary.missing or len(self.summary.items) > BRIEF_CHOICES
             if brief:
                 count = self.summary.count
                 room = width - len(title) - len(count) - len(history) - 8

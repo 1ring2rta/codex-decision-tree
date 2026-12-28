@@ -11,6 +11,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
+from keys import END, HOME
 from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
@@ -1231,6 +1232,209 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertIn("Connections", self.screen(12, 79).splitlines()[0])
             ui.key(ESC)
             v.act("scale")
+
+    def long_path(self):
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Choice {n} for the report.",
+                        reason="Compare reports",
+                        impact="Scoring",
+                        depends_on=list(range(1, 11)) if n == 11 else [],
+                    )
+                    for n in range(1, 12)
+                ]
+            )
+        )
+        self.composer.use([11])
+        self.screen(12, 79)
+        self.ui.focus = True
+
+    def test_long_path_highlights_changes_but_details_follow_the_request(self):
+        self.long_path()
+        v, b, c = self.view, self.board, self.composer
+        text = "Keep a separate row for each reporting period."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=text, nodes=[1])]),
+            turn="seed",
+            texts=(text,),
+        )
+        # D10 is the last prerequisite in the packet, newly visible here.
+        c.use(range(1, 9))
+        v.select(11)
+        state = (c.work, v.prompt_selection(), b.seq, c.basis)
+        column = self.screen(40, 168)
+        self.assertIn("11 decisions", column)
+        self.assertIn("● D11", column)
+        self.assertIn("↳ D10", column)
+        self.assertIn("+5 more · View details", column)
+        self.assertNotIn("↳ D08", column)
+        self.assertIn("reporting period.", column)
+        self.ui.key(ENTER)
+        self.choose_action("Explore project")
+        self.choose_action("View details")
+        detail = ANSI.sub("", "\n".join(v.render(64, 86)))
+        self.assertEqual(
+            re.findall(r"[●↳] (D\d+)", detail),
+            ["D11", *(f"D{i:02d}" for i in range(1, 11))],
+        )
+        self.assertEqual(detail.count(text), 1)
+        self.ui.key(ESC)
+        self.assertEqual((c.work, v.prompt_selection(), b.seq, c.basis), state)
+        self.assertFalse(self.ui.bridge.writer)
+
+    def test_details_reuse_the_split_and_scroll_both_columns_to_the_end(self):
+        self.long_path()
+        v = self.view
+        for cols in (67, 99, 100, 164):
+            for overview in (False, True):
+                if v.canvas.overview != overview:
+                    v.act("scale")
+                before = self.screen(10, cols)
+                v.act("details")
+                with patch.object(v.canvas, "arrange", side_effect=AssertionError):
+                    top = self.screen(10, cols)
+                    self.assertIn("Choice 11 for the report.", top)
+                    self.assertIn("↑↓ Scroll", top)
+                    self.assertNotIn("PENDING", top)
+                    self.assertEqual("● D11" in top, cols >= 100)
+                    self.assertIsNone(v.bar)
+                    self.ui.key(END)
+                    end = self.screen(10, cols)
+                    self.assertIn("↳ D10", end)
+                    self.ui.key(HOME)
+                    self.assertEqual(self.screen(10, cols), top)
+                self.ui.key(ESC)
+                self.assertEqual(self.screen(10, cols), before)
+        v.act("timeline")
+        v.act("details")
+        self.ui.key(ESC)
+        self.assertTrue(v.timeline)
+
+    def test_clear_drops_a_selected_note_even_when_the_request_refreshes_first(self):
+        self.fork()
+        v, b, c = self.view, self.board, self.composer
+        note = self.ui.parts.add(2, b.rows[2], "Read the earlier report.")
+        c.use([note])
+        v.select(3)
+        v.picks = {note: None}
+        self.ui.focus = True
+        self.screen(21, 150)
+        v.act("details")
+        b.clear(b.seq)
+        b.refresh()
+        c.parts.refresh()
+        empty = self.screen(21, 150)
+        self.assertIn("No active decisions", empty)
+        self.assertFalse(v.picks or v.inspect or v.prompt_selection())
+        v.undo()
+        self.screen(21, 150)
+        self.assertTrue(v.available(note))
+        self.assertFalse(v.picks)
+
+    def test_repeated_frames_avoid_rewrapping_and_forget_replaced_cards(self):
+        self.fork()
+        v, b = self.view, self.board
+        first = self.screen(36, 185)
+        with patch("canvas.card_lines", side_effect=AssertionError):
+            self.assertEqual(first, self.screen(36, 185))
+        v.select(2)
+        self.screen(36, 185)
+        v.select(3)
+        v.picks = {2: None}
+        self.assertIn("◆ D02", self.screen(36, 185))
+        v.picks.clear()
+        self.assertNotIn("◆ D02", self.screen(36, 185))
+        b.correct(b.rows[2], "Fit a ranker instead.")
+        changed = self.screen(36, 185)
+        self.assertIn("Fit a ranker instead.", changed)
+        self.assertNotIn("Fit a classifier.", changed)
+        for h, w in ((12, 79), (36, 185)):
+            expected = self.screen(h, w)
+            v.canvas.measure_key = None
+            self.assertEqual(self.screen(h, w), expected)
+
+    def test_only_entering_cards_need_wrapping_during_a_pan(self):
+        import canvas
+
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Choice {n}",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[n - 1] if n > 1 else [],
+                    )
+                    for n in range(1, 10)
+                ]
+            )
+        )
+        self.ui.focus = True
+        v = self.view
+        v.select(9)
+        self.screen(12, 79)
+        with patch("canvas.preview", wraps=canvas.preview) as wrap:
+            v.select(7)
+            warm = self.screen(12, 79)
+            self.assertEqual(set(v.canvas.cards), {7, 8})
+            self.assertEqual(
+                [call.args[0] for call in wrap.call_args_list], ["Choice 7"]
+            )
+        v.canvas.measure_key = None
+        self.assertEqual(warm, self.screen(12, 79))
+
+    def test_connection_header_separates_work_from_a_full_line_of_text(self):
+        self.fork()
+        v = self.view
+        self.ui.focus = True
+        v.select(2)
+        self.ui.key(ENTER)
+        v.menu.text = "汉" * 200
+        for cols in (74, 121, 184, 207):
+            head = self.screen(24, cols).splitlines()[0]
+            self.assertIn("  Working · D03 + D04", head)
+
+    def test_review_and_selection_outrank_ordinary_prerequisites(self):
+        self.long_path()
+        v, b = self.view, self.board
+        b.change(b.rows[10], needs_review=True)
+        v.select(11)
+        v.picks = {8: None}
+        panel = self.screen(34, 164)
+        self.assertIn("● D11", panel)
+        self.assertIn("● D08", panel)
+        self.assertIn("↳ D10  Review", panel)
+        self.assertNotIn("↳ D07", panel)
+        self.assertIn("10 of 11 decisions", panel)
+        self.assertIn("1 decision on request", panel)
+        self.assertNotIn("↳ D10  Choice 10", panel)
+        v.act("details")
+        rows = ANSI.sub("", "\n".join(v.render(70, 84)))
+        self.assertIn("↳ D10  Review", rows)
+        self.assertNotIn("Choice 10", rows)
+
+    def test_details_keep_unseen_material_and_omitted_decisions_out(self):
+        self.long_path()
+        v, c, ui = self.view, self.composer, self.ui
+        note = ui.parts.add(11, self.board.rows[11], "Check the final report.")
+        c.use([note])
+        v.select(note)
+        active = c.project("work", 8192, assistant_turns=[], complete_window=True)
+        plan = active["context"]
+        visible = [r["id"] for r in plan["choices"]]
+        self.assertGreater(plan["omitted_count"], 0)
+        request, pages = c.cache, c.native_pages
+        v.act("details")
+        with patch.object(c, "plan", side_effect=AssertionError):
+            detail = ANSI.sub("", "\n".join(v.render(64, 86)))
+        self.assertEqual(re.findall(r"[●↳] (D\d+)", detail), visible)
+        self.assertIn(f"{plan['omitted_count']} more on request", detail)
+        self.assertNotIn("cursor", detail)
+        self.assertIs(c.cache, request)
+        self.assertIs(c.native_pages, pages)
+        self.assertEqual(v.prompt_selection(), (note,))
 
     def test_isolated_card_offers_actions_until_an_attachment_connects_it(self):
         b, ui, v = self.board, self.ui, self.view

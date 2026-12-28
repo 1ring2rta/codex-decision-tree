@@ -413,7 +413,8 @@ class Bridge:
             self.forget_inputs()
             self.composer.history_version += 1
             self.composer.parts.refresh()
-            self.ui.parts.refresh()
+            if self.ui.parts is not self.composer.parts:
+                self.ui.parts.refresh()
             if turns is None:
                 self.ui.notice("Rewind · Only the edited turn could be verified")
             else:
@@ -1013,25 +1014,34 @@ class Bridge:
                             assistant_turns=turns,
                             complete_window=data.get("assistant_turns_complete"),
                         )
-                        plan = dict(plan, protocol=1)
                         request = self.composer.cache
+                        # Adapt a copy only for window-specific receipts or
+                        # legacy labels. Keep the shared projection intact.
+                        receipts = data.get("portable") if plan.get("context") else None
+                        legacy = turns is None and "reply_nodes" in plan
+                        if receipts or legacy:
+                            plan = dict(plan, protocol=1)
                         # Earlier protocol-1 hosts filter pairs by the real
                         # turn ID. Keep that check and carry the labels in
                         # the text field only on this legacy connection.
-                        if turns is None and (nodes := plan.pop("reply_nodes", None)):
+                        if legacy and (nodes := plan.pop("reply_nodes")):
                             plan["recalled"] = [
                                 [turn, "[" + " ".join(nodes[turn]) + "]\n" + text]
                                 for turn, text in plan["recalled"]
                             ]
-                        if data.get("portable") and plan.get("context"):
+                        if receipts:
                             plan["replace_portable"] = self.composer.replaced_inputs(
-                                data["portable"]
+                                receipts
                             )
                         if self.ui.project and request is not previous:
                             self.ui.repaint()
             except ERRORS:
+                plan, request = {}, None
                 self.ui.notice("Context unavailable · Using full history")
-            writer.write(encode(plan))
+            if request is not None and plan is request.packet:
+                writer.write(request.encoded)
+            else:
+                writer.write(encode(plan))
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
                 # and cache invalidations do not replace a delivered basis.

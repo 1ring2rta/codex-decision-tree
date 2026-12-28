@@ -233,6 +233,57 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.open()
         self.assertFalse(self.b.composer.replaced_inputs([tag]))
 
+    async def test_repeat_requests_reuse_bytes_until_the_window_or_graph_changes(self):
+        self.fixture()
+        self.b.native = True
+        c = self.b.composer
+        index = dict(assistant_turns=[], assistant_turns_complete=True)
+        first = await self.native_request("next", **index)
+        sent = c.cache
+        self.assertEqual(sent.encoded, encode(first))
+        with (
+            patch("compose.packed", side_effect=AssertionError),
+            patch("bridge.encode", side_effect=AssertionError),
+        ):
+            self.assertEqual(await self.native_request("next", **index), first)
+        # A portable tag may move while the decision packet stays identical.
+        replacement = await self.native_request("next", **index, portable=["other"])
+        self.assertEqual(replacement, dict(first, replace_portable=[]))
+        self.assertIs(c.cache, sent)
+        self.assertEqual(await self.native_request("next", **index), first)
+        await self.native_request("next", **dict(index, assistant_turns=[None]))
+        self.assertIsNot(c.cache, sent)
+        board = Board(self.home, self.ui.board.thread)
+        board.correct(board.rows[2], "Keep one fold aside.")
+        updated = await self.native_request("next", **index)
+        self.assertNotEqual(updated, first)
+        self.assertIn("Keep one fold aside.", str(updated))
+        self.assertNotIn("Train on full folds", str(updated))
+
+    async def test_material_is_shared_only_with_the_open_thread(self):
+        self.fixture()
+        self.b.native = True
+        b, c, ui = self.b.board, self.b.composer, self.ui
+        card = ui.parts.add(2, b.rows[2], "What should we check?", state="sent")
+        c.use([card])
+        self.assertIs(ui.parts, c.parts)
+        first = await self.native_request("next", assistant_turns=[])
+        self.assertNotIn("answer", first["context"]["material"][0])
+        ui.parts.finish(card, "done", "Check the group split.")
+        self.assertIsNone(c.projected_work((card,), ui.parts))
+        second = await self.native_request("next", assistant_turns=[])
+        self.assertIn("Check the group split.", str(second))
+        self.assertIsNotNone(c.projected_work((card,), ui.parts))
+        detached = Composer(b)
+        self.assertIsNone(c.projected_work((card,), detached.parts))
+        self.open()
+        self.assertIsNot(ui.parts, c.parts)
+        self.assertFalse(ui.parts.items)
+        self.assertIs(ui.parts, self.b.composer.parts)
+        self.assertNotIn(
+            "Check the group split.", str(await self.native_request("new"))
+        )
+
     async def test_older_hosts_keep_turn_identity_and_get_inline_node_ids(self):
         self.fixture()
         c = self.ui.composer
@@ -2098,6 +2149,19 @@ class Input(unittest.IsolatedAsyncioTestCase):
         t.handle(ESC)
         t.send.assert_called_with(ESC)
 
+    async def test_ordinary_typing_does_not_poll_the_tracking_file(self):
+        self.fixture()
+        t = self.term
+        keys = ["a", "字", LEFT, "e", RIGHT, "\x7f", "\033[200~paste\033[201~"]
+        with patch.object(Path, "is_file", side_effect=AssertionError):
+            for key in keys:
+                t.keys = key
+                t.consume()
+        self.assertEqual([call.args[0] for call in t.send.call_args_list], keys)
+        self.assertTrue(self.ui.workspace)
+        self.ui.board.flag.unlink()
+        self.assertFalse(self.ui.workspace)
+
     async def test_short_action_menu_keeps_the_composer_and_viewport(self):
         self.open()
         t = self.term
@@ -2124,6 +2188,39 @@ class Input(unittest.IsolatedAsyncioTestCase):
             full.assert_not_called()
             t.send.assert_not_called()
             self.assertFalse(self.ui.captured)
+
+    async def test_details_leave_chat_running_and_do_not_move_the_graph(self):
+        self.fixture()
+        t, v = self.term, self.ui.project
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcgetwinsize", return_value=(24, 80)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "draw_project") as full,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.focus_graph()
+            t.draw()
+            before = t.paint, v.canvas.viewport, v.prompt_selection()
+            v.act("details")
+            t.draw()
+            self.assertIn(b"Keep all original labels", t.paint)
+            emit.reset_mock()
+            t.relay_output(b"Streaming reply")
+            self.assertTrue(
+                any(b"Streaming reply" in call.args[1] for call in emit.call_args_list)
+            )
+            for key in (END, LEFT, RIGHT, ENTER, ESC, HOME, ESC):
+                t.handle(key)
+                t.draw()
+            self.assertEqual((t.paint, v.canvas.viewport, v.prompt_selection()), before)
+            self.assertTrue(self.ui.captured)
+            self.assertFalse(v.inspect)
+            self.assertEqual(self.ui.composer.work, (2,))
+            resize.assert_called_once_with(10, (12, 80))
+            full.assert_not_called()
+            t.send.assert_not_called()
 
     async def test_reply_counts_repaint_only_the_inspector(self):
         self.fixture()

@@ -48,7 +48,7 @@ The map updates in place. **Nodes only** keeps the same positions and inspector.
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 
-Your next prompt uses the selected decisions, their prerequisites and the instructions that still apply. Open **Context** to inspect them. The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
+Your next prompt uses the selected decisions, their prerequisites and the instructions that still apply. **Context** shows the highlights. Choose **Enter → Explore project → View details** for the full list. The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 
 <details>
 <summary>How Codex picks up the work</summary>

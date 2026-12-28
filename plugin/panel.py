@@ -131,7 +131,13 @@ class Panel:
         self.board = board
         self.held = set()
         self.stock_requested = False
-        self.parts = Components(board) if board else None
+        # One material index per open thread. The graph and composer must
+        # see the same completed answers, including local edits and rewinds.
+        composer = self.composer
+        if composer and composer.board is board:
+            self.parts = composer.parts
+        else:
+            self.parts = Components(board) if board else None
         self.last_node = None
         self.action = "Edit"
         self.visible = bool(board and board.tracking_requested)
@@ -172,23 +178,26 @@ class Panel:
 
     @property
     def native_input(self):
-        return self.side_open or (self.workspace and self.bridge.native_prompt)
+        return self.side_open or bool(
+            self.bridge and self.bridge.native_prompt and self.workspace
+        )
 
     @property
     def captured(self):
         """The native editor owns input until the user focuses the graph."""
-        if self.native_input:
-            return False
-        if self.workspace:
-            return self.focus or self.project.modal
-        return self.focus
+        # Typing in chat needs no filesystem check. Only a modal without
+        # focus depends on the thread's persistent workspace flag.
+        return bool(
+            (self.focus or (self.project and self.project.modal and self.workspace))
+            and not self.native_input
+        )
 
     @property
     def fullscreen(self):
         return bool(
             self.project
             and self.captured
-            and (not self.workspace or self.project.modal)
+            and (self.project.modal or not self.workspace)
         )
 
     def open_project(self):

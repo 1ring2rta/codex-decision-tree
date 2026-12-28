@@ -574,7 +574,11 @@ class Actions:
             (
                 "details",
                 "Close details" if view.inspect else "View details",
-                "Return to the map." if view.inspect else "Read this card in full.",
+                (
+                    "Return to the previous view."
+                    if view.inspect
+                    else "Read the card and its input list."
+                ),
             ),
         ]
         if (

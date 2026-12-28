@@ -3,7 +3,7 @@
 from collections import deque
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, cached_property
 import json
 import hashlib
 import sqlite3
@@ -174,7 +174,7 @@ class Projection:
         return plan
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class NativeRequest:
     key: tuple
     plan: dict
@@ -184,6 +184,16 @@ class NativeRequest:
     inputs: tuple[int, ...] = ()
     basis: InputBasis | None = None
     projection: Projection | None = None
+
+    @property
+    def packet(self):
+        return self.detail.plan if self.detail else self.plan
+
+    @cached_property
+    def encoded(self):
+        # Repeated tool calls can see exactly the same input. Replacing
+        # this request (including on page delivery) drops the encoded copy.
+        return packed(dict(self.packet, protocol=1)).encode()
 
     def delivered_basis(self, plan):
         """Include off-path evidence only for excerpts actually sent this time."""
@@ -1743,12 +1753,8 @@ class Composer:
             or request.key[0] != self.request_state
         ):
             return None
-        # The UI and the composer read material independently. Local version
-        # counters are not comparable across different Components instances.
-        if any(n < 0 for n in work) and (
-            parts.snapshot != self.board.read_version
-            or self.parts.snapshot != self.board.read_version
-        ):
+        # A detached viewer's local material versions are independent.
+        if parts is not self.parts and any(n < 0 for n in work):
             return None
         return request.projection
 
@@ -1780,7 +1786,7 @@ class Composer:
         nodes = self.request_nodes()
         key = self.request_state, nodes
         if self.cache and self.cache.key == key:
-            packet = self.cache.detail.plan if self.cache.detail else self.cache.plan
+            packet = self.cache.packet
             if not self.cache.projected:
                 # A page read stages answers. They become visible on the
                 # request that actually includes them, never on a cursor move.
