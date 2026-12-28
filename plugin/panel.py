@@ -544,7 +544,10 @@ class Panel:
                 from impact import Impact
 
                 text = clean(self.text, 1200)
-                self.board.refresh()
+                if self.edit_also:
+                    self.project.refresh_targets(self.edit_tip, self.edit_also)
+                else:
+                    self.board.refresh()
                 before = self.board.impact(self.editing)
                 self.sync_graph()
                 if self.edit_tip is not None:

@@ -52,7 +52,7 @@ Once submitted, the correction replaces the choice under the same ID in **Proces
 
 After an interruption, **Working** still shows the starting card. Press **Enter** there. The right side includes decisions that came from this card under **Derived**. If a result also depends on this card, it appears once under **Downstream**. Earlier turns can share the same starting point.
 
-For a joint starting point, choose **Branches from D01 + D02** with your own card numbers. The list matches the whole selection, including notes. **Explore project → Return from branch** restores the previous selection.
+For a joint starting point, **Preview branch D06** opens the only match directly. If several branches match, **Branches from D01 + D02** lists them. Matching includes the whole selection, even notes. **Explore project → Return from branch** restores the previous selection.
 
 ### Open a card from the shell
 
@@ -102,6 +102,8 @@ python3 tests/terminal.py bin/codex --compose
 
 The build selects the installed release, verifies the pinned source archive and prebuilt V8 files, and stores a private server under `dist/composer/hosts/`. The official executable runs the TUI and all stock handoffs. If the installation changes during compilation, the installer stops before publishing the build.
 
+The private server uses Cargo optimization level 1 to reduce idle CPU use. For a quicker development build, run `CARGO_PROFILE_DEV_OPT_LEVEL=0 scripts/build-composer.sh`.
+
 ### After a Codex upgrade
 
 Resume your thread as usual. A new installation starts in **Chat only** until you run `scripts/build-composer.sh` for it. Restart the CLI to use the new build. Switching back to an unchanged installation reuses its server. Sessions already running keep their current process.
@@ -129,7 +131,7 @@ If an early choice keeps getting left out of a long request, open its actions an
 
 With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to see direct inputs in teal and downstream decisions in orange. On a **Pixel map**, dashed blue lines show where work started. Read the choice and the matching card numbers on the right. **Enter → Zoom in** returns to the cards. Each view remembers its scroll position.
 
-**Nodes only** keeps the positions, colors and inspector when the terminal cannot confirm image support. Cards and **Nodes only** omit connecting lines. Click **Nodes only** or **Pixel map** in the header, or choose **Enter → [Pixel map](#terminal-images)** to check support.
+**Nodes only** keeps the positions, colors and inspector when the terminal cannot confirm image support. Cards and **Nodes only** omit connecting lines. Click **Nodes only** or **Pixel map** in the header, or choose **Enter → Explore project → [Pixel map](#terminal-images)** to check support.
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
@@ -276,7 +278,9 @@ Select the result and press **Enter**. If only one prerequisite can change, **Ed
 
 The change applies to the shared decision. All affected branches are flagged, including those outside the preview. For this turn, Main can resolve only the correction and the listed checks. If another edit already owns the result, it stays read-only. Your saved working position stays put. To check every affected branch together, choose **Edit decision** directly on the earlier card.
 
-For two reports, type `/decision D52+D42` or choose **More actions → Select to combine** on one report and move to the other. **Edit a shared input** lists choices behind both reports. If they share just one editable choice, **Edit shared input D01** opens it directly. Shared checks count once. The separate **Edit an input** action reviews only the path to the current card.
+If **Working** shows D52 + D42 and you have no preview, type `/decision` and press **Enter**. **Edit a shared input** lists choices behind both reports. With one editable choice, **Edit shared input D01** opens it directly. Each shared check counts once. **Edit an input for D52** limits the review to that report.
+
+To choose a different pair, type `/decision D52+D42` or use **More actions → Select to combine** on one report and move to the other. Previewing a single card brings back its individual actions.
 
 Already made the change? Choose **Review selected paths**. If several edits affect all the selected results, choose one. A result you already checked stays visible as a reference. Other pending branches keep their place in the original review. A selection can contain up to eight cards. The shared review actions appear only for decisions with a common input or review.
 
@@ -450,13 +454,13 @@ Use a local interactive session. Piped commands, `exec`, `agents`, explicit remo
 
 Open `/decision` and choose **Enter → Zoom out**. Look for **Pixel map** at the top. The graph follows the arrows and pointer in the terminal. The inspector and chat use the terminal font. On a large map through tmux, rapid movements update the markers first. The highlighted paths return as soon as you pause. A stationary map sends no frames.
 
-**VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Nodes only**, choose **Enter → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
+**VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Nodes only**, choose **Enter → Explore project → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
 
-This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Pixel map → Nodes only** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
+This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Explore project → Pixel map → Nodes only** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
 
 While a confirmed live map is open, a temporary tmux control command listens for window switches and copy mode. On return the adapter checks the client and restores the image. It leaves key bindings, hooks and global focus settings alone. If tmux sends no notification, as can happen when switching sessions, move the cursor to refresh the map.
 
-The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Pixel map** shows the active protocol or explains why only the nodes are visible.
+The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Explore project → Pixel map** shows the active protocol or explains why only the nodes are visible.
 
 | Connection | How the overview is drawn |
 | --- | --- |

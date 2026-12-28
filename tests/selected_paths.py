@@ -1,6 +1,7 @@
 """Edit two outputs together, resume their review and leave a third branch alone."""
 
 import json
+import sys
 from unittest.mock import patch
 
 import implementation as project
@@ -92,22 +93,25 @@ def check_turn(start, *, edit):
     return item["review_id"]
 
 
-def run():
+def run(*, working=False):
     tui.start()
     tui.send("/decisions on")
     graph()
     turn(SEED)
     (thread,) = (tui.home / "decisions").iterdir()
-    focus_graph(command="/decision D07")
-    tui.choose("Work from here")
-    tui.wait_for("Working · D07")
+    focus_graph(command=OUTPUTS if working else "/decision D07")
+    tui.choose("Work from 2 cards" if working else "Work from here")
+    work = "D04 + D06" if working else "D07"
+    position = [4, 6] if working else [7]
+    command = "/decision" if working else OUTPUTS
+    tui.wait_for("Working · " + work)
     start = len(tui.requests)
-    focus_graph(command=OUTPUTS)
+    focus_graph(command=command)
     tui.choose("Edit a shared input", "D01")
     tui.wait_for("Review paths to D04 + D06")
     tui.send(EDIT)
     tui.wait_for("5 to review · 1 left for later")
-    assert SEPARATE not in tui.screen() and saved(thread) == [7]
+    assert SEPARATE not in tui.screen() and saved(thread) == position
     tui.key("Escape")
     tui.wait_for("Enter review impact")
     assert len(tui.requests) == start
@@ -115,10 +119,10 @@ def run():
     tui.wait_for("5 to review · 1 left for later")
     tui.key("Enter")
     receipt = check_turn(start, edit=True)
-    project.restart(thread, work="D07")
-    assert saved(thread) == [7]
+    project.restart(thread, work=work)
+    assert saved(thread) == position
     start = len(tui.requests)
-    focus_graph(command=OUTPUTS)
+    focus_graph(command=command)
     tui.choose("Zoom out")
     tui.wait_for("2 to review · 1 for later")
     tui.choose("Review selected paths")
@@ -127,8 +131,13 @@ def run():
     assert SEPARATE not in tui.screen() and len(tui.requests) == start
     tui.key("Enter")
     assert check_turn(start, edit=False) == receipt
-    tui.wait_for("Working · D07")
-    assert saved(thread) == [7]
+    tui.wait_for("Working · " + work)
+    assert saved(thread) == position
+    if working:
+        assert "Next input" not in tui.screen()
+        focus_graph(command="/decision D07")
+        tui.choose("Work from here")
+        tui.wait_for("Working · D07")
     other = context(turn("Continue the export.", "D07"))
     assert other["choices"][0]["review_from"] == "D01"
     assert LATER in str(other) and SHARED not in str(other)
@@ -140,5 +149,8 @@ def run():
 
 
 if __name__ == "__main__":
+    working = "--working" in sys.argv
+    if working:
+        sys.argv.remove("--working")
     with patch.object(tui, "Provider", Provider), patch.dict(RECORDS, {SEED: PLAN}):
-        tui.run(run)
+        tui.run(lambda: run(working=working))

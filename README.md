@@ -37,7 +37,7 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | In chat, press PgUp or PgDn | Scroll the conversation. On a Mac keyboard, use Fn+↑ or Fn+↓. |
 | Run `/decision` | Focus the graph. Click a card or use the arrows to preview it. |
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
-| Run `/decision D52+D42` | Open two results together. Choose **Edit a shared input** to change a choice behind both. |
+| Run `/decision D52+D42` | Open two results together. If **Working** already shows this pair, `/decision` alone lets you **Edit a shared input**. |
 | Press Enter or click **Enter Connections** | See [inputs on the left and results on the right](docs/guide.md#connections). Click a neighbor to center it, or choose a numbered action. **Esc Map** takes you back. |
 | Click **Zoom out** or choose **Enter → Zoom out** | Hover to inspect, click to select. Teal marks inputs and orange marks results. **Zoom in** restores cards. |
 | Press Esc in the graph | Return to chat and keep the preview for your next input. |

@@ -31,7 +31,10 @@ class ReviewTarget:
         from impact import Impact
 
         board = ui.board
-        board.refresh()
+        if self.path and self.path.also:
+            ui.project.refresh_targets(self.path.tip, self.path.also)
+        else:
+            board.refresh()
         board.check_review(board.rows, (self.source, self.owner))
         if self.via is not None:
             row = board.rows.get(self.via, {})
@@ -46,10 +49,9 @@ class ReviewTarget:
             raise ValueError("Review changed. Open the card again.")
         if self.path:
             if (
-                self.path.also and ui.project.prompt_selection() != self.path.targets
-            ) or board.path_review(
-                self.source, self.path.tip, also=self.path.also
-            ) != self.path:
+                board.path_review(self.source, self.path.tip, also=self.path.also)
+                != self.path
+            ):
                 raise ValueError("Review changed. Open the card again.")
             ui.dialog = Impact(ui, board.review_before(self.source), path=self.path)
             return
@@ -155,7 +157,7 @@ class BranchTarget:
         board.refresh()
         if (
             self.version != revision(board)
-            or self.origins != branch_sources(view)
+            or self.origins != view.action_nodes
             or not branches(board.rows, self.origins, (self.node,))
         ):
             raise ValueError("Branches changed. Open the list again.")
@@ -173,13 +175,6 @@ class BlockerTarget:
         view.visit(self.node)
 
 
-def branch_sources(view):
-    if selected := view.prompt_selection():
-        return selected
-    work = view.panel.composer.work if view.panel.composer else ()
-    return work if work and work[0] == view.node else (view.node,)
-
-
 @dataclass(frozen=True)
 class OriginTarget:
     work: tuple
@@ -191,7 +186,7 @@ class OriginTarget:
         ui, board = view.panel, view.board
         if not (ui.workspace and ui.composer and board.enabled):
             return
-        work = branch_sources(view)
+        work = view.action_nodes
         result = origin_preview(board, work, ui.composer.patches.replaced, MAX_WORK)
         if result:
             add, count, paths, examples = result
@@ -217,7 +212,7 @@ class BranchOptions:
     """Format just the visible rows, even for a project with a wide fork."""
 
     def __init__(self, view):
-        self.origins = branch_sources(view)
+        self.origins = view.action_nodes
         self.board = view.board
         self.version = revision(self.board)
         candidates = view.graph.derived.get(view.node, ())
@@ -249,12 +244,9 @@ class InputTarget:
 
     def open(self, view):
         board = view.board
-        board.refresh()
-        if (
-            view.node != self.tip
-            or (self.also and view.review_picks != self.also)
-            or self.version != revision(board)
-            or self.source not in board.editable_inputs(self.tip, also=self.also)
+        view.refresh_targets(self.tip, self.also)
+        if self.version != revision(board) or self.source not in board.editable_inputs(
+            self.tip, also=self.also
         ):
             raise ValueError("Inputs changed. Open the card again.")
         view.panel.begin(
@@ -279,14 +271,14 @@ class InputOptions:
             if also
             else f"Review only the path to {label(tip)}."
         )
+        scope = f" for {label(tip)}" if not also and view.review_picks else ""
         if len(first) == 1:
             node = first[0]
             target = InputTarget(node, tip, revision(view.board), also)
             if also:
                 return target, f"Edit shared input {label(node)}", hint
-            scope = f" for {label(tip)}" if view.review_picks else ""
             return target, f"Edit input {label(node)}{scope}", hint
-        name = "Edit a shared input" if also else "Edit an input"
+        name = "Edit a shared input" if also else "Edit an input" + scope
         return cls(view, also, chain(first, inputs)), name, hint
 
     def __init__(self, view, also, inputs):
@@ -428,13 +420,17 @@ class Actions:
             self.text = "Open in the original working directory to edit this decision."
         options = []
         if enabled:
-            sources = tuple(dict.fromkeys((node, *view.picks)))
-            count = len(sources)
+            sources = view.prompt_selection() or (node,)
+            work = "Work from here"
+            if len(sources) > 1:
+                work = f"Work from {len(sources)} cards"
+            elif len(view.action_nodes) > 1:
+                work = f"Work from {label(node)} only"
             names = " + ".join(map(label, sources))
             options.append(
                 (
                     "work",
-                    "Work from here" if count == 1 else f"Work from {count} cards",
+                    work,
                     (
                         f"Chat and /goal follow {names}."
                         if view.panel.bridge.native
@@ -480,7 +476,9 @@ class Actions:
                 dependency_order(view.graph.parents, map(view.parts.root, sources)),
             )
             if not held and (also := view.review_picks):
-                if reviews and (joined := path_option(view.board, node, also=also)):
+                # The cursor's report may already be checked while a sibling
+                # still needs this edit. The group owns its own review scope.
+                if joined := path_option(view.board, node, also=also):
                     options.append(joined)
                 if shared := InputOptions.action(view, also=also):
                     options.append(shared)
@@ -533,14 +531,6 @@ class Actions:
                     ),
                 )
             )
-            if view.canvas.overview and enabled:
-                options.append(
-                    (
-                        "pixels",
-                        "Pixel map",
-                        "Check inline image support.",
-                    )
-                )
         if enabled and node > 0 and not held and (inputs := InputOptions.action(view)):
             options.append(inputs)
         if enabled:
@@ -649,19 +639,23 @@ class Actions:
         if (
             enabled
             and view.graph.derived.get(node)
-            and len(branch_sources(view)) > 1
+            and len(view.action_nodes) > 1
             and (targets := BranchOptions(view))
         ):
-            origin = " + ".join(map(label, targets.origins[:3]))
-            if len(targets.origins) > 3:
-                origin += f" + {len(targets.origins) - 3} more"
-            options.append(
-                (
-                    targets,
-                    f"Branches from {origin} · {len(targets)}",
-                    f"Preview one decision started from {origin}. Working stays in place.",
+            if len(targets) == 1:
+                target, _, hint = targets[0]
+                options.append((target, f"Preview branch {label(target.node)}", hint))
+            else:
+                origin = " + ".join(map(label, targets.origins[:3]))
+                if len(targets.origins) > 3:
+                    origin += f" + {len(targets.origins) - 3} more"
+                options.append(
+                    (
+                        targets,
+                        f"Branches from {origin} · {len(targets)}",
+                        f"Preview one decision started from {origin}. Working stays in place.",
+                    )
                 )
-            )
         details = (
             "details",
             "Close details" if view.inspect else "View details",
@@ -672,7 +666,7 @@ class Actions:
             ),
         )
         self.explore = None
-        if single and not (view.timeline or view.trail):
+        if single and not (view.timeline or view.trail or view.canvas.overview):
             # The whole project already fits in this card's details.
             self.picker = Picker([*options, details])
             return
@@ -680,6 +674,8 @@ class Actions:
             ("read", "Read all", "Scroll through choices, notes and replies."),
             details,
         ]
+        if zoom and view.canvas.overview and enabled:
+            browse.append(("pixels", "Pixel map", "Check inline image support."))
         if not single or view.timeline:
             browse.append(
                 (

@@ -244,7 +244,8 @@ class Neighborhood:
                         TEXT, " " * len(title) + rows[1] if len(rows) > 1 else "", cols
                     )
                 )
-            if height >= 8:
+            # At 80 × 24 the ninth action can take the divider's row.
+            if height >= 8 and height - len(head) > len(menu.picker.rows) + 1:
                 head.append(line(RULE, "─" * cols, cols))
         top = len(head)
         room = height - top

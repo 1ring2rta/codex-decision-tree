@@ -220,10 +220,11 @@ def run():
     tui.wait_for("Working · D05 + D06 + D08")
     focus_graph()
     tui.wait_for("┏◇ D05")
-    tui.choose("Work from here")
+    tui.choose("Work from D05 only")
     tui.wait_for("Working · D05")
-    project.send(CHANGE, 3 if PENDING else 5)
     (thread,) = (tui.home / "decisions").iterdir()
+    assert saved(thread) == [5]
+    project.send(CHANGE, 3 if PENDING else 5)
     project.restart(thread, work="D05")
     count = len(tui.requests)
     focus_graph("End")

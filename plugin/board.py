@@ -2,7 +2,7 @@
 
 from collections import Counter
 from contextlib import closing, contextmanager, nullcontext
-from functools import cached_property
+from functools import cached_property, lru_cache, partial
 import json
 import sqlite3
 from threading import Lock
@@ -525,6 +525,7 @@ class Board:
             self.seq = max(self.seq, marker[0])
         if self.seq != previous_seq:
             self.__dict__.pop("reviews", None)
+            self.__dict__.pop("shared_inputs", None)
             self.__dict__.pop("record_pages", None)
             self.__dict__.pop("workspace_paths", None)
         intents, detached, text_versions = intent.read(db, self.cutoff, self.rows)
@@ -664,6 +665,8 @@ class Board:
         if not self.available_targets(targets):
             return
         index = self.reviews
+        if not (index.sources or index.at_source or index.corrections):
+            return
         # Only one edit can own the tip. Other edits can still own its
         # inputs. Walk once so each pending choice appears on just one list.
         owners = index.sources.copy()
@@ -1693,17 +1696,23 @@ class Board:
             self.rows[n] for n in affected if not self.rows[n]["correction"]
         ]
 
+    @cached_property
+    def shared_inputs(self):
+        """Keep only the last intersection of IDs until the graph changes."""
+        return lru_cache(maxsize=1)(
+            partial(shared_prerequisites, LiveParents(self.rows))
+        )
+
     def editable_inputs(self, tip, *, also=()):
         """Only live causal inputs of every result named by this action."""
         targets = (tip, *also)
         if not self.available_targets(targets):
             return
         rows = self.selection_rows
-        parents = LiveParents(self.rows)
         inputs = (
-            shared_prerequisites(parents, targets)
+            self.shared_inputs(targets)
             if also
-            else dependency_order(parents, targets)
+            else dependency_order(LiveParents(self.rows), targets)
         )
         for n in inputs:
             row = rows[n]

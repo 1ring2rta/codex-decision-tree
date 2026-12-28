@@ -239,7 +239,7 @@ def input_tour(records, thread):
     wait_for("↑↓←→ Move")
     tui.choose("Zoom out")
     wait_for("Nodes only")
-    tui.choose("Pixel map")
+    tui.choose("Explore project", "Pixel map")
     wait_for("Esc back")
     assert "Save PNG" not in screen()
     live_images()

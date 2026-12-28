@@ -474,6 +474,8 @@ In the [two-report test](../tests/selected_paths.py), D04 and D06 share D02, whi
 
 Each review belongs to one edit. If the reports have no edit in common, open either report’s individual review. The working position stays at D07. The normal [joint reply rules](#whose-score-was-083) apply to the two results.
 
+The same test with `--working` starts at D04 + D06. Here `/decision` alone offers both paths, even after compaction and restart. Opening the menu leaves the next input untouched. If another client changes the saved selection during an edit, confirmation stops with the draft intact. An explicit preview takes precedence over the saved group.
+
 ### Inputs from another branch
 
 In the [activity report](validation/README.md#how-much-detail-goes-in-the-report), D04 depends on a score and a reporting policy. Editing the split changes the score. Main needs the current policy to decide whether the short report still fits.

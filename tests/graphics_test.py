@@ -504,11 +504,13 @@ class Display(unittest.IsolatedAsyncioTestCase):
     def open_map(self):
         self.ui.key(ENTER)
         menu = self.v.menu
-        menu.picker.index = next(
-            i for i, (_, name, _) in enumerate(menu.picker.rows) if name == "Pixel map"
-        )
-        self.v.render(36, 129)
-        self.ui.key(ENTER)
+        self.assertNotIn("pixels", [r[0] for r in menu.picker.rows])
+        for title in ("Explore project", "Pixel map"):
+            menu.picker.index = next(
+                i for i, (_, name, _) in enumerate(menu.picker.rows) if name == title
+            )
+            self.v.render(36, 129)
+            self.ui.key(ENTER)
         return self.ui.dialog
 
     def mux(self):

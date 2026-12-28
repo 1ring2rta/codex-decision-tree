@@ -217,11 +217,27 @@ class Project:
             return tuple(dict.fromkeys((self.node, *self.picks)))
 
     @property
+    def action_nodes(self):
+        """An untouched cursor represents the saved fork. A preview wins in full."""
+        if selected := self.prompt_selection():
+            return selected
+        work = self.panel.composer.work if self.panel.composer else ()
+        return work if work and work[0] == self.node else (self.node,)
+
+    @property
     def review_picks(self):
-        """Only a deliberate selection of decisions can join a review."""
-        if self.node <= 0 or not self.picks or any(n < 0 for n in self.picks):
+        """Notes can belong to a selection, but never to a joined review."""
+        nodes = self.action_nodes
+        if not (self.picks or self.panel.graph_native) or not 1 < len(nodes) <= MAX_WORK:
             return ()
-        return tuple(n for n in self.picks if n != self.node)
+        return nodes[1:] if all(n > 0 for n in nodes) else ()
+
+    def refresh_targets(self, tip, also):
+        """Recheck an implicit group against the saved work, including other clients."""
+        saved = (tip, *also) if also and not self.prompt_selection() else None
+        self.board.refresh(expected_nodes=saved)
+        if self.node != tip or (also and self.review_picks != also):
+            raise ValueError("Inputs changed. Open this card again.")
 
     def open_address(self, cards, *, focus=False):
         """Restore an explicit, one-use preview. Never commit a partial selection."""
