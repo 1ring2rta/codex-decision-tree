@@ -462,6 +462,36 @@ class Checkouts(unittest.TestCase):
                     parent = n
         return first + length - 1, first + 2 * length - 1
 
+    def test_blockers_and_changed_inputs_share_the_same_decision_cursor(self):
+        with chdir(self.second):
+            plan = dict(thread=self.thread, work=["D07"])
+            change_result(plan, select(plan)["handoff"], "Superseded interpretation")
+        self.attach(self.second, "Replacement score")
+        c = Composer(self.b)
+        c.use([8, 7])
+        for window in (8192, 32000, 128000):
+            data = c.project(str(window), window)["context"]
+            self.assertLessEqual(projected_bytes(data), max(1024, window // 12))
+            entries = [data]
+            while cursor := entries[-1].get("decision_cursor"):
+                entries.append(
+                    self.b.record(
+                        dict(decisions=[], decision_cursor=cursor),
+                        context_pages=c.native_pages,
+                    )
+                )
+            self.assertEqual(
+                [r for p in entries for r in p.get("work_blockers", ())],
+                [dict(id="D08", by=["D05"])],
+            )
+            self.assertEqual(
+                [r for p in entries for r in p.get("result_changes", ())],
+                [dict(id="D07", by=["D03"])],
+            )
+            self.assertNotIn("First checkout score", str(entries))
+            self.assertNotIn("Superseded interpretation", str(entries))
+            self.assertNotIn("review_cursor", data)
+
     def test_each_blocked_endpoint_lists_real_causes_and_keeps_explicit_holds(self):
         tip, ready = self.long_paths(120)
         labels = [f"D{tip}", f"D{ready}"]

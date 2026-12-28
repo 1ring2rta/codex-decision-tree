@@ -250,6 +250,10 @@ A report can also depend on a choice made on another branch. If Main chose to [s
 
 **Lost citation   D03** under a decision means its original evidence no longer applies. A new D03 report can show [the same score for a different group of people](validation/README.md#same-score-different-people). Keeping the decision preserves its wording and any other valid citations. To check a result that belongs to another working directory, reopen the thread there.
 
+**Result D05 · changed at D03** in Context means an input on D03 changed after Main accepted the report on D05. Stay on D05 and ask Main to update the chart. To check the underlying files, use [the original assignment](handoff.md#recheck-an-accepted-result).
+
+If the mean and the chart both need updating, **Refresh first  D02** points to the mean. Once you accept the new mean, check the chart again. Independent reports can appear together. [See how the order changes](handoff.md#which-report-to-update-first).
+
 If Context shows **Blocked by D06**, use **Enter → Go to D06** to see where the path stopped. A second cause has its own entry. For three or more, open **Other blockers** to see the remaining paths. **Explore project → Return from branch** restores your preview, including any other cards you selected. A card that cites a report from another directory becomes available again there if the report still applies.
 
 An older map can show **Mixed workspaces** where two reports from different directories meet. On that card, choose **Enter → Repair dependencies**. Check which inputs stay, which cited sources need a direct connection and which edges will be removed. **Esc** cancels. **Enter** updates the shared map and flags affected decisions for review. The wording, citations and files stay intact. [See an example](context-selector.md#repairing-an-older-map).
@@ -400,6 +404,8 @@ python3 -IS tests/handoff_test.py
 python3 -IS tests/handoff_changes_test.py
 python3 -IS tests/plan_file_test.py
 python3 -IS tests/result_test.py
+python3 -IS tests/result_sources_test.py
+python3 -IS tests/refresh_test.py
 python3 -IS tests/verify_inputs_test.py
 python3 tests/core.py
 python3 tests/alternatives.py

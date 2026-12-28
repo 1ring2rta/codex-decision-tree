@@ -53,6 +53,8 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Opening the inputs that changed during a task | `plugin/handoff_changes.py`, `handoff.py` | `python3 -IS tests/handoff_changes_test.py` and `python3 tests/return_changes.py bin/codex --compose` with and without `--portable` |
 | Editing a plan during a return or withdrawal | `plugin/handoff.py` | `python3 -IS tests/plan_file_test.py` |
 | Returning evidence to the next model request | `plugin/agent_results.py`, `compose.py`, `context_pages.py` | `python3 -IS tests/result_test.py` and `python3 tests/return_result.py bin/codex --compose` |
+| Finding changed inputs on the current path | `plugin/result_sources.py`, `context_selector.py`, `compose.py` | `python3 -IS tests/result_sources_test.py` and `python3 -IS tests/preview.py` |
+| Updating one upstream report from the original work plan | `plugin/handoff.py`, `decision_index.py` | `python3 -IS tests/refresh_test.py` and [the saved thread example](docs/handoff.md#which-report-to-update-first) |
 | Revisiting a choice after its evidence changes | `plugin/decision_index.py`, `board.py`, `graph.py` | `python3 -IS tests/result_test.py` and `python3 tests/cited_result.py bin/codex --compose` with and without `--portable` |
 | Checking selected files after a result was accepted | `plugin/verify_inputs.py`, `handoff.py` | `python3 -IS tests/verify_inputs_test.py` and `python3 tests/recheck_result.py bin/codex --compose --portable` |
 | Finding a cited report and checking its source | `plugin/context_selector.py`, `compose.py`, `context_pages.py`, `handoff.py` | `python3 -IS tests/result_test.py` and `python3 tests/indirect_result.py bin/codex --compose` with and without `--portable` |

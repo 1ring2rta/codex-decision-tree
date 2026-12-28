@@ -17,6 +17,7 @@ from review_inputs import DETAIL, SUMMARY, record, run_report, verify_report
 from review_path import event_for
 import review_reports as reports
 from review_versions import edit
+from return_result import handoff
 import terminal as tui
 from workspace import context, focus_graph
 
@@ -26,33 +27,61 @@ ORIGINAL = "Reference accuracy 90% on windows from known people"
 DONE = Event()
 
 
-def attach(text):
+def attach(text, *, from_review=False):
     (thread,) = (tui.home / "decisions").iterdir()
     source = tui.repo / "evaluation.txt"
     source.write_text(text)
-    _, _, packet = accept(thread, "D03", text, source)
+    args = accept(
+        thread, "D03", text, source, refresh_from="D04" if from_review else None
+    )
+    if from_review:
+        assert handoff(*args)["status"] == "current"
+        plan = handoff(args[0])
+        assert plan["handoff"] is None and "refresh_first" not in plan
+        assert plan["blocked"][0]["id"] == "D04"
+        print("D04 stayed blocked after both upstream returns and a verified recheck.")
+    packet = args[-1]
     source.unlink()
     return sha256(packet.read_bytes()).hexdigest()
 
 
-def replace_reference():
+def replace_reference(*, from_review=False):
     group = "held-out people" if MATCH else "windows from known people"
-    Provider.current = attach(f"Reference accuracy 95% on {group}")
+    Provider.current = attach(
+        f"Reference accuracy 95% on {group}", from_review=from_review
+    )
 
 
-def inspect(request, receipt, graph, *, premature=False):
+def change_evidence():
+    if INTERRUPT:
+        # The long review has D13 -> D12 -> D03. Two returns make both
+        # the cohort summary and the cited score stale during the review.
+        (thread,) = (tui.home / "decisions").iterdir()
+        accept(thread, "D12", "Obsolete cohort summary")
+        accept(thread, "D13", "Corrected participant list")
+    else:
+        replace_reference()
+
+
+def inspect(request, receipt, graph, *, premature=False, first=None):
     request = yield record(request, review_id=receipt)
     page = tui.record_result(request)
     pending = {row["id"]: row for row in page["records"]}
     chart = pending[4]
     assert chart["lost_results"] == [3] and "uses_results" not in chart
+    hints = []
     while True:
         assert "agent_results" not in page
         assert "agent_results" not in context(request)
+        assert "Obsolete cohort summary" not in str(page)
+        hints.extend(
+            item["id"] for item in page.get("choices", []) if item.get("refresh_first")
+        )
         if not (token := page.get("decision_cursor")):
             break
         request = yield record(request, decision_cursor=token)
         page = tui.record_result(request)
+    assert hints == ([first] if first else [])
     target = dict(id=4, revision=chart["revision"], source=chart["lost_results"][0])
     if premature:
         request = yield record(
@@ -80,7 +109,25 @@ def resolve(request, graph):
         request = yield from edit(request)
         receipt = tui.record_result(request)["reviews"][0]["review_id"]
         # Another client returns the result while this chat review is open.
-        replace_reference()
+        change_evidence()
+    if INTERRUPT:
+        (thread,) = (tui.home / "decisions").iterdir()
+        for node in ("D12", "D03"):
+            request, _, _ = yield from inspect(request, receipt, graph, first=node)
+            missing = tui.record_result(request)
+            assert missing["status"] == "unavailable" and missing["refresh_first"] == [
+                node
+            ]
+            assert "agent_results" not in missing and context(request)["work"] == [
+                "D01"
+            ]
+            if node == "D12":
+                accept(thread, node, "Corrected cohort summary", refresh_from="D04")
+            else:
+                replace_reference(from_review=True)
+        print(
+            "Updated the cohort before the reference score while D01 stayed selected."
+        )
     request, pending, target = yield from inspect(
         request, receipt, graph, premature=not INTERRUPT
     )
@@ -130,6 +177,7 @@ class Provider(patch_pages.Provider):
     def respond(self, i, item, *, pressure=False):
         if (
             INTERRUPT
+            and getattr(Provider, "current", None)
             and not getattr(self.server, "pressed", False)
             and "replacement_result" in str(item)
         ):
@@ -163,7 +211,7 @@ def run():
     project.select("D01")
     if GRAPH:
         project.send(EDIT, 2)
-        replace_reference()
+        change_evidence()
     project.restart(thread, work="D01")
     if GRAPH:
         focus_graph("Home")

@@ -9,6 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 import agent_results
+import result_sources
 from branch_pages import BranchPages
 from components import Components, label
 from context_pages import (
@@ -16,12 +17,15 @@ from context_pages import (
     REPAIR_BYTES,
     Remainder,
     ResultRef,
-    attach_blockers,
+    attach_routes,
     choice,
     cursor_bytes,
+    first_route_bytes,
     inline_nodes,
+    mark_result,
     material_card,
     merge_inputs,
+    missing_routes,
     packed,
     projected_bytes,
     recent_releases,
@@ -43,6 +47,7 @@ from context_selector import (
     follow_work,
     intent_order,
     prioritize_blockers,
+    prioritize_changes,
     prioritize_results,
     reconnect_work,
     review_prerequisites,
@@ -433,6 +438,8 @@ def promote_keys(packet, rows, owners, index, selection, available):
         selection.results,
         selection.result_status,
     )
+    for owner in owners:
+        pinned.update(selection.result_changes.get(owner, ()))
     pinned.update(
         n
         for n, item in visible.items()
@@ -566,6 +573,7 @@ def packet(
         available -= cursor_bytes("intent_cursor")
     cursor_cost = cursor_bytes("decision_cursor") if selection else 0
     routes = selection.work_blockers if selection else {}
+    changes = selection.result_changes if selection else {}
     if selection and selection.results:
         # Reserve the same cursor for omitted choices and their evidence.
         result_frame = len(',"omitted_result_count":') + len(
@@ -587,7 +595,8 @@ def packet(
     cards, spent, room = [], 0, 0
     sent = {}
     root_count = None
-    if selection and (selection.material or selection.priority_results):
+    held = 0
+    if selection and (selection.material or selection.priority_results or changes):
         root_count = len({items[n]["root"] if n < 0 else n for n in roots})
     if selection and selection.material:
         # Reserve a route to the selected material even if the working
@@ -599,6 +608,7 @@ def packet(
         )
     included = set()
     deferred = []
+    first = frozenset(selection.refresh_first) if selection else ()
     for n, row in rows.items():
         item = choice(
             n,
@@ -606,6 +616,7 @@ def packet(
             rows,
             source=selection.review_sources.get(n) if selection else None,
             result_status=selection.result_status.get(n) if selection else None,
+            refresh=n in first,
         )
         schedule_size = len(label(n)) + 5 if selection else 0
         size = projected_bytes(item) + 1 + schedule_size
@@ -614,7 +625,7 @@ def packet(
         # wording and citations first, then put back the IDs that fit.
         if (
             selection
-            and selection.priority_results
+            and (selection.priority_results or changes)
             and len(included) < root_count
             and len(item.get("depends_on", ())) > INLINE_INPUTS
         ):
@@ -631,12 +642,12 @@ def packet(
             available -= cursor_cost
             cursor_cost = 0
             item = dict(id=label(n), revision=row["revision"], status="read_details")
-            if selection and n in selection.result_status:
-                item["result_status"] = selection.result_status[n]
+            if selection:
+                mark_result(item, selection.result_status.get(n), n in first)
             size = projected_bytes(item) + 1 + schedule_size
         # A complete selection needs no omitted_count. Reuse that header
         # and any unused review space before moving even the last choice.
-        extra_page = routes and not more and cursor_cost
+        extra_page = (routes or changes) and not more and cursor_cost
         spare = 0
         if extra_page:
             reserve = REPLY_METADATA if page_replies and selection.recall else 0
@@ -672,8 +683,15 @@ def packet(
                     results,
                     min(available, max(1024, budget // 3)),
                 )
+            if changes and not routes and more:
+                # Keep the first explanation ahead of distant choices,
+                # without displacing a working choice or a cited report.
+                cost = first_route_bytes(changes, "result_changes")
+                if available - cursor_cost >= cost:
+                    held = cost
+                    available -= held
             for working, parents, extra in deferred:
-                if extra <= available:
+                if extra <= available - cursor_cost:
                     del working["dependency_count"]
                     working["depends_on"] = parents
                     available -= extra
@@ -701,6 +719,7 @@ def packet(
             available += result_frame
             if (
                 not routes
+                and not changes
                 and len(included) == len(rows)
                 and not any(
                     item.get("status") == "read_details" or "dependency_count" in item
@@ -723,8 +742,8 @@ def packet(
         ]
     if missing := len(rows) - len(result["choices"]):
         result["omitted_count"] = missing
-    if routes:
-        available += unused_review
+    if routes or changes:
+        available += unused_review + held
         needs_page = (
             missing
             or result.get("omitted_result_count")
@@ -733,7 +752,20 @@ def packet(
                 for item in result["choices"]
             )
         )
-        available = attach_blockers(result, routes, available, needs_page=needs_page)
+        if routes:
+            available = attach_routes(
+                result, routes, available, needs_page=needs_page or changes
+            )
+            if changes and not needs_page:
+                needs_page = any(missing_routes(result, routes))
+        if changes:
+            available = attach_routes(
+                result,
+                changes,
+                available,
+                needs_page=needs_page,
+                field="result_changes",
+            )
     return result, available
 
 
@@ -758,6 +790,7 @@ class Composer:
         self.cache = None
         self.basis = None
         self.index_seq = None
+        self.result_changes = {}
         self.rules_seq = None
         self.rules = None
         self.last_window = self.last_epoch = None
@@ -1760,6 +1793,7 @@ class Composer:
                 results=self.board.results,
             )
             self.index_seq = token
+            self.result_changes.clear()
             self.rules_seq = self.rules = None
         return self.index
 
@@ -1937,12 +1971,18 @@ class Composer:
             visible=visible,
         )
         selection = prioritize_results(index, selection, nodes, material=parts.links)
+        if selection.result_status:
+            selection = result_sources.explain(
+                self.board, index, selection, self.result_changes
+            )
         if self.board.foreign_citations and selection.review:
             paths = self.board.workspace_paths
             if not paths.held.isdisjoint(selection.review):
                 selection = prioritize_blockers(
                     index, selection, nodes, paths.nearest, material=parts.links
                 )
+        if selection.result_changes or selection.refresh_first:
+            selection = prioritize_changes(selection, nodes, material=parts.links)
         available = self.board.selection_rows
         rows = {n: available[n] for n in selection.choice_order or selection.order}
         context, space = packet(
@@ -2064,7 +2104,7 @@ class Composer:
                 inputs = tuple(review_prerequisites(parents, roots))
                 reports = cited_reports(board, source, pending, inputs)
                 pages["decision_cursor"] = Remainder.for_prerequisites(
-                    board, receipt, inputs, parents, reports
+                    board, receipt, inputs, parents, reports, pending=pending
                 )
                 if earlier and reports:
                     pages["decision_cursor"].read_results.update(

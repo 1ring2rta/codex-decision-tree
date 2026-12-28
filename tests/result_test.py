@@ -1085,6 +1085,40 @@ class Results(unittest.TestCase):
         updated["nodes"]["split"]["text"] = "Split by window"
         self.assertNotIn(SUMMARY, str(view()))
 
+    def test_standalone_refresh_keeps_holds_withdrawals_and_write_scopes(self):
+        plan = dict(
+            work=["score", "calibrate", "chart", "audit"],
+            nodes={
+                "score": dict(text="Measure", depends_on=["calibrate"]),
+                "calibrate": dict(text="Calibrate", depends_on=["score"]),
+                "chart": dict(text="Chart", depends_on=["score"], links=["audit"]),
+                "audit": dict(text="Inspect"),
+            },
+            access={"calibrate": dict(write_under=["metrics"])},
+        )
+        for n in plan["work"]:
+            plan = change_result(plan, select(plan, n)["handoff"], "Initial " + n)
+        plan["nodes"]["score"]["text"] = "Revised"
+        plan["nodes"]["audit"]["text"] = "Updated"
+        self.assertCountEqual(select(plan)["refresh_first"], ["calibrate", "audit"])
+        limited = dict(plan, work=["chart"])
+        view = select(limited)
+        self.assertEqual(view["refresh_first"], ["calibrate"])
+        self.assertNotIn("refresh_first", str(view["handoff"]))
+        self.assertNotIn("metrics", str(view["handoff"]))
+        self.assertEqual(view["handoff"]["work"], ["chart"])
+        held = select(dict(plan, holds={"score": PAUSED}))
+        self.assertEqual(held["refresh_first"], ["audit"])
+        self.assertEqual(held["handoff"]["work"], ["audit"])
+        for n, expected in [("calibrate", "score"), ("score", "chart")]:
+            plan = change_result(plan, select(plan, n)["handoff"], "New " + n)
+            self.assertEqual(
+                select(dict(plan, work=["chart"]))["refresh_first"], [expected]
+            )
+        plan = change_result(plan, select(plan, "chart")["handoff"], "New chart")
+        plan = change_result(plan, select(plan, "score")["handoff"], None)
+        self.assertEqual(select(dict(plan, work=["chart"]))["refresh_first"], ["chart"])
+
     def test_cycles_owner_only_output_scope_and_downstream_replacement(self):
         plan = dict(
             work=["a", "c"],

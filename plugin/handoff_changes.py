@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+import agent_results
+
 
 # Only use field names from the local format. Never print an arbitrary key
 # from the packet supplied by a worker. Put the full path history last.
@@ -108,6 +110,76 @@ def preview(after, changes, limit):
     ):
         targets = after["work"]
     return after["thread"] + "/" + "+".join(targets)
+
+
+def result_inputs(packet, cycle, ignore):
+    """Compare the task inputs without the act of accepting its answer.
+
+    Acceptance changes the version of an entire cycle. Its decisions and
+    rules are still inputs. Only earlier reports can support the result.
+    """
+    view = {
+        key: packet[key]
+        for key in (
+            "work",
+            "thread",
+            "workspace",
+            "user_intent",
+            "released_intent",
+            "earlier_releases",
+            "access",
+        )
+        if key in packet
+    }
+    view["agent_results"] = [
+        item for item in packet.get("agent_results", ()) if item["node"] not in ignore
+    ]
+    withdrawn = {}
+
+    def inputs(node, row):
+        if node not in ignore and row.get("result_status") == "withdrawn":
+            withdrawn[node] = packet.get("withdrawn_results", {}).get(node, True)
+        return {
+            k: v for k, v in row.items() if k not in ("result_status", "result_version")
+        }
+
+    if "thread" in packet:
+        view["choices"] = [inputs(row["id"], row) for row in packet["choices"]]
+        # Keep the IDs for scope checks even where versions cannot be compared.
+        view["path_versions"] = {
+            n: None if n in cycle else version
+            for n, version in packet["path_versions"].items()
+        }
+    else:
+        view["nodes"] = {n: inputs(n, row) for n, row in packet["nodes"].items()}
+    view["withdrawn_results"] = withdrawn
+    return view
+
+
+def accepted_changes(before, after, record, limit):
+    """The caller has already matched the bytes, owner and workspace."""
+    (owner,) = after["work"]
+    # A standalone plan can supply its own digest. A match alone does not
+    # establish the structure of a packet from an unknown writer.
+    groups = before["dependency_groups"]
+    if not isinstance(groups, list) or not all(
+        isinstance(g, list) and all(isinstance(n, str) for n in g) for g in groups
+    ):
+        return {}
+    cycle = set(next((g for g in groups if owner in g), ()))
+    if not cycle:
+        return {}
+    cycle.intersection_update(next(g for g in after["dependency_groups"] if owner in g))
+    ignore = cycle.copy()
+    if len(cycle) > 1:
+        peers = set(record.get("peers", ()))
+        for item in before.get("agent_results", ()):
+            if item["node"] != owner and agent_results.identity(item) in peers:
+                ignore.discard(item["node"])
+    old = result_inputs(before, cycle, ignore)
+    new = result_inputs(after, cycle, ignore)
+    fields = [k for k in old.keys() | new.keys() if old.get(k) != new.get(k)]
+    return explain(old, new, fields, limit)
 
 
 def explain(before, after, fields, limit):

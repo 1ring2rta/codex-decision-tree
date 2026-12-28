@@ -33,6 +33,20 @@ Saved results carry a local digest of the assignment's workspace and selected ac
 
 Withdrawing a result gives its decision a new path version. This prevents a late return from passing the original check and keeps answers from before the first attachment out of recall. The affected choice carries `result_status: "withdrawn"`. A dependent choice that lost an input to its own result carries `inputs_changed`. The same fields travel on later decision pages. A new assignment can supply a replacement. A sibling connected by a navigation link sees none of these changes.
 
+When Main accepts a result in a saved thread, the same transaction records short versions of each decision's direct inputs. These local records contain IDs and digests. They leave existing path versions and worker packets unchanged. On paths with stale results, the host compares the saved versions to the current selection. For example, after a change to the target on D03, Main can see why the chart on D05 expired.
+
+```json
+{"result_changes":[{"id":"D05","by":["D03"]}]}
+```
+
+Each `by` list names the current cards whose own inputs changed. A project-wide rule appears as `"project"`. The list skips intermediate cards that only inherited a version change. Older reports can have a status alone. If a list includes `total`, append later entries for the same ID from `decision_cursor`. A source ID grants no citation. Only an eligible summary delivered in `agent_results` can support one.
+
+`Selection.refresh_first` lists the earliest stale reports on each independent path. The selector walks the existing prerequisite groups once. It carries a pending refresh through intermediate choices, even those with no reports. In a cycle it picks the lowest stale ID, using numeric order for saved decisions and lexical order for standalone names. Recompute the selection after each return. The [handoff example](handoff.md#which-report-to-update-first) shows how to use the list.
+
+Main sees `refresh_first: true` on the relevant choices, including those reached through `decision_cursor`. In a review the same hint follows lost citations that are still causal prerequisites of a pending choice. A targeted `replacement_result` read can explain an unavailable source with `result_status` and up to 12 starting IDs in `refresh_first`. When `refresh_first_total` appears, read the review prerequisites for the full set. A hint never counts as a report read.
+
+The local handoff command can [issue one of these reports](handoff.md#which-report-to-update-first) with `--refresh ID`. It checks that a permitted path to the report still exists both at dispatch and on return. A pending citation can lead back to its source without sharing the pending decision. Explicit holds still apply. The original work selection stays in place.
+
 The [CLI test](../tests/return_result.py) captures the request after attachment, replacement, switching paths, compaction and resuming the thread. The [goal test](../tests/goal_result.py) withdraws a score while a reply covering two branches is in flight. The native adapter filters obsolete replies with known ownership. Portable mode updates the additional context and retains native history.
 
 ### Results cited by a decision

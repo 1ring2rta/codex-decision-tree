@@ -109,6 +109,49 @@ class GraphPreview(unittest.TestCase):
             self.view.select(6)
             self.assertNotIn("withdrawn", self.screen(46, 180))
 
+    def test_expired_result_names_the_changed_input_on_its_own_path(self):
+        b = self.board
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            for node, text in (
+                ("D02", "First score"),
+                ("D03", "Old chart"),
+                ("D02", "New score"),
+            ):
+                plan = dict(thread=b.thread, work=[node])
+                change_result(plan, select(plan)["handoff"], text)
+        b.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(3)
+            preview = self.screen(46, 180)
+            self.assertIn("Result D03 · changed at D02", preview)
+            self.assertIn("New score", preview)
+            self.assertNotIn("Old chart", preview)
+            self.assertNotIn("inputs changed", preview)
+            self.view.select(6)
+            self.assertNotIn("changed at", self.screen(46, 180))
+            self.assertEqual(self.composer.work, (3,))
+
+    def test_stale_chain_has_one_starting_point_without_moving_work(self):
+        b = self.board
+        with patch.dict("os.environ", CODEX_HOME=str(b.home)):
+            for node, text in (
+                ("D01", "Old sample"),
+                ("D03", "Mean"),
+                ("D04", "Chart"),
+                ("D01", "New sample"),
+            ):
+                plan = dict(thread=b.thread, work=[node])
+                change_result(plan, select(plan)["handoff"], text)
+        b.refresh()
+        for native in (True, False):
+            self.bridge.native = native
+            self.view.select(4)
+            self.assertIn("Refresh first  D03", self.screen(46, 180))
+            self.view.select(6)
+            self.assertNotIn("Refresh first", self.screen(46, 180))
+            self.assertEqual(self.composer.work, (3,))
+
     def test_local_result_hold_is_visible_without_offering_a_review(self):
         b = self.board
         plan = dict(thread=b.thread, work=["D02"])

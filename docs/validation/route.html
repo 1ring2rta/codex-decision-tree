@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Which report goes first? • Codex Decision Tree</title>
+<meta name="description" content="Try two ways to update three reports after a change to the validation split. An interactive replay of the local Codex Decision Tree planner.">
+<style>
+:root{color-scheme:light;--paper:#fbfaf6;--ink:#12231f;--muted:#485952;--mint:#006c50;--line:#c8d2ca}
+*{box-sizing:border-box}
+body{font:16px/1.45 Arial,"Liberation Sans",sans-serif;background:#eceee9;margin:0;color:var(--ink)}
+main{background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden;max-width:1110px;margin:clamp(8px,3.8vw,56px) auto;box-shadow:0 12px 46px #09291906}
+#media{width:100%;display:block;text-rendering:geometricPrecision;-webkit-tap-highlight-color:transparent;user-select:none}
+#media [role=button]{cursor:pointer;outline:none}
+#media [role=button]:is(:hover,:focus-visible) rect:first-child{stroke:#007456;stroke-width:4}
+#controls{display:flex;gap:11px;align-items:center;border-top:1px solid var(--line);padding:20px 5.45%;flex-wrap:wrap}
+button{font:600 15px/1.2 Arial,"Liberation Sans",sans-serif;color:var(--ink);border:1px solid #aab6af;background:none;border-radius:8px;padding:.8em 1.1em;cursor:pointer;min-height:44px}
+button:hover{border-color:var(--mint);background:#e7f4eb}button:focus-visible,summary:focus-visible{outline:3px solid #00795c;outline-offset:3px}#play{background:var(--ink);border-color:var(--ink);color:white}
+#hint[aria-pressed=true]{background:#deefe6;border-color:#83ad99}#seconds{font:14px ui-monospace,monospace;color:var(--muted);margin-left:auto}
+#about{padding:2px 5.45% 26px}p{margin:0 0 1em;max-width:82ch;font-size:15px;color:var(--muted)}a,summary{color:var(--mint)}summary{font-weight:600;cursor:pointer}pre{font-size:14px;padding:1em;background:#f0f2ec;overflow:auto;max-width:100%;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}details p{margin:1em 0}
+details{border-top:1px solid var(--line);padding:14px 0}
+details:last-child{padding-bottom:0}
+summary{min-height:30px;padding-top:3px}
+#demo{background:#12231f;color:#f2f7ef;padding:18px 20px;line-height:1.65}
+#stash{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+#fixture{font-weight:600;line-height:44px}
+#tip{font-size:14px;color:var(--muted)}
+#copy{padding:.75em 1em}#copy:disabled{opacity:.75}
+@media(max-width:560px){#demo{white-space:pre;font-size:13px}#stash{gap:8px}}
+
+.record main{max-width:none;width:100vw;margin:0;border:none;border-radius:0;box-shadow:none}body.record{overflow:hidden;background:var(--paper)}.record #controls,.record #about{display:none}
+.sr-only{position:absolute;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:1120px){main{margin:1.5vw}}
+@media(max-width:630px){main{margin:0;border:none;border-radius:0}#controls{gap:8px;padding:15px 5%}button{font-size:14px;padding:10px}.record #media{max-height:none}#seconds{display:none}}
+</style>
+</head>
+<body>
+<main>
+<h1 class="sr-only">Which report goes first?</h1>
+<svg xmlns="http://www.w3.org/2000/svg" id="media" aria-label="Select an outdated report, then check how the dependency graph changes."></svg>
+<div id="controls">
+<button type="button" id="play">Watch both</button><button type="button" id="hint" aria-pressed="false">Show hints</button><button type="button" id="reset">Reset</button><span id="seconds"></span>
+</div>
+<div id="about">
+<p>We switched from holding out windows to holding out people. Select any outdated report to simulate a new result. A later update to one of its inputs will make it stale again. Can you finish in three updates?</p>
+<div class="sr-only" id="spoken" role="status"></div>
+<details id="walk"><summary>Try the CLI with the same five decisions</summary>
+<p>Save <code>plan.json</code> in a fresh copy of this build. From the project root, run these commands in Bash with Python 3.11 or later. The sample uses invented reports. It runs offline without a Codex account.</p>
+<div id="stash"><a id="fixture" href="data:application/json;charset=utf-8,%7B%0A%20%20%22work%22%3A%20%5B%0A%20%20%20%20%22D04%22%2C%0A%20%20%20%20%22D05%22%0A%20%20%5D%2C%0A%20%20%22nodes%22%3A%20%7B%0A%20%20%20%20%22D01%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Hold%20out%20participants%20instead%20of%20windows.%22%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D02%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Compute%20accuracy.%22%2C%0A%20%20%20%20%20%20%22depends_on%22%3A%20%5B%0A%20%20%20%20%20%20%20%20%22D01%22%0A%20%20%20%20%20%20%5D%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D03%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Compare%20with%20the%20baseline.%22%2C%0A%20%20%20%20%20%20%22depends_on%22%3A%20%5B%0A%20%20%20%20%20%20%20%20%22D02%22%0A%20%20%20%20%20%20%5D%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D04%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Draw%20the%20results%20chart.%22%2C%0A%20%20%20%20%20%20%22depends_on%22%3A%20%5B%0A%20%20%20%20%20%20%20%20%22D03%22%0A%20%20%20%20%20%20%5D%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D05%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Audit%20label%20spelling.%22%2C%0A%20%20%20%20%20%20%22links%22%3A%20%5B%0A%20%20%20%20%20%20%20%20%22D04%22%0A%20%20%20%20%20%20%5D%0A%20%20%20%20%7D%0A%20%20%7D%2C%0A%20%20%22results%22%3A%20%7B%0A%20%20%20%20%22D02%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Sample%20result%20for%20D02.%22%2C%0A%20%20%20%20%20%20%22basis%22%3A%20%22400e0cd0cb1379e3302a1fe03f80a45c18965d6306df393ef242b5144f381cfb%22%2C%0A%20%20%20%20%20%20%22packet_sha256%22%3A%20%22ac5c2126d0a59bf73577a0332b7a5b6c24b1608915c0bcc76a6deb419a8d8782%22%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D03%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Sample%20result%20for%20D03.%22%2C%0A%20%20%20%20%20%20%22basis%22%3A%20%2264d61fa52bc6a0311298660d74c221f2f2af5ed6832ad93d46e76d0b1c70d946%22%2C%0A%20%20%20%20%20%20%22packet_sha256%22%3A%20%224397c55f58319f269bd643076f432eace088d72f4e914b0d2f09b6f3cd3d6561%22%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D04%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22Sample%20result%20for%20D04.%22%2C%0A%20%20%20%20%20%20%22basis%22%3A%20%222049b3e9f53982152a88b11df4037f72046061ff71074f5fe0de6b7b6f6617fd%22%2C%0A%20%20%20%20%20%20%22packet_sha256%22%3A%20%227e427ca843b34722de814e766ae6945e5e8a7944f45ca36fda5f38069d4700d7%22%0A%20%20%20%20%7D%2C%0A%20%20%20%20%22D05%22%3A%20%7B%0A%20%20%20%20%20%20%22text%22%3A%20%22All%20labels%20use%20the%20same%20spelling.%22%2C%0A%20%20%20%20%20%20%22basis%22%3A%20%228b2a4226e38fcd7688521d45e7da0252cb9763bbd9b574bbeb550a251c381793%22%2C%0A%20%20%20%20%20%20%22packet_sha256%22%3A%20%22609eaf7301ee375339cb478f7930d89fee1f624cc9b32510ba3b409dee913fca%22%0A%20%20%20%20%7D%0A%20%20%7D%0A%7D%0A" download="plan.json">Download plan.json</a><button id="copy" type="button">Copy commands</button><span id="tip" role="status"></span></div>
+<pre id="demo" tabindex="0">(
+  set -eu
+  tree=bin/codex-decision-tree
+  run=$(mktemp -d)
+  plan=plan.json
+  "$tree" --handoff "$plan"
+  for id in D02 D03 D04; do
+    packet="$run/$id.json"
+    "$tree" --handoff "$plan" --refresh "$id" &gt; "$packet"
+    "$tree" --handoff "$plan" --refresh "$id" --check "$packet"
+    printf 'Example update for %s.\n' "$id" |
+      "$tree" --handoff "$plan" --refresh "$id" --attach "$packet" &gt; "$run/after-$id.json"
+    plan="$run/after-$id.json"
+    "$tree" --handoff "$plan"
+  done
+)</pre>
+<p>The first plan should show <code>"refresh_first": ["D02"]</code>. Each <code>--refresh</code> call names one eligible report. After the last update, D04 and D05 are still selected and the hint disappears. The commands leave the original file untouched and write each new plan to a temporary directory.</p>
+<p>Clicking any outdated card above also lets you try a manual assignment out of order. The example commands follow the suggested order from the start.</p>
+</details>
+<details id="inspect"><summary>Inspect the current step</summary><p>The five decisions form a test project. Both adapters produced these same eight states. Each click replays one saved report. The chart and label audit stay selected throughout. The order you choose changes how many times the reports need updating.</p>
+<pre id="receipt"></pre>
+<p>This page runs offline and sends no tasks. The counter tracks accepted reports in this scripted example. Time and costs depend on the actual tasks. Development preview f194b25cbcee.</p>
+<a href="https://github.com/1ring2rta/codex-decision-tree" rel="noreferrer">View Codex Decision Tree on GitHub</a></details>
+</div>
+</main>
+<script>
+'use strict';
+const evidence={"frames":{"":{"current":["D02","D03","D04","D05"],"inputs_changed":[],"refresh_first":[],"work":["D04","D05"]},"D02":{"current":["D03","D04","D05"],"inputs_changed":["D02"],"refresh_first":["D02"],"work":["D04","D05"]},"D02,D03":{"current":["D04","D05"],"inputs_changed":["D02","D03"],"refresh_first":["D02"],"work":["D04","D05"]},"D02,D03,D04":{"current":["D05"],"inputs_changed":["D02","D03","D04"],"refresh_first":["D02"],"work":["D04","D05"]},"D02,D04":{"current":["D03","D05"],"inputs_changed":["D02","D04"],"refresh_first":["D02"],"work":["D04","D05"]},"D03":{"current":["D02","D04","D05"],"inputs_changed":["D03"],"refresh_first":["D03"],"work":["D04","D05"]},"D03,D04":{"current":["D02","D05"],"inputs_changed":["D03","D04"],"refresh_first":["D03"],"work":["D04","D05"]},"D04":{"current":["D02","D03","D05"],"inputs_changed":["D04"],"refresh_first":["D04"],"work":["D04","D05"]}},"moves":{"D02":{"D02":"D03,D04"},"D02,D03":{"D02":"D03,D04","D03":"D02,D04"},"D02,D03,D04":{"D02":"D03,D04","D03":"D02,D04","D04":"D02,D03"},"D02,D04":{"D02":"D03,D04","D04":"D02"},"D03":{"D03":"D04"},"D03,D04":{"D03":"D04","D04":"D03"},"D04":{"D04":""}},"start":"D02,D03,D04","walks":[["D04","D03","D02","D03","D04"],["D02","D03","D04"]]};
+const $=id=>document.getElementById(id);
+const ink='#12231f',teal='#006c50',soft='#485952',rule='#c2cec6',paper='#fbfaf6',red='#ad4220',mono="'DejaVu Sans Mono',monospace";
+const ids=['D02','D03','D04'],titles=['Accuracy','Baseline gap','Results chart'],duration=21;
+const bound=x=>Math.min(1,Math.max(0,x)), ease=x=>{x=bound(x);return x*x*(3-2*x)};
+const clock=[[3.0,4.65,6.25,7.55,8.68],[12.35,13.8,15.25]];
+let state=evidence.start, steps=[],film=false,hints=false,startTime=0,now=0,runId=0;
+function model(history){
+ let key=evidence.start,invalid=[];
+ for(const id of history){
+  let next=evidence.moves[key][id];if(next===undefined)throw Error('Missing recorded return');
+  invalid=evidence.frames[next].inputs_changed.filter(n=>!evidence.frames[key].inputs_changed.includes(n));key=next
+ }
+ return [key,invalid]
+}
+function line(x,y,x2,y2,c=rule,w=2){return '<path d="M'+x+' '+y+' L'+x2+' '+y2+'" stroke="'+c+'" stroke-width="'+w+'" fill="none"/>'}
+function text(x,y,value,size=24,colour=ink,weight=400,anchor='start',font='Arial,Liberation Sans,sans-serif',space=0){
+ return '<text x="'+x+'" y="'+y+'" font-size="'+size+'" fill="'+colour+'" font-weight="'+weight+'" text-anchor="'+anchor+'" font-family="'+font+'" letter-spacing="'+space+'">'+value+'</text>'
+}
+function rect(x,y,w,h,r,fill,outline='none',stroke=1){return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+fill+'" stroke="'+outline+'" stroke-width="'+stroke+'"/>'}
+function dot(x,y,r,fill){return '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+fill+'"/>'}
+function tick(x,y,c=teal,s=1){return '<path d="m'+x+' '+y+' l'+(6*s)+' '+(6*s)+' '+(12*s)+' '+(-14*s)+'" fill="none" stroke="'+c+'" stroke-width="'+(3*s)+'" stroke-linecap="round" stroke-linejoin="round"/>'}
+function arrow(x,y,col,tall){
+ const path=tall?'M-8 -9L0 0L8 -9':'M-9 -8L0 0L-9 8';
+ return '<path d="'+path+'" transform="translate('+x+' '+y+')" stroke="'+col+'" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
+}
+function draw(t){
+ const record=document.body.classList.contains('record'), video=record||film;
+ const tall=record?window.format==='tall':innerWidth<=670;
+ const W=tall?720:1280,H=tall?1280:720,P=tall?48:72;
+ const ending=video&&t>=16.5, guided=video?t>=9.9:hints, route=guided?1:0, times=clock[route];
+ const history=video?evidence.walks[route].filter((x,i)=>times[i]<=t):steps;
+ const [key,invalid]=model(history),info=evidence.frames[key], latest=history.at(-1);
+ const next=guided?info.refresh_first[0]:null, pending=info.inputs_changed, lastTime=times[history.length-1]??-2;
+ let s=rect(0,0,W,H,0,paper);
+ const brandY=tall?76:58;
+ s+='<g transform="translate('+P+' '+(brandY-10)+')"><path d="M2 2H24L40 -9M24 2L40 14" fill="none" stroke="'+ink+'" stroke-width="3.5"/>'+dot(3,2,5.5,ink)+dot(40,-9,6,teal)+dot(40,14,5.5,ink)+'</g>';
+ s+=text(P+65,brandY,'Codex Decision Tree',tall?30:26,ink,700,'start',undefined,-.7);
+ s+=text(W-P,brandY,tall?'CLI REPLAY':'SCRIPTED CLI REPLAY',tall?21:16,soft,500,'end',mono,1.6);
+ s+=line(P,brandY+26,W-P,brandY+26,rule,1.6);
+ function header(a,b,small,sub2=''){
+  if(tall){
+   s+=text(P,182,a,56,ink,700,'start',undefined,-1.7)+text(P,243,b,56,ink,700,'start',undefined,-1.7);
+   s+=text(P,304,small,30,soft)+text(P,344,sub2,30,soft)
+  }else{
+   s+=text(P,172,a+' '+b,54,ink,700,'start',undefined,-1.8);
+   s+=text(P,224,small+(sub2?' '+sub2:''),28,soft)
+  }
+ }
+ function trail(path,x,y,delta,r=26){
+  if(!path.length)return '';
+  let z='',seen=new Set();
+  path.forEach((n,i)=>{
+   const cx=x+delta*i,again=seen.has(n),colour=again?red:teal;
+   if(i)z+=line(cx-delta+r,y,cx-r,y,rule,2.5);
+   z+=rect(cx-r,y-24,2*r,48,9,again?'#fbe6da':'#e3efe8');
+   z+=text(cx,y+8,n,tall?24:22,colour,600,'middle',mono);
+   seen.add(n)
+  });
+  return z
+ }
+ if(ending){
+  header('Two fewer updates','in this example.','The chart and label audit','stayed selected throughout.');
+  let labels=['Chart first','Score first'];
+  evidence.walks.forEach((path,i)=>{
+   const y=tall?466+i*242:334+i*133;
+   const x=tall?P+41:P+310;
+   s+=line(P,y-(tall?62:64),W-P,y-(tall?62:64),rule,1.6);
+   s+=text(P,y+11,labels[i],tall?36:31,i?teal:ink,700,'start',undefined,-.5);
+   s+=text(W-P,y+11,path.length+' updates',tall?33:31,i?teal:ink,600,'end');
+   s+=trail(path,x,tall?y+92:y,tall?131:125,40)
+  });
+  const fy=tall?957:564;
+  s+=line(P,fy-44,W-P,fy-44,rule,1.6);
+  s+=rect(P,fy-6,26,26,4,'#fbe6da')+text(P+43,fy+16,'Repeated update',tall?29:24,red,500);
+  if(tall)s+=text(P,1068,'Try the sample plan',32,ink,600)
+  else s+=text(W-P,fy+16,'--handoff plan.json --refresh D02',22,teal,600,'end',mono)
+ }else{
+  if(!video){
+   if(!pending.length)header('All three reports','are current.',history.length===3?'You found the shortest route.':'Try starting with accuracy.',history.length===3?'The audit stayed current.':'Three updates are enough.');
+   else if(invalid.length)header('An input changed.','Try again.','A report you just updated','needs another pass.');
+   else if(history.length)header('Which report','goes next?',guided?'Follow the highlighted report.':'Pick another outdated report.','The chart depends on both inputs.');
+   else header('Which report','goes first?','The validation split changed.','Pick a report to update.')
+  }else if(t<3.95){
+    header('The validation','split changed.','Test on people the model hasn’t seen.','Which report goes first?')
+  }else if(t<9.9){
+    header('Chart first?','It goes stale again.','Updating the baseline gap','changes the chart’s input.')
+  }else{
+    header('Start with','the score.','Keep the chart selected.','Update its inputs in order.')
+  }
+  const slots=ids.map((n,i)=>tall?[P,394+i*202,W-2*P,148]:[P+i*405,286,326,160]);
+  for(let i=0;i<2;i++){
+   const [x,y,w,h]=slots[i], [nx,ny]=slots[i+1],ax=tall?x+44:x+w+4,ay=tall?y+h+3:y+h/2,bx=tall?ax:nx-7,by=tall?ny-6:ay;
+   const col=history.includes(ids[i])?teal:rule;
+   s+=line(ax,ay,bx,by,col,3)+arrow(bx,by,col,tall);
+   if(video&&latest===ids[i]&&t-lastTime<.65){
+    let u=ease((t-lastTime)/.65);
+    s+=dot(ax+(bx-ax)*u,ay+(by-ay)*u,7,teal)
+   }
+  }
+  ids.forEach((n,i)=>{
+   const [x,y,w,h]=slots[i], needs=pending.includes(n),reopened=needs&&history.includes(n),highlight=n===next;
+   const status=highlight?(video?'--refresh '+n:'Refresh first'):needs?(reopened?'Stale again':'Outdated'):'Current';
+   const colour=highlight?paper:needs?red:teal;
+   const clickable=needs&&!video;
+   const ring=video&&latest===n?Math.max(0,1-(t-lastTime)/.55):0;
+   s+='<g data-id="'+n+'"'+(clickable?' tabindex="0" role="button" aria-label="Refresh '+titles[i]+'. '+status+'"':'')+'>';
+   s+=rect(x,y,w,h,15,highlight?teal:needs?'#fffefa':'#e5f2ea',highlight?teal:needs?'#c6ccc5':'#bad6c7',2);
+   if(ring)s+='<g opacity="'+ring+'">'+rect(x-4,y-4,w+8,h+8,18,'none',teal,4)+'</g>';
+   if(tall){
+     s+=text(x+30,y+52,n,26,highlight?paper:soft,600,'start',mono);
+     s+=text(x+30,y+111,titles[i],40,highlight?paper:ink,700,'start',undefined,-1);
+
+     s+=text(x+w-30,y+53,(highlight&&video?'':(needs?'•  ':'✓  ').replace('  ','\u2002'))+status,highlight&&video?28:30,colour,600,'end',highlight&&video?mono:undefined)
+   }else{
+     s+=text(x+25,y+40,n,20,highlight?paper:soft,600,'start',mono);
+     s+=text(x+25,y+89,titles[i],33,highlight?paper:ink,700,'start',undefined,-.55);
+     if(needs)s+=dot(x+32,y+123,6,colour);else s+=tick(x+26,y+123);
+     s+=text(x+(needs?49:54),y+131,status,23,colour,highlight?600:500,'start',highlight&&video?mono:undefined)
+   }
+   s+='</g>'
+  });
+  const my=tall?1038:539;
+  s+=text(P,my+7,history.length+(history.length===1?' update':' updates'),tall?32:28,ink,700);
+  if(history.length)s+=trail(history,tall?P+34:P+236,tall?my+67:my,tall?92:118,34);
+  else s+=text(tall?P:P+200,tall?my+77:my+8,'Three reports need an update',tall?28:24,soft);
+  s+=line(P,H-(tall?105:101),W-P,H-(tall?105:101),rule,1.6);
+  s+=tick(P+2,H-54,teal,1.28)+text(P+43,H-45,'D05',tall?26:21,teal,600,'start',mono);
+  s+=text(P+(tall?114:102),H-45,'Label audit stays current',tall?29:23,ink,500);
+  if(!tall)s+=text(W-P,H-45,'WORK  D04 + D05',18,soft,600,'end',mono,1.45);
+  if(video){
+   const target=evidence.walks[route][history.length],until=times[history.length]-t;
+   if(target&&until<.85){
+    const [x,y,w,h]=slots[ids.indexOf(target)],u=ease(1-until/.85);
+    s+='<g opacity="'+bound(u*3)+'" transform="translate('+(x+w-(tall?72:64)+40*(1-u))+' '+(y+h-64+25*(1-u))+') scale('+(1.1-.15*bound(1-until/.14))+')"><path d="M 0 0 L 4 43 L 15 32 L 26 50 L 35 45 L 25 27 L 41 24 Z" fill="'+ink+'" stroke="white" stroke-width="3" stroke-linejoin="round"/></g>'
+   }
+  }
+ }
+ if(ending){
+   const y=H-(tall?145:112);
+   s+=rect(0,y,W,H-y,0,ink);
+   s+=text(P,tall?y+82:y+69,'github.com/1ring2rta/codex-decision-tree',tall?24:34,paper,600,'start',mono,-.5);
+ }
+ if(video)s+=rect(0,H-6,W*bound(t/duration),6,0,ending?'#8adbb6':teal);
+ $('media').setAttribute('viewBox','0 0 '+W+' '+H);$('media').innerHTML=s;
+ if(!record){
+    $('seconds').textContent=film?Math.floor(t)+' / '+duration+' s':'';
+    $('receipt').textContent=JSON.stringify(info,null,2);
+    if(!film)$('spoken').textContent=history.length+' updates. '+(pending.length?'Outdated reports '+pending.join(', ')+'. '+(hints?'Refresh '+next+' first.':''):'All reports current.')
+ }
+ return key
+}
+function input(id,keyboard=false){
+ if(film||!evidence.frames[state].inputs_changed.includes(id))return;
+ steps.push(id);state=evidence.moves[state][id];draw(0);
+ if(keyboard) (document.querySelector('[data-id][role=button]')||$('reset')).focus()
+}
+function play(){
+ if(film){manual();return}
+ film=true;now=0;startTime=performance.now();const session=++runId;
+ $('play').textContent='Stop playback';$('hint').disabled=true;
+ function frame(t){
+  if(session!==runId)return;
+  now=Math.max(0,(t-startTime)/1000);
+  if(now<=duration){draw(now);requestAnimationFrame(frame)}
+  else{draw(duration);$('play').textContent='Try your order'}
+ }
+ requestAnimationFrame(frame)
+}
+function manual(){runId++;film=false;$('play').textContent='Watch both';$('hint').disabled=false;draw(0)}
+$('media').addEventListener('click',e=>{const item=e.target.closest('[role=button]');if(item)input(item.dataset.id)});
+$('media').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();const item=e.target.closest('[role=button]');if(item)input(item.dataset.id,true)}});
+$('reset').onclick=()=>{steps=[];state=evidence.start;manual()};
+$('hint').onclick=()=>{hints=!hints;$('hint').setAttribute('aria-pressed',String(hints));$('hint').textContent=hints?'Hide hints':'Show hints';draw(0)};
+$('play').onclick=play;
+$('copy').onclick=async()=>{
+ const value=$('demo').textContent;
+ try{await navigator.clipboard.writeText(value);$('tip').textContent='Commands copied.'}
+ catch(e){const focus=getSelection(),r=document.createRange();r.selectNodeContents($('demo'));focus.removeAllRanges();focus.addRange(r);$('tip').textContent='Commands selected. Use your usual copy shortcut.'}
+};
+addEventListener('resize',()=>draw(film?now:0));draw(0)
+</script>
+</body>
+</html>

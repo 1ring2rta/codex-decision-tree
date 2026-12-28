@@ -315,7 +315,7 @@ TOOL = {
             "decision_cursor": {
                 "type": "string",
                 "maxLength": 56,
-                "description": "With decisions=[] alone, read choices, cited agent_results, work_blockers and remaining dependencies. Follow decision_cursor until absent. Prerequisites in a review are read-only. Only its pending choices may cite review_only results.",
+                "description": "With decisions=[] alone, read choices, cited agent_results, work_blockers, result_changes, refresh_first hints and remaining dependencies. Follow decision_cursor until absent. Prerequisites in a review are read-only. Only its pending choices may cite review_only results.",
             },
             "intent_cursor": {
                 "type": "string",
@@ -340,7 +340,7 @@ TOOL = {
             },
             "replacement_result": {
                 "type": "object",
-                "description": "Use decisions=[] and the active review_id to inspect one current report for a pending choice. Copy its id and revision and a numeric source from its lost_results. Only that choice may cite this read. Keep drops the old citation. To adopt the report, revise the choice with explicit uses_results.",
+                "description": "Use decisions=[] and the active review_id to inspect one current report for a pending choice. Copy its id and revision and a numeric source from its lost_results. Only that choice may cite this read. If unavailable, refresh_first can name upstream reports to revisit. Keep drops the old citation. To adopt the report, revise the choice with explicit uses_results.",
                 "properties": {**REFERENCE, "source": REFERENCE["id"]},
                 "required": ["id", "revision", "source"],
                 "additionalProperties": False,

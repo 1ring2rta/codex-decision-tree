@@ -36,9 +36,9 @@ WRITES = {
 }
 
 
-def accept(thread, node, text, source=None):
+def accept(thread, node, text, source=None, *, refresh_from=None):
     plan = tui.home / f"{node}-plan.json"
-    data = dict(thread=thread.name, work=[node])
+    data = dict(thread=thread.name, work=[refresh_from or node])
     options = []
     if source:
         read = dict(path=source.name, sha256=sha256(source.read_bytes()).hexdigest())
@@ -46,11 +46,21 @@ def accept(thread, node, text, source=None):
         options.append("--verify-inputs")
     plan.write_text(json.dumps(data))
     packet = tui.home / f"{node}-sent.json"
-    packet.write_text(json.dumps(handoff(plan, "--for", node)))
-    assert (
-        handoff(plan, "--attach", packet, *options, text=text)["status"] == "attached"
+    if refresh_from:
+        summary = handoff(plan)
+        assert summary["handoff"] is None
+        assert summary["blocked"][0]["id"] == refresh_from
+        assert summary["refresh_first"] == [node]
+        handoff(plan, "--for", node, status=2)
+    target = (plan, "--refresh", node) if refresh_from else (plan,)
+    packet.write_text(
+        json.dumps(handoff(*target) if refresh_from else handoff(plan, "--for", node))
     )
-    return plan, "--recheck", packet
+    assert (
+        handoff(*target, "--attach", packet, *options, text=text)["status"]
+        == "attached"
+    )
+    return *target, "--recheck", packet
 
 
 def inspect(prompt):

@@ -218,6 +218,21 @@ class ContextPreview:
         notices = []
         if unavailable:
             notices.append("Unavailable here  " + names(unavailable, 20, format_id=str))
+        first = plan.selection.refresh_first
+        if first and plan.selection.multiple_stale_results:
+            notices.append("Refresh first  " + names(first, 20))
+        explained = set()
+        for n, causes in plan.selection.result_changes.items():
+            if n not in visible:
+                continue
+            source = names(
+                causes,
+                18,
+                format_id=lambda ref: "project" if ref is None else label(ref),
+            )
+            notices.append(f"Result {label(n)} · changed at {source}")
+            explained.add(label(n))
+            break
         for status, description in (
             ("withdrawn", "withdrawn"),
             ("inputs_changed", "inputs changed"),
@@ -225,7 +240,7 @@ class ContextPreview:
             affected = [
                 row["id"]
                 for row in data["choices"]
-                if row.get("result_status") == status
+                if row.get("result_status") == status and row["id"] not in explained
             ]
             if affected:
                 owners = names(affected, 20, format_id=str)

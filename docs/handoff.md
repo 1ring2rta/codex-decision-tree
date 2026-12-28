@@ -108,6 +108,8 @@ Keep the exact packet you sent, including its line endings. A worker has already
 
 This reads only the inputs selected by the current plan. The example returns `current`. Replace the predictions and it returns `mismatch` with the path that changed. In both cases the graph stays intact.
 
+If the graph already invalidated the result, the check stops before opening files. For the original packet, `unavailable` with reason `inputs_changed` can include the [changed inputs](#open-the-changed-inputs). The comparison excludes the report's own acceptance. A withdrawn report returns reason `withdrawn`. If another assignment has replaced it, the reason is `different_assignment`. Neither case discloses the replacement. If the assignment changes during a file check, `changed_during_check` discards the comparison.
+
 Add `--withdraw-changed` to withdraw that version on a confirmed mismatch. For a saved thread, use the local JSON plan containing the thread ID and the file declarations. The short `THREAD/D02` address carries no file permissions.
 
 If you pin the whole ZIP, replacing it matters even when the selected rows stay the same. To isolate a table, pin its member digest alone. A missing file, an unreadable archive or a missing selected member leaves the result in place. An incomplete check takes precedence over a mismatch on another input.
@@ -215,9 +217,41 @@ Changing a prerequisite, user rule or earlier result can make a later summary in
 
 If you withdraw a score while Main is preparing a decision that depends on it, the [write check](context-selector.md#if-an-input-changes-while-main-is-working) rejects the whole batch. Main can reconsider it with the updated inputs. The label audit can keep moving on its own branch.
 
+### Which report to update first
+
+Open [the five-decision example](validation/route.html) from a local checkout. Pick any outdated report to compare different orders. Under **Try the CLI**, save `plan.json` to the project root and copy the commands. The example uses invented reports. It runs offline with Bash and Python 3.11+.
+
+In the example, D02 measures accuracy, D03 compares it with a baseline and D04 draws the chart. Changing the validation split makes all three reports stale. D05 checks label spelling and can continue independently.
+
+To do the same on a saved thread, keep the chart and label audit selected. Inspect the plan and look for `"refresh_first": ["D02"]`. Use the IDs in **your** plan.
+
+```sh
+plan="$thread/D04+D05"
+"$tree" --handoff "$plan"
+score=$(mktemp)
+"$tree" --handoff "$plan" --refresh D02 > "$score"
+```
+
+Send only `"$score"`. The worker gets the inputs for D02 and its own declared output directories. After reviewing the calculation, save one line in `reviewed.txt` and use the same plan and report ID to take it back.
+
+```sh
+"$tree" --handoff "$plan" --refresh D02 --check "$score"
+"$tree" --handoff "$plan" --refresh D02 --attach "$score" --result reviewed.txt
+"$tree" --handoff "$plan"
+```
+
+The plan now offers D03. After that return, check again for D04. Independent reports can appear together. A feedback loop offers one starting point at a time. Listing the plan starts no workers and reads no assignment files.
+
+- `--for` still requires a listed endpoint. `--refresh` accepts one ID from the current `refresh_first` list. Both produce a single worker packet. Keep the original bytes for [a later file check](#recheck-an-accepted-result) with `--refresh D02 --recheck "$score"`.
+- A saved decision awaiting review can point back to a stale report it cited. Updating that report leaves the review open. The new evidence requires an explicit decision. Pauses, waits and withdrawals stay in effect.
+- If the path disappears or the report loses its place in the list, issue a fresh assignment from the current plan. Add `--verify-inputs` to `--check` or `--attach` to check declared files as well.
+- For a standalone plan, use its filename in place of `"$thread/D04+D05"`. Save each successful `--attach` output to a **different** file and use that file for the next step. This preserves the original work list, holds and unrelated results.
+
 ### Open the changed inputs
 
-In [this example](../tests/return_changes.py), D05 is a chart and D06 is a label audit. While the chart is being drawn, the target on D03 changes from 90% to 94%. Checking the original assignment points to the report on D03. The versions of D04 and D05 also changed because they depend on D03.
+In [this example](../tests/return_changes.py), D05 is a chart and D06 is a label audit. After Main accepts the chart, the target on D03 changes from 90% to 94%. Continue at D05. **Context** shows **Result D05 · changed at D03** and Main gets the new target. D04 and D05 also have new path versions because they depend on D03.
+
+You can do this without the original packet. Keep the packet if you want to compare the assignment or check files later. With the exact packet, `--recheck` points back to D03.
 
 Now issue a new assignment and change a rounding rule on D02 and D04. The score on D02 needs to be calculated again. In a terminal, the check prints a shortcut below the JSON. Here `$thread` stands for the saved thread ID.
 
@@ -228,7 +262,7 @@ D05 · User rules D02, D04 · Reports D02 · Preview current inputs
 
 Opening the address previews both cards. D05 and D06 remain the working points until you send an ordinary message. The audit can continue independently.
 
-For scripts, read `preview_at` from the JSON when `--check` exits with status 1 and reports `changed`. Each entry in `changes` names a field. Where possible, `owners` lists the cards in the current selection. On reports, `added` and `unavailable` distinguish arrivals and losses from replacements. `path_versions` comes last. IDs outside the selection contribute only to a count.
+For scripts, look for `preview_at` in the JSON when `--check` or `--recheck` exits with status 1. Each entry in `changes` names a field. Where possible, `owners` lists the cards in the current selection. On reports, `added` and `unavailable` distinguish arrivals and losses from replacements. `path_versions` comes last. IDs outside the selection contribute only to a count.
 
 The preview opens the assigned card if a rule applies to the whole project, more than eight inputs changed or the check cannot identify a source. Standalone plans and mismatched threads or workspaces have no preview address. A preview never accepts a result.
 

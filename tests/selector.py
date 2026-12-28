@@ -1,5 +1,6 @@
 """Run in isolation with python3 -IS tests/selector.py."""
 
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ from context_selector import (
     follow_work,
     nearest_causes,
     prioritize_blockers,
+    prioritize_changes,
     prioritize_results,
     reconnect_work,
     remaining_scopes,
@@ -33,6 +35,70 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_refresh_crosses_plain_choices_and_keeps_independent_inputs(self):
+        parents = {
+            1: (),
+            2: (1,),
+            3: (2,),
+            4: (3,),
+            5: (1,),
+            6: (4, 5),
+            7: (1,),
+        }
+        stale = "inputs_changed"
+        index = DecisionIndex(
+            parents,
+            {},
+            result_status={
+                1: "withdrawn",
+                2: stale,
+                4: stale,
+                5: stale,
+                6: stale,
+                7: stale,
+            },
+        )
+        plan = select_context(index, [6])
+        self.assertCountEqual(plan.refresh_first, (2, 5))
+        self.assertEqual(select_context(index, [4]).refresh_first, (2,))
+        self.assertNotIn(7, plan.order)
+        self.assertEqual(
+            select_context(replace(index, review={3}), [4]).refresh_first, (2,)
+        )
+        self.assertEqual(
+            select_context(replace(index, review={1}), [6]).refresh_first, ()
+        )
+        index = replace(index, result_status={4: stale, 5: stale, 6: stale})
+        self.assertCountEqual(select_context(index, [6]).refresh_first, (4, 5))
+        self.assertEqual(
+            select_context(replace(index, result_status={6: stale}), [6]).refresh_first,
+            (6,),
+        )
+        self.assertEqual(plan.groups, select_context(index, [6]).groups)
+
+    def test_refresh_takes_one_stable_entry_per_cycle_and_rechecks_on_return(self):
+        parents = {"x": (10, 2), 10: ("x",), 2: (10,), "end": ("x",)}
+        index = DecisionIndex(
+            parents, {}, result_status=dict.fromkeys(parents, "inputs_changed")
+        )
+        for root in parents:
+            self.assertEqual(select_context(index, [root]).refresh_first, (2,))
+        for node, expected in [(2, 10), (10, "x"), ("x", "end")]:
+            index = replace(
+                index,
+                result_status={
+                    n: s for n, s in index.result_status.items() if n != node
+                },
+            )
+            self.assertEqual(select_context(index, ["end"]).refresh_first, (expected,))
+
+    def test_refresh_on_a_deep_chain_is_iterative(self):
+        parents = {n: (n - 1,) if n else () for n in range(5000)}
+        index = DecisionIndex(
+            parents, {}, result_status={0: "inputs_changed", 4999: "inputs_changed"}
+        )
+        self.assertEqual(select_context(index, [4999]).refresh_first, (0,))
+
     def test_key_ranking_uses_only_the_selected_path(self):
         order = ("tip", "near", "ordinary", "rare", "shared", "manual")
         parents = {
@@ -226,6 +292,30 @@ class SelectionPolicy(unittest.TestCase):
         self.assertEqual(focused.priority_results, ())
         self.assertEqual(focused.result_status, {2: "withdrawn", 3: "inputs_changed"})
         self.assertEqual(focused.results, original.results)
+
+    def test_change_hints_preserve_work_citations_schedule_and_scope(self):
+        index = DecisionIndex(
+            {1: (), 2: (1,), 3: (), 4: (2,), 5: (4, 3), 6: ()},
+            {},
+            result_inputs={1: "target", 3: "score", 6: "elsewhere"},
+            result_status={5: "inputs_changed"},
+            result_citations={5: (3,)},
+        )
+        notes = {"note": Material(5, 5)}
+        tips = ["note"]
+        base = select_context(index, tips, material=notes)
+        ranked = prioritize_results(index, base, tips, material=notes)
+        changed = replace(ranked, result_changes={5: (None, 1, 6)})
+        focused = prioritize_changes(changed, tips, material=notes)
+        self.assertEqual(focused.choice_order, (5, 3, 1, 4, 2))
+        self.assertEqual(focused.priority_results, (3, 1))
+        self.assertEqual(focused.direct_result_count, 1)
+        self.assertEqual(focused.order, ranked.order)
+        self.assertEqual(focused.groups, base.groups)
+        self.assertEqual(focused.results, base.results)
+        self.assertEqual(focused.material, ("note",))
+        held = replace(changed, work_blockers={5: (2,)})
+        self.assertIs(prioritize_changes(held, tips, material=notes), held)
 
     def test_blocker_ranking_keeps_owners_and_citations_before_the_causes(self):
         graph = {

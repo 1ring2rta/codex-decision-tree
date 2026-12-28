@@ -1,7 +1,7 @@
 """Select an explicit assignment or accept a checked result without running Codex."""
 
 import argparse
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import os
@@ -16,6 +16,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_results
+import result_sources
 from board import Board, clean
 from components import read_items, reference
 from compose import MAX_WORK, graph_index, recent_releases, release_packet
@@ -23,12 +24,14 @@ from context_pages import choice, material_card, scoped_quote
 from context_selector import (
     DecisionIndex,
     dependency_order,
+    dependency_schedule,
     dependents,
+    refresh_first,
     select_context,
     split_work,
 )
 from graph import card_ids, label
-from handoff_changes import explain
+from handoff_changes import accepted_changes, explain
 from patch_paths import relative_path
 
 
@@ -65,6 +68,50 @@ def partition(parents, work, holds):
         for root, path in causes.items()
     ]
     return ready, blocked
+
+
+@dataclass(frozen=True, slots=True)
+class Refresh:
+    """An explicit request from the operator, never taken from worker JSON."""
+
+    node: str
+    # A recheck binds the exact accepted packet before any file access.
+    # The accepted node will no longer be first in the refresh order.
+    accepted: bool = False
+
+    def __post_init__(self):
+        names([self.node], 1)
+
+    def reachable(self, parents, ready, extra=()):
+        """Only an active work path or a pending citation can reach a report."""
+        return self.node in dependency_order(parents, (*ready, *extra))
+
+
+def review_sources(board, blocked, declared, *, accepted=False):
+    """Trace only citations that are still strictly upstream of a local review.
+
+    An explicit hold on a work path takes precedence over a lost citation.
+    Pending choices, navigation links and unrelated inputs cannot lend scope.
+    """
+    if not blocked or not board.citing or not board.results:
+        return ()
+    owners = set()
+    for entry in blocked:
+        causes = [item["id"] for item in entry["by"]]
+        if any(name in declared for name in causes):
+            continue
+        ids = [int(name[1:]) for name in causes]
+        if any(
+            board.selection_rows[n].get("result_hold")
+            or board.selection_rows[n].get("correction")
+            for n in ids
+        ):
+            continue
+        owners.update(ids)
+    if not owners or owners.isdisjoint(board.citing):
+        return ()
+    sources = board.pending_citations.sources(sorted(owners), accepted=accepted)
+    return tuple(dict.fromkeys(sources))
 
 
 def project_path(path):
@@ -165,7 +212,16 @@ def add_access(packet, access, parents, scope):
             packet.setdefault("access", {})[name] = chosen
 
 
-def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
+def thread_plan(
+    home,
+    plan,
+    *,
+    change=None,
+    issued=None,
+    plan_file=None,
+    with_result=False,
+    refresh=None,
+):
     """Read a graph, or compare and write one result in the same transaction."""
     if set(plan) - {"thread", "work", "holds", "access", "workspace"} or not isinstance(
         plan["thread"], str
@@ -174,6 +230,9 @@ def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
     thread = str(UUID(plan["thread"]))
     work = names(plan.get("work"), MAX_WORK)
     card_ids("+".join(work), MAX_WORK)
+    if refresh and card_ids(refresh.node, 1)[0] < 0:
+        raise ValueError("Only a decision can receive a refreshed report")
+    target = (refresh.node,) if refresh else work
     path = home / "decisions" / thread
 
     def enabled():
@@ -188,7 +247,7 @@ def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
     if change:
         # A C-card may contain a private note or quote another path. Never
         # promote a result based on that narrower selection to its decision.
-        (n,) = card_ids(work[0], MAX_WORK)
+        (n,) = card_ids(target[0], MAX_WORK)
         if n < 0:
             raise ValueError("Only a decision assignment can receive a result")
         previous, text, source = change
@@ -197,12 +256,19 @@ def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
                 raise ValueError("No enabled graph for this thread")
             items = (
                 read_items(board)
-                if any(s.startswith("C") for s in (*holds, *access))
+                if any(s.startswith("C") for s in (*work, *holds, *access))
                 else {}
             )
             index = saved_index(board)
             current = saved(
-                board, items, work, holds, access, index=index, issued=previous
+                board,
+                items,
+                work,
+                holds,
+                access,
+                index=index,
+                issued=previous,
+                refresh=refresh,
             )
             if packet := current["handoff"]:
                 packet["workspace"] = workspace(plan) or board.files.workspace
@@ -214,14 +280,21 @@ def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
             item = updated_result(previous, source, text, basis, prior)
             opened = {}
             if item != prior:
-                agent_results.append(db, board.cutoff, board.files.workspace, n, item)
+                versions = (
+                    result_sources.snapshot(board, index, packet, item)
+                    if item
+                    else None
+                )
+                agent_results.append(
+                    db, board.cutoff, board.files.workspace, n, item, versions
+                )
                 if board.citing:
                     opened = board.review_results(db, board.rows.copy(), changed=n)
             # The write lock may have taken time to acquire. Roll back and
             # reselect outside the transaction if the owner edited the plan.
             if plan_file and not plan_file.current():
                 raise PlanChanged
-        receipt = dict(status="attached" if item else "detached", work=list(work))
+        receipt = dict(status="attached" if item else "detached", work=list(target))
         if item and item == prior:
             receipt["retained_packet_sha256"] = prior["packet_sha256"]
         if opened:
@@ -239,13 +312,20 @@ def thread_plan(home, plan, *, change=None, issued=None, plan_file=None):
     for _ in range(3 if issued is not None else 1):
         version = board.read_version
         items = read_items(board) if material else {}
-        result = saved(board, items, work, holds, access, issued=issued)
+        result = saved(
+            board, items, work, holds, access, issued=issued, refresh=refresh
+        )
         if result["handoff"]:
             result["handoff"]["workspace"] = workspace(plan) or board.files.workspace
         board.refresh()
         if not enabled():
             break
         if board.read_version == version:
+            if with_result:
+                # A stale result is hidden from the handoff. Use only its
+                # local receipt from this same consistent board snapshot.
+                (owner,) = card_ids(target[0], MAX_WORK)
+                return result, board.results.get(owner) if result["handoff"] else None
             return result
     raise ValueError("Graph changed during handoff. Read it again.")
 
@@ -298,7 +378,7 @@ def issued_order(index, issued):
     return replace(index, parents={**index.parents, **changed})
 
 
-def saved(board, items, work, holds, access, *, index=None, issued=None):
+def saved(board, items, work, holds, access, *, index=None, issued=None, refresh=None):
     index = index or saved_index(board)
     parents = {
         label(n): tuple(
@@ -309,6 +389,7 @@ def saved(board, items, work, holds, access, *, index=None, issued=None):
     for n, item in items.items():
         if item["root"] in index.parents:
             parents[label(n)] = (label(item["parent"]),)
+    declared = holds
     holds = dict(holds)
     rows = board.selection_rows
     for n in index.parents:
@@ -342,14 +423,33 @@ def saved(board, items, work, holds, access, *, index=None, issued=None):
                 ),
             )
     ready, blocked = partition(parents, work, holds)
+    accepted = refresh is not None and refresh.accepted
+    sources = (
+        review_sources(board, blocked, declared, accepted=accepted)
+        if index.result_status or accepted
+        else ()
+    )
+    extra = ()
+    if refresh:
+        if not refresh.reachable(parents, ready, map(label, sources)):
+            return dict(handoff=None, blocked=[])
+        ready, blocked = partition(parents, (refresh.node,), holds)
+    elif sources:
+        # The full plan can be blocked. Never render the held decision or
+        # its other inputs just to recover a report ID.
+        order = dependency_order(index.parents, sources)
+        groups = dependency_schedule(index.parents, order)
+        extra = refresh_first(index.parents, groups, index.result_status)
     if not ready:
-        return dict(handoff=None, blocked=blocked)
+        return plan_summary(None, blocked, map(label, extra))
     roots = card_ids("+".join(ready), MAX_WORK)
     material = {n: reference(item) for n, item in items.items()}
     view = index
     if issued is not None and issued.get("thread") == board.thread:
         view = issued_order(index, issued)
     selected = select_context(view, roots, material=material)
+    if refresh and not refresh.accepted and roots[0] not in selected.refresh_first:
+        return dict(handoff=None, blocked=[])
     scope = set(selected.order)
     packet = dict(
         thread=board.thread,
@@ -412,7 +512,15 @@ def saved(board, items, work, holds, access, *, index=None, issued=None):
             dict(path=path, nodes=list(owners))
         )
     add_access(packet, access, parents, map(label, visible))
-    return dict(handoff=packet, blocked=blocked)
+    return plan_summary(packet, blocked, map(label, (*selected.refresh_first, *extra)))
+
+
+def plan_summary(packet, blocked, first):
+    """Keep suggestions outside the exact packet issued to a worker."""
+    result = dict(handoff=packet, blocked=blocked)
+    if hints := list(dict.fromkeys(first)):
+        result["refresh_first"] = hints
+    return result
 
 
 def workspace(plan):
@@ -420,7 +528,7 @@ def workspace(plan):
         return names([plan["workspace"]], 1)[0]
 
 
-def project(plan, *, bases=None):
+def project(plan, *, bases=None, refresh=None):
     """Select standalone project inputs. Copy only fields with defined meaning."""
     if not isinstance(plan, dict) or set(plan) - {
         "nodes",
@@ -452,6 +560,10 @@ def project(plan, *, bases=None):
             raise ValueError("Invalid node fields")
         parents[name] = names(row.get("depends_on", []))
     ready, blocked = partition(parents, work, plan.get("holds", {}))
+    if refresh:
+        if not refresh.reachable(parents, ready):
+            return dict(handoff=None, blocked=[])
+        ready, blocked = (refresh.node,), []
     selection = select_context(DecisionIndex(parents, {}), ready)
     chosen = {}
     for n in selection.order:
@@ -475,9 +587,18 @@ def project(plan, *, bases=None):
     if name := workspace(plan):
         packet["workspace"] = name
     add_access(packet, plan.get("access", {}), parents, chosen)
+    first = ()
     if "results" in plan or "withdrawn_results" in plan or bases is not None:
         project_results(plan, packet, parents, bases)
-    return dict(handoff=packet if ready else None, blocked=blocked)
+        status = {
+            n: row["result_status"]
+            for n, row in chosen.items()
+            if "result_status" in row
+        }
+        first = refresh_first(parents, selection.groups, status)
+    if refresh and not refresh.accepted and refresh.node not in first:
+        return dict(handoff=None, blocked=[])
+    return plan_summary(packet if ready else None, blocked, first)
 
 
 def project_results(plan, packet, parents, bases):
@@ -620,16 +741,32 @@ def packet_digest(packet, source):
     return sha256(raw.encode()).hexdigest()
 
 
-def select(plan, endpoint=None, *, issued=None):
+def select(plan, endpoint=None, *, issued=None, refresh=None):
     work = names(plan.get("work"), MAX_WORK)
     if endpoint is not None:
+        if refresh:
+            raise ValueError("Choose either --for or --refresh")
         if endpoint not in work:
             raise ValueError("Expected one of the listed work endpoints")
         plan = dict(plan, work=[endpoint])
+    return read_plan(plan, issued, refresh=refresh)
+
+
+def read_plan(plan, issued, *, with_result=False, refresh=None):
     if "thread" in plan:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        return thread_plan(home.expanduser(), plan, issued=issued)
-    return project(plan)
+        return thread_plan(
+            home.expanduser(),
+            plan,
+            issued=issued,
+            with_result=with_result,
+            refresh=refresh,
+        )
+    result = project(plan, refresh=refresh)
+    if with_result:
+        (owner,) = (refresh.node,) if refresh else plan["work"]
+        return result, plan.get("results", {}).get(owner) if result["handoff"] else None
+    return result
 
 
 def comparable(packet):
@@ -658,16 +795,25 @@ def packet_work(previous):
     if "dependency_groups" not in previous or not (
         "nodes" in previous or "choices" in previous
     ):
-        raise ValueError("Expected the packet printed by --for")
+        raise ValueError("Expected the packet printed by --for or --refresh")
     return work
 
 
-def inspect_assignment(plan, previous, verify_inputs):
+def requested(plan, node, refresh):
+    """The worker cannot expand the plan by naming a different endpoint."""
+    return (
+        node == refresh.node if refresh else node in names(plan.get("work"), MAX_WORK)
+    )
+
+
+def inspect_assignment(plan, previous, verify_inputs, *, refresh=None):
     """Read files only through a matching, currently selected plan."""
     work = packet_work(previous)
-    if work[0] not in names(plan.get("work"), MAX_WORK):
+    if not requested(plan, work[0], refresh):
         return dict(status="unavailable", work=list(work))
-    current = select(plan, work[0], issued=previous)
+    current = select(
+        plan, None if refresh else work[0], issued=previous, refresh=refresh
+    )
     result = compare(previous, current)
     if verify_inputs and result["status"] == "current":
         from verify_inputs import verify
@@ -679,13 +825,13 @@ def inspect_assignment(plan, previous, verify_inputs):
     return result
 
 
-def check(plan, previous, *, verify_inputs=False, reload_plan=None):
-    result = inspect_assignment(plan, previous, verify_inputs)
+def check(plan, previous, *, verify_inputs=False, reload_plan=None, refresh=None):
+    result = inspect_assignment(plan, previous, verify_inputs, refresh=refresh)
     if "inputs" in result and (reload_plan or "thread" in plan):
         # Do not return a file receipt for a task that was paused or
         # reassigned during a long read. The second comparison reads no files.
         latest = reload_plan() if reload_plan else plan
-        checked = inspect_assignment(latest, previous, False)
+        checked = inspect_assignment(latest, previous, False, refresh=refresh)
         if checked["status"] != "current":
             return checked
     return result
@@ -695,6 +841,8 @@ def compare(previous, current):
     work = previous["work"]
     if current["blocked"]:
         return dict(status="blocked", work=list(work), by=current["blocked"][0]["by"])
+    if current["handoff"] is None:
+        return dict(status="unavailable", work=list(work))
     before, after = comparable(previous), comparable(current["handoff"])
     changes = []
     for field in before.keys() | after.keys():
@@ -721,6 +869,7 @@ def preview_hint(comparison):
         "released_intent": "Released rules",
         "earlier_releases": "Released rules",
         "agent_results": "Reports",
+        "withdrawn_results": "Withdrawals",
         "choices": "Decisions",
         "access": "Access",
         "material": "Notes and replies",
@@ -787,18 +936,29 @@ def updated_result(previous, source, text, basis, prior):
 
 
 def change_result(
-    plan, previous, text, *, source=None, verify_inputs=False, reload_plan=None
+    plan,
+    previous,
+    text,
+    *,
+    source=None,
+    verify_inputs=False,
+    reload_plan=None,
+    refresh=None,
 ):
     """Attach one reviewed line or withdraw it using a fresh assignment packet."""
     (node,) = names(previous.get("work"), 1)
-    if node not in names(plan.get("work"), MAX_WORK):
+    if not requested(plan, node, refresh):
         raise ValueError("Assignment unavailable")
+    if refresh and refresh.accepted != (text is None):
+        raise ValueError(
+            "Use --refresh to attach a new result or recheck its exact packet"
+        )
     if text is not None:
         text = clean(text, 600)
     if verify_inputs:
         # Never take a SQLite writer lock while streaming project files.
         # Recheck the same packet under the lock before committing.
-        receipt = inspect_assignment(plan, previous, True)
+        receipt = inspect_assignment(plan, previous, True, refresh=refresh)
         if receipt["status"] == "changed":
             raise AssignmentChanged(receipt)
         if receipt["status"] != "current":
@@ -810,17 +970,19 @@ def change_result(
     for _ in range(3):
         if reload_plan:
             plan = reload_plan()
-            if node not in names(plan.get("work"), MAX_WORK):
+            if not requested(plan, node, refresh):
                 raise AssignmentChanged(dict(status="unavailable", work=[node]))
         try:
-            return commit_result(plan, node, previous, text, source, plan_file)
+            return commit_result(
+                plan, node, previous, text, source, plan_file, refresh=refresh
+            )
         except PlanChanged:
             continue
     raise ValueError("Plan changed during handoff. Check the assignment again.")
 
 
-def commit_result(plan, node, previous, text, source, plan_file):
-    target = dict(plan, work=[node])
+def commit_result(plan, node, previous, text, source, plan_file, *, refresh=None):
+    target = plan if refresh else dict(plan, work=[node])
     if "thread" in plan:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         return thread_plan(
@@ -828,9 +990,10 @@ def commit_result(plan, node, previous, text, source, plan_file):
             target,
             change=(previous, text, source),
             plan_file=plan_file,
+            refresh=refresh,
         )
     bases = {}
-    require_match(previous, project(target, bases=bases))
+    require_match(previous, project(target, bases=bases, refresh=refresh))
     results = dict(plan.get("results", {}))
     withdrawn = dict(plan.get("withdrawn_results", {}))
     item = updated_result(previous, source, text, bases[node], results.get(node))
@@ -871,7 +1034,44 @@ def supplied_results(sent, current):
     ]
 
 
-def recheck(plan, sent, *, source=None, withdraw_changed=False, reload_plan=None):
+def inactive_result(sent, source, packet, record):
+    """A withdrawn or superseded result cannot authorize a new comparison."""
+    (node,) = packet["work"]
+    receipt = dict(status="unavailable", work=[node], reason="no_current_result")
+    if any(sent.get(k) != packet.get(k) for k in ("thread", "workspace")):
+        return receipt
+    if (record and "withdrawn" in record) or node in packet.get(
+        "withdrawn_results", {}
+    ):
+        return dict(receipt, reason="withdrawn")
+    if not record:
+        return receipt
+    if record["packet_sha256"] != packet_digest(sent, source):
+        return dict(receipt, reason="different_assignment")
+    receipt["reason"] = "inputs_changed"
+    try:
+        changes = accepted_changes(
+            comparable(sent), comparable(packet), record, MAX_WORK
+        )
+    except (KeyError, TypeError, AttributeError, ValueError):
+        # A malformed historical packet cannot establish a source.
+        return receipt
+    return dict(changes, **receipt)
+
+
+def interrupted_recheck(comparison):
+    # The final comparison uses the post-acceptance packet. It can now
+    # belong to a different assignment. Never route an old receipt to it.
+    if comparison["status"] == "changed":
+        return dict(
+            status="changed", work=comparison["work"], reason="changed_during_check"
+        )
+    return comparison
+
+
+def recheck(
+    plan, sent, *, source=None, withdraw_changed=False, reload_plan=None, refresh=None
+):
     """Check a result against its original receipt, using only current read scopes.
 
     Accepting a result itself changes the assignment. Bind the exact outgoing
@@ -882,24 +1082,35 @@ def recheck(plan, sent, *, source=None, withdraw_changed=False, reload_plan=None
 
     (node,) = packet_work(sent)
     work = [node]
-    if node not in names(plan.get("work"), MAX_WORK):
+    if not requested(plan, node, refresh):
         return dict(status="unavailable", work=work)
-    current = select(plan, node, issued=sent)
+    if refresh:
+        refresh = replace(refresh, accepted=True)
+    current, record = read_plan(
+        plan if refresh else dict(plan, work=work),
+        sent,
+        with_result=True,
+        refresh=refresh,
+    )
     if current["blocked"]:
         return dict(status="blocked", work=work, by=current["blocked"][0]["by"])
     packet = current["handoff"]
+    if packet is None:
+        return dict(status="unavailable", work=work)
     accepted = next(
         (r for r in packet.get("agent_results", ()) if r["node"] == node), None
     )
     if not accepted:
-        return dict(status="unavailable", work=work, reason="no_current_result")
+        return inactive_result(sent, source, packet, record)
     if accepted["packet_sha256"] != packet_digest(sent, source):
         return dict(status="changed", work=work, reason="different_assignment")
     # In saved threads an external plan can change allowed reads, destinations
     # or the workspace name without changing the local graph version.
-    for field in ("thread", "workspace", "access"):
+    for field in ("thread", "workspace"):
         if packet.get(field) != sent.get(field):
             return dict(status="changed", work=work, reason=field)
+    if packet.get("access") != sent.get("access"):
+        return dict(explain(sent, packet, ["access"], MAX_WORK), reason="access")
 
     inputs = verify(packet, confirm_mismatch=True)
     states = {item["status"] for item in inputs}
@@ -923,18 +1134,22 @@ def recheck(plan, sent, *, source=None, withdraw_changed=False, reload_plan=None
         try:
             # The normal withdrawal compares the live packet under the
             # board write lock and opens cited decisions in one transaction.
-            result = change_result(plan, packet, None, reload_plan=reload_plan)
+            result = change_result(
+                plan, packet, None, reload_plan=reload_plan, refresh=refresh
+            )
         except AssignmentChanged as exc:
-            return exc.comparison
+            return interrupted_recheck(exc.comparison)
         if "thread" in plan:
             receipt.update(result)
         else:
             receipt["plan"] = result
         receipt["status"] = "withdrawn"
     else:
-        comparison = check(reload_plan() if reload_plan else plan, packet)
+        comparison = check(
+            reload_plan() if reload_plan else plan, packet, refresh=refresh
+        )
         if comparison["status"] != "current":
-            return comparison
+            return interrupted_recheck(comparison)
     return receipt
 
 
@@ -959,6 +1174,12 @@ def main():
         "target", help="THREAD/D01+D02, project JSON file or - for stdin"
     )
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument(
+        "--refresh",
+        type=Refresh,
+        metavar="ID",
+        help="Issue one refresh_first report from this plan. Repeat --refresh ID with --check, --attach or --recheck. Keeps work and holds in place.",
+    )
     mode.add_argument(
         "--for",
         dest="endpoint",
@@ -968,12 +1189,12 @@ def main():
     mode.add_argument(
         "--check",
         metavar="PACKET",
-        help="Compare a previous --for packet with current inputs. On a changed path, inspect the owners and open preview_at with --at. Exit 1 if review is needed.",
+        help="Compare an assignment with current inputs. On a changed path, inspect the owners and open preview_at with --at. Exit 1 if review is needed.",
     )
     mode.add_argument(
         "--recheck",
         metavar="PACKET",
-        help="Check this assignment's selected files against its original --for packet and current plan. Matching supplied_results need separate checks.",
+        help="Recheck an accepted result with its original packet. Locate changed inputs before reading files. Matching supplied_results need separate checks.",
     )
     parser.add_argument(
         "--withdraw-changed",
@@ -983,7 +1204,7 @@ def main():
     mode.add_argument(
         "--attach",
         metavar="PACKET",
-        help="Check a previous --for packet and attach a reviewed result. Writes the saved thread or prints an updated standalone plan.",
+        help="Check an assignment and attach a reviewed result. Writes the saved thread or prints an updated standalone plan.",
     )
     mode.add_argument(
         "--detach",
@@ -1002,6 +1223,10 @@ def main():
     )
     args = parser.parse_args()
     try:
+        if args.refresh and (args.endpoint is not None or args.detach is not None):
+            raise ValueError(
+                "Use --refresh alone or with --check, --attach or --recheck"
+            )
         if args.result is not None and args.attach is None:
             raise ValueError("Use --result with --attach")
         if args.verify_inputs and args.attach is None and args.check is None:
@@ -1031,7 +1256,7 @@ def main():
         if sep and re.fullmatch(r"[a-fA-F0-9-]{36}", addr):
             plan = dict(thread=str(UUID(addr)), work=cards.split("+"))
         elif (
-            packet_path is not None
+            (packet_path is not None or args.refresh)
             and args.target != "-"
             and Path(args.target).is_file()
         ):
@@ -1059,6 +1284,7 @@ def main():
                 source=checksum,
                 withdraw_changed=args.withdraw_changed,
                 reload_plan=reload_plan,
+                refresh=args.refresh,
             )
         elif args.attach is not None or args.detach is not None:
             result = change_result(
@@ -1068,20 +1294,43 @@ def main():
                 source=checksum,
                 verify_inputs=args.verify_inputs,
                 reload_plan=reload_plan,
+                refresh=args.refresh,
             )
         elif args.check is not None:
             result = check(
-                plan, sent, verify_inputs=args.verify_inputs, reload_plan=reload_plan
+                plan,
+                sent,
+                verify_inputs=args.verify_inputs,
+                reload_plan=reload_plan,
+                refresh=args.refresh,
             )
         else:
-            result = select(plan, args.endpoint)
-            if args.endpoint is not None:
+            result = select(plan, args.endpoint, refresh=args.refresh)
+            if reload_plan and not reload_plan.current():
+                raise ValueError("Plan changed during selection. Read it again.")
+            if args.endpoint is not None or args.refresh:
                 if result["blocked"] or not result["handoff"]:
+                    if args.refresh:
+                        raise ValueError(
+                            "Report unavailable for refresh. Check refresh_first in the current plan."
+                        )
                     raise ValueError(
                         "Endpoint is blocked. Inspect the full plan locally."
                     )
                 result = result["handoff"]
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        if (
+            packet_path is None
+            and args.endpoint is None
+            and not args.refresh
+            and result.get("refresh_first")
+            and sys.stdout.isatty()
+            and sys.stderr.isatty()
+        ):
+            first = result["refresh_first"][0]
+            print(
+                f"To update one report, repeat with --refresh={first}", file=sys.stderr
+            )
         if args.check is not None or args.recheck is not None:
             if result.get("preview_at") and sys.stdout.isatty() and sys.stderr.isatty():
                 print(preview_hint(result), file=sys.stderr)

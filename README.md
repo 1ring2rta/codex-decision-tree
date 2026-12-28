@@ -71,6 +71,10 @@ The worker gets the split, the scoring rule and the path to one input file. [Che
 
 If the plan changes while the worker runs, `--check` identifies the affected inputs. In a saved thread, [open those cards together](docs/handoff.md#open-the-changed-inputs) with `--at`.
 
+Changed the split after the chart was drawn? [Update the score first](docs/handoff.md#which-report-to-update-first). The plan shows which reports are ready to redo. Send one with `--refresh ID` and keep your place on the chart.
+
+**[Which report goes first?](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/route.html)** Save the HTML and open it locally, or open `docs/validation/route.html` from a checkout. Try to finish in three updates, watch both orders in 21 seconds or run the same example in your terminal.
+
 Suppose Codex centers a plot at **93.79%** and chooses a vector format in the same turn. Then someone replaces the predictions file. [Recheck the accepted score](docs/handoff.md#recheck-an-accepted-result) with the original assignment. If you withdraw it, [only the axis comes back for review](docs/handoff.md#when-a-saved-choice-uses-a-result). The vector format still stands.
 
 What if a second worker interpreted the score? When you return to the chart, Codex gives the cited interpretation and its source priority over other reports. [Check the two assignments separately](docs/handoff.md#check-a-report-and-its-source). A matching report template tells you nothing about the current predictions.

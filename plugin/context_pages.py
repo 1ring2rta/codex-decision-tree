@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from heapq import merge
 from itertools import groupby, islice
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
 from agent_results import cited, identity, public_result, received
@@ -386,8 +386,24 @@ def live_parents(parents, rows):
     return [p for p in parents if p in rows and not rows[p].get("retired")]
 
 
+def mark_result(item, status, refresh):
+    """Give full choices, short notices and review inputs the same signal."""
+    if status:
+        item["result_status"] = status
+        if refresh:
+            item["refresh_first"] = True
+
+
 def choice(
-    n, row, rows, *, paged=False, source=None, evidence=False, result_status=None
+    n,
+    row,
+    rows,
+    *,
+    paged=False,
+    source=None,
+    evidence=False,
+    result_status=None,
+    refresh=False,
 ):
     """Use identical text and review rules in a request and its later pages."""
     item = dict(id=label(n), revision=row["revision"])
@@ -410,8 +426,7 @@ def choice(
         item["decision"] = row["value"]["decision"]
         if sources := cited(row):
             item["uses_results"] = list(map(label, sources))
-    if result_status:
-        item["result_status"] = result_status
+    mark_result(item, result_status, refresh)
     if row.get("correction"):
         item["status"] = "user_edit"
     if is_key(row):
@@ -441,19 +456,30 @@ class ParentBlock:
 
 
 @dataclass(frozen=True, slots=True)
-class WorkBlock:
+class RouteBlock:
     work: int
     causes: tuple
     total: int
+    field: str = "work_blockers"
 
     def render(self):
-        item = dict(id=label(self.work), by=list(map(label, self.causes)))
+        item = dict(
+            id=label(self.work),
+            by=["project" if n is None else label(n) for n in self.causes],
+        )
         if self.total > len(self.causes):
             item["total"] = self.total
         return item
 
 
-def attach_blockers(packet, routes, room, *, needs_page):
+def first_route_bytes(routes, field):
+    """Reserve just the smallest inline preview of the first explanation."""
+    work, causes = next(iter(routes.items()))
+    item = RouteBlock(work, causes[:2], len(causes)).render()
+    return len(f',"{field}":[]') + projected_bytes(item)
+
+
+def attach_routes(packet, routes, room, *, needs_page, field="work_blockers"):
     """Spend spare bytes only after the working choices and reports fit.
 
     The caller reserved one decision cursor. Return its bytes only when
@@ -465,14 +491,14 @@ def attach_blockers(packet, routes, room, *, needs_page):
     # first pass never serializes a large list of unselected details.
     for limit in (INLINE_INPUTS, 2):
         shown = []
-        spent = len(',"work_blockers":[]')
+        spent = len(f',"{field}":[]')
         complete = True
         for work, causes in routes.items():
             if len(causes) > limit:
                 if limit != 2:
                     break
                 complete = False
-            item = WorkBlock(work, causes[:limit], len(causes)).render()
+            item = RouteBlock(work, causes[:limit], len(causes)).render()
             cost = projected_bytes(item) + bool(shown)
             last = len(shown) + 1 == len(routes)
             if spent + cost > room + (refund if last and complete else 0):
@@ -481,19 +507,19 @@ def attach_blockers(packet, routes, room, *, needs_page):
             spent += cost
         if len(shown) == len(routes) or limit == 2:
             if shown:
-                packet["work_blockers"] = shown
+                packet[field] = shown
                 room -= spent
             if complete and len(shown) == len(routes):
                 room += refund
             return room
 
 
-def missing_blockers(packet, routes):
-    shown = packet.get("work_blockers", ())
+def missing_routes(packet, routes, field="work_blockers"):
+    shown = packet.get(field, ())
     for i, (work, causes) in enumerate(routes.items()):
         start = len(shown[i]["by"]) if i < len(shown) else 0
         for pos in range(start, len(causes), PARENT_BLOCK):
-            yield WorkBlock(work, causes[pos : pos + PARENT_BLOCK], len(causes))
+            yield RouteBlock(work, causes[pos : pos + PARENT_BLOCK], len(causes), field)
 
 
 def parent_blocks(board, n, start):
@@ -509,6 +535,7 @@ def inline_nodes(packet):
 
 def missing_choices(board, packet, selection, *, evidence=False, blockers=()):
     """Keep a result with its prerequisites, even across pages."""
+    first = frozenset(selection.refresh_first)
     if evidence:
         needed = {
             n
@@ -546,6 +573,7 @@ def missing_choices(board, packet, selection, *, evidence=False, blockers=()):
                 support,
                 selection.review_sources,
                 result_status=selection.result_status,
+                first=first,
             )
         if pending:
             for group in selection.groups:
@@ -560,6 +588,7 @@ def missing_choices(board, packet, selection, *, evidence=False, blockers=()):
                 blockers,
                 selection.review_sources,
                 result_status=selection.result_status,
+                first=first,
             )
     yield from choice_refs(
         board,
@@ -568,7 +597,16 @@ def missing_choices(board, packet, selection, *, evidence=False, blockers=()):
         selection.review_sources,
         evidence=evidence,
         result_status=selection.result_status,
+        first=first,
     )
+
+
+class ChoiceRef(NamedTuple):
+    node: int
+    cycle: int | None
+    source: int | None
+    result_status: str | None
+    refresh: bool
 
 
 def choice_refs(
@@ -580,15 +618,15 @@ def choice_refs(
     evidence=False,
     reference=False,
     result_status=None,
+    first=(),
 ):
     for group in groups:
         cycle = group[0] if len(group) > 1 else None
         for n in group:
             if n not in needed:
                 continue
-            yield n, cycle, sources.get(n), (
-                result_status.get(n) if result_status else None
-            )
+            status = result_status.get(n) if result_status else None
+            yield ChoiceRef(n, cycle, sources.get(n), status, n in first)
             row = board.selection_rows[n]
             if row.get("result_hold"):
                 continue
@@ -668,10 +706,25 @@ class Remainder:
         )
 
     @classmethod
-    def for_prerequisites(cls, board, receipt, inputs, parents, reports=()):
+    def for_prerequisites(
+        cls, board, receipt, inputs, parents, reports=(), *, pending=()
+    ):
         groups = dependency_schedule(parents, inputs) if inputs else ()
+        status, first = (
+            board.pending_citations.hints(parents, pending)
+            if pending and board.citing
+            else ({}, ())
+        )
         refs = tuple(ResultRef(n) for n in reports) + tuple(
-            choice_refs(board, groups, set(inputs), {}, reference=True)
+            choice_refs(
+                board,
+                groups,
+                set(inputs),
+                {},
+                reference=True,
+                result_status=status,
+                first=frozenset(first),
+            )
         )
         return cls(
             uuid4().hex,
@@ -698,13 +751,17 @@ class Remainder:
                     return None
                 fields.setdefault("agent_results", []).append(item)
             else:
-                inputs.append(ref[0])
+                inputs.append(ref)
         if fields:
             fields.update(review_id=self.review_id, review_only=True)
         if inputs:
-            items = inline_inputs(board.selection_rows, inputs, room)
+            items = inline_inputs(
+                board.selection_rows, [ref.node for ref in inputs], room
+            )
             if not items:
                 return None
+            for item, ref in zip(items, inputs):
+                mark_result(item, ref.result_status, ref.refresh)
             fields["live_context"] = items
         return fields
 
@@ -834,7 +891,10 @@ class Remainder:
             count = packet.get("omitted_count", 0) + sum(
                 row.get("status") == "read_details" for row in packet["choices"]
             )
-            blockers = tuple(missing_blockers(packet, selection.work_blockers))
+            blockers = (
+                *missing_routes(packet, selection.work_blockers),
+                *missing_routes(packet, selection.result_changes, "result_changes"),
+            )
             if (
                 count
                 or blockers
@@ -900,14 +960,14 @@ class Remainder:
             return "intents", scoped_quote(board.intents[ref], self.scope)
         if isinstance(ref, RecoveryBlock):
             return "recoverable", ref.render(board)
-        if isinstance(ref, WorkBlock):
-            return "work_blockers", ref.render()
+        if isinstance(ref, RouteBlock):
+            return ref.field, ref.render()
         if isinstance(ref, ParentBlock):
             return "more_dependencies", dict(
                 id=label(ref.node),
                 depends_on=list(map(label, ref.parents)),
             )
-        n, cycle, source, result_status = ref
+        n, cycle, source, result_status, refresh = ref
         evidence = self.field == "review_cursor"
         row = board.selection_rows[n]
         if self.review_id is not None and (
@@ -924,6 +984,7 @@ class Remainder:
                 source=source,
                 evidence=evidence,
                 result_status=result_status,
+                refresh=refresh,
             )
             if self.review_id is not None and row.get("aligned"):
                 item["aligned"] = True

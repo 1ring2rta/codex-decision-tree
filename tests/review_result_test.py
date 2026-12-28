@@ -603,6 +603,8 @@ class ReviewReports(ReviewProject):
         self.accept(text=None)
         missing = self.lookup(receipt)
         self.assertEqual(missing["status"], "unavailable")
+        self.assertEqual(missing["result_status"], "withdrawn")
+        self.assertNotIn("refresh_first", missing)
         self.assertNotIn("agent_results", missing)
         self.assertFalse(self.c.replacement_reads)
         with self.assertRaisesRegex(ValueError, "No replacement"):
@@ -614,7 +616,79 @@ class ReviewReports(ReviewProject):
             self.call(self.replace(4, "Invalid choice", 3), review_id=receipt)
         changed = self.lookup(receipt)
         self.assertEqual(changed["status"], "unavailable")
+        self.assertEqual(changed["result_status"], "inputs_changed")
+        self.assertEqual(changed["refresh_first"], ["D03"])
         self.assertNotIn("agent_results", changed)
+
+    def test_review_refreshes_the_mean_before_the_chart_on_another_branch(self):
+        metric = self.add_choice("Compute the mean", 3)
+        summary = self.add_choice("Describe the mean", metric)
+        chart = self.add_choice("Plot the comparison", summary)
+        chain = (metric, summary, chart)
+        for n in chain:
+            self.accept(n, "Earlier result " + label(n))
+        self.cite(4, chart, parents=[2, chart])
+        receipt = self.open_review()
+        self.seed(dict(nodes=[metric], quote="Use the corrected split."))
+        original = self.c.work
+        for i, n in enumerate(chain):
+            page = self.call(review_id=receipt)
+            self.assertEqual(page["records"][-1]["lost_results"], [chart])
+            live = page["live_context"]
+            self.assertEqual(
+                [row["id"] for row in live if row.get("refresh_first")], [n]
+            )
+            self.assertEqual(
+                [row["id"] for row in live if row.get("result_status")], list(chain[i:])
+            )
+            self.assertNotIn("Earlier result", str(page))
+            self.assertNotIn("agent_results", page)
+            missing = self.lookup(receipt, 4, chart)
+            self.assertEqual(missing["refresh_first"], [label(n)])
+            self.assertNotIn("agent_results", missing)
+            self.assertFalse(self.c.replacement_reads)
+            self.accept(n, "New result " + label(n))
+        self.assertNotIn("refresh_first", str(self.call(review_id=receipt)))
+        with self.assertRaises(UnreadReplacement):
+            self.call(self.rebind(4, chart), review_id=receipt)
+        self.assertEqual(
+            self.lookup(receipt, 4, chart)["agent_results"][0]["text"],
+            "New result " + label(chart),
+        )
+        self.call(self.keep(2), self.rebind(4, chart), review_id=receipt)
+        self.assertEqual(agent_results.cited(self.board.rows[4]), [chart])
+        self.assertEqual(self.c.work, original)
+
+    def test_review_pages_show_all_independent_starts_only_for_lost_citations(self):
+        inputs = [self.add_choice(f"Measurement {i}", 3) for i in range(17)]
+        outside = self.add_choice("Uncited reference", 3)
+        chart = self.add_choice("Combine the measures", *inputs)
+        for n in (*inputs, outside, chart):
+            self.accept(n, "Original source " + label(n))
+        self.cite(4, chart, parents=[2, chart, outside])
+        receipt = self.open_review()
+        self.seed(dict(nodes=[3], quote="Use the corrected sample."))
+        answer = self.lookup(receipt, 4, chart)
+        self.assertEqual(answer["refresh_first_total"], len(inputs))
+        self.assertEqual(len(answer["refresh_first"]), 12)
+        self.assertLessEqual(tool_bytes(answer) + 64, 4096)
+        self.assertNotIn("agent_results", answer)
+        expected = set(map(label, inputs))
+        self.assertTrue(expected.issuperset(answer["refresh_first"]))
+        page = self.call(review_id=receipt)
+        starts = []
+        while cursor := page.get("decision_cursor"):
+            page = self.call(decision_cursor=cursor)
+            self.assertEqual(page["review_id"], receipt)
+            self.assertLessEqual(tool_bytes(page), 8192)
+            self.assertNotIn("Original source", str(page))
+            for item in page["choices"]:
+                if item["id"] == label(outside):
+                    self.assertNotIn("result_status", item)
+                if item.get("refresh_first"):
+                    starts.append(item["id"])
+        self.assertCountEqual(starts, expected)
+        self.assertFalse(self.c.replacement_reads)
 
     def test_two_replacements_are_independent_and_fit_the_response_budget(self):
         self.accept()
@@ -959,6 +1033,10 @@ class ReviewReports(ReviewProject):
         page = self.lookup(receipt)
         self.assertEqual(page["status"], "unavailable")
         self.assertNotIn(REPORT, str(page))
+        self.seed(dict(nodes=[3], quote="Different sample."))
+        detached = self.lookup(receipt)
+        self.assertNotIn("result_status", detached)
+        self.assertNotIn("refresh_first", detached)
 
     def test_no_delivery_from_an_oversize_stale_write_preview(self):
         self.accept(text="測" * 600)

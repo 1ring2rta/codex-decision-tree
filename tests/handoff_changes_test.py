@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "tests")]
 from board import Board
 from components import Components
 from compose import Composer
-from handoff import AssignmentChanged, change_result, check, select
+from handoff import AssignmentChanged, change_result, check, recheck, select
 from handoff_test import PAUSED, TOOL, choice
 import verify_inputs
 
@@ -83,6 +83,162 @@ class ChangedAssignment(unittest.TestCase):
         self.assertEqual(sent, original)
         self.assertEqual(self.view.work, (5, 6))
         return {item["field"]: item for item in receipt["changes"]}
+
+    def accept_chart(self):
+        sent = self.issue()
+        change_result(self.plan, sent, "Private chart")
+        return sent
+
+    def stale(self, sent, expected):
+        snapshot = deepcopy(sent)
+        before = self.board.db.read_bytes()
+        with patch.object(verify_inputs, "verify", side_effect=AssertionError):
+            receipt = recheck(self.plan, sent, withdraw_changed=True)
+        self.assertEqual(receipt["status"], "unavailable")
+        self.assertEqual(receipt["reason"], "inputs_changed")
+        self.assertEqual(receipt["preview_at"], self.thread + "/" + expected)
+        self.assertNotIn("Private", str(receipt))
+        self.assertNotIn("packet_sha256", str(receipt))
+        self.assertNotIn("inputs", receipt)
+        self.assertNotIn("plan", receipt)
+        self.assertEqual(sent, snapshot)
+        self.assertEqual(self.board.db.read_bytes(), before)
+        self.assertEqual(self.view.work, (5, 6))
+        return {item["field"]: item for item in receipt["changes"]}
+
+    def test_recheck_distinguishes_a_direct_rule_from_lost_reports(self):
+        self.report("D02", "Private mean")
+        self.report("D03", "Private target")
+        self.report("D04", "Private comparison")
+        audit = self.issue("D06")
+        sent = self.accept_chart()
+        self.rule(2, 4)
+        fields = self.stale(sent, "D02+D04")
+        self.assertEqual(
+            list(fields), ["user_intent", "agent_results", "path_versions"]
+        )
+        self.assertEqual(fields["user_intent"]["owners"], ["D02", "D04"])
+        self.assertEqual(fields["agent_results"]["unavailable"], ["D02", "D04"])
+        self.assertEqual(fields["path_versions"]["owners"], ["D02", "D04"])
+        self.assertEqual(self.issue("D06"), audit)
+
+    def test_recheck_ignores_the_previous_self_and_the_receiving_version(self):
+        self.report("D03", "Private target 90%")
+        self.report("D05", "Earlier chart")
+        sent = self.accept_chart()
+        self.assertIn("Earlier chart", str(sent))
+        self.report("D03", "Private target 94%")
+        fields = self.stale(sent, "D03")
+        self.assertEqual(
+            fields["agent_results"], dict(field="agent_results", owners=["D03"])
+        )
+        self.assertEqual(fields["path_versions"]["owners"], ["D03", "D04"])
+        self.assertNotIn("D05", str(fields))
+        self.assertNotIn("choices", fields)
+
+    def test_recheck_after_reissue_ignores_the_old_withdrawal(self):
+        self.report("D05", "Previous chart")
+        self.report("D05", None)
+        sent = self.accept_chart()
+        self.assertEqual(sent["choices"][0]["result_status"], "withdrawn")
+        self.rule(3)
+        fields = self.stale(sent, "D03")
+        self.assertNotIn("withdrawn_results", fields)
+        self.assertNotIn("D05", str(fields))
+
+    def test_recheck_tells_a_withdrawn_prerequisite_from_a_lost_comparison(self):
+        self.report("D03", "Target")
+        self.report("D04", "Comparison")
+        sent = self.accept_chart()
+        self.report("D03", None)
+        fields = self.stale(sent, "D03")
+        self.assertEqual(fields["withdrawn_results"]["owners"], ["D03"])
+        self.assertEqual(fields["agent_results"]["unavailable"], ["D03", "D04"])
+
+    def test_recheck_uses_project_scope_and_handles_a_released_rule(self):
+        sent = self.accept_chart()
+        self.rule()
+        self.assertTrue(self.stale(sent, "D05")["user_intent"]["project"])
+        rule = self.rule(2, 4, text="Private precision")
+        sent = self.accept_chart()
+        self.release(rule, 4)
+        fields = self.stale(sent, "D04")
+        self.assertEqual(fields["released_intent"]["owners"], ["D04"])
+        self.assertEqual(fields["user_intent"]["owners"], ["D04"])
+
+    def test_recheck_keeps_receipt_identity_even_if_both_charts_are_stale(self):
+        old = self.accept_chart()
+        self.rule(2)
+        fresh = self.accept_chart()
+        self.rule(3, text="New rule")
+        self.stale(fresh, "D03")
+        self.assertEqual(
+            recheck(self.plan, old),
+            dict(status="unavailable", work=["D05"], reason="different_assignment"),
+        )
+        self.assertNotIn("Private chart", str(self.issue()))
+        self.report("D05", None)
+        self.assertEqual(
+            recheck(self.plan, fresh),
+            dict(status="unavailable", work=["D05"], reason="withdrawn"),
+        )
+
+    def test_stale_recheck_never_routes_across_workspaces_or_blocked_paths(self):
+        sent = self.accept_chart()
+        self.rule(3)
+        other = Path("another")
+        other.mkdir()
+        with chdir(other):
+            self.assertEqual(recheck(self.plan, sent)["reason"], "no_current_result")
+        copy = str(uuid4())
+        self.board.copy_to(copy)
+        for plan in (
+            dict(self.plan, holds={"D01": PAUSED}),
+            dict(self.plan, thread=copy),
+            dict(self.plan, workspace="another"),
+            dict(self.plan, work=["D06"]),
+        ):
+            response = recheck(plan, sent, withdraw_changed=True)
+            self.assertIn(response["status"], ("blocked", "unavailable"))
+            self.assertNotIn("preview_at", response)
+            self.assertNotIn("changes", response)
+            self.assertNotIn("Private", str(response))
+
+    def test_recheck_binds_the_original_cli_bytes_even_after_a_rule_change(self):
+        data = json.dumps(self.issue(), indent=2).replace("\n", "\r\n").encode()
+        args = [TOOL, "--handoff", self.thread + "/D05"]
+        sent = Path("chart.json")
+        sent.write_bytes(data)
+        subprocess.run(
+            [*args, "--attach", sent],
+            input=b"Private chart",
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        self.rule(3)
+        for raw, valid in ((data, True), (data + b"\n", False)):
+            result = subprocess.run(
+                [*args, "--recheck", "-", "--withdraw-changed"],
+                input=raw,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(result.stderr)
+            receipt = json.loads(result.stdout)
+            self.assertNotIn("Private", str(receipt))
+            if valid:
+                self.assertEqual(receipt["preview_at"], self.thread + "/D03")
+            else:
+                self.assertEqual(
+                    receipt,
+                    dict(
+                        status="unavailable",
+                        work=["D05"],
+                        reason="different_assignment",
+                    ),
+                )
 
     def test_a_shared_rule_distinguishes_two_edits_with_the_same_affected_path(self):
         # D02 alone and D02 + D07 have identical path_versions owner lists.

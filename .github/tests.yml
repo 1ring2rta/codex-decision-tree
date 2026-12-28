@@ -39,6 +39,8 @@ jobs:
           python3 -IS tests/handoff_test.py
           python3 -IS tests/handoff_changes_test.py
           python3 -IS tests/result_test.py
+          python3 -IS tests/result_sources_test.py
+          python3 -IS tests/refresh_test.py
           python3 -IS tests/workspace_paths_test.py
           python3 -IS tests/verify_inputs_test.py
           python3 -IS tests/plan_file_test.py

@@ -333,6 +333,96 @@ class Verification(unittest.TestCase):
                     self.plan, select(self.plan, "data")["handoff"], "First peer"
                 )
 
+    def test_changed_input_has_no_synthetic_result_or_withdrawal_fields(self):
+        self.plan["work"].append("data")
+        self.plan = change_result(
+            self.plan, select(self.plan, "data")["handoff"], "Private data"
+        )
+        sent = self.accept()
+        self.plan = change_result(self.plan, self.packet(), None)
+        self.assertEqual(recheck(self.plan, sent)["reason"], "withdrawn")
+        sent = self.accept()
+        self.input["sha256"] = "0" * 64
+        changed = deepcopy(self.plan)
+        with patch.object(verify_inputs, "verify", side_effect=AssertionError):
+            receipt = recheck(self.plan, sent, withdraw_changed=True)
+        self.assertEqual(
+            receipt,
+            dict(
+                status="unavailable",
+                reason="inputs_changed",
+                work=["worker"],
+                changes=[
+                    dict(field="access", owners=["data"]),
+                    dict(field="agent_results", owners=["data"], unavailable=["data"]),
+                ],
+            ),
+        )
+        self.assertEqual(changed, self.plan)
+        self.assertNotIn("Private", str(self.packet()))
+
+    def test_malformed_plan_receipt_does_not_identify_an_input(self):
+        issued = self.accept()
+        self.plan["nodes"]["data"]["text"] = "Alternate source"
+        for fields in (
+            dict(dependency_groups=[]),
+            dict(dependency_groups=[None]),
+            dict(nodes=None),
+            dict(agent_results=[{}]),
+        ):
+            sent = dict(issued, **fields)
+            self.plan["results"]["worker"]["packet_sha256"] = handoff.packet_digest(
+                sent, None
+            )
+            with patch.object(verify_inputs, "verify", side_effect=AssertionError):
+                self.assertEqual(
+                    recheck(self.plan, sent, withdraw_changed=True),
+                    dict(
+                        status="unavailable", work=["worker"], reason="inputs_changed"
+                    ),
+                )
+
+    def test_changed_standalone_decision_excludes_propagated_node_versions(self):
+        self.plan["work"].append("data")
+        self.plan = change_result(
+            self.plan, select(self.plan, "data")["handoff"], "Data"
+        )
+        sent = self.accept()
+        self.plan["nodes"]["data"]["text"] = "Use an alternate source"
+        report = recheck(self.plan, sent)
+        self.assertEqual(report["changes"][-1], dict(field="nodes", owners=["data"]))
+        self.assertNotIn("preview_at", report)
+        self.assertNotIn("worker", str(report["changes"]))
+
+    def test_recheck_separates_earlier_and_later_reports_in_a_cycle(self):
+        self.plan["work"].append("data")
+        self.plan["nodes"]["data"]["depends_on"] = ["worker"]
+
+        def report(value):
+            self.plan = change_result(
+                self.plan, select(self.plan, "data")["handoff"], value
+            )
+
+        report("Earlier data")
+        sent = self.accept()
+        report("Replaced early data")
+        self.assertEqual(
+            recheck(self.plan, sent)["changes"],
+            [dict(field="agent_results", owners=["data"])],
+        )
+        self.plan = change_result(self.plan, self.packet(), None)
+        self.plan = change_result(self.plan, select(self.plan, "data")["handoff"], None)
+        self.accept()
+        report("Later data")
+        sent = self.packet()
+        self.plan = change_result(self.plan, sent, "New calculation")
+        self.assertEqual(recheck(self.plan, sent)["status"], "current")
+        self.plan["nodes"]["worker"]["text"] = "New rule"
+        self.assertEqual(
+            recheck(self.plan, sent)["changes"],
+            [dict(field="nodes", owners=["worker"])],
+        )
+
     def test_no_receipts_for_an_ineligible_or_replaced_assignment(self):
         self.plan["work"].append("data")
         original = select(self.plan, "data")["handoff"]
@@ -943,6 +1033,10 @@ class SavedChecks(unittest.TestCase):
                 )
                 response = recheck(moved, self.sent, withdraw_changed=True)
                 self.assertEqual(response["reason"], "access")
+                self.assertEqual(response["preview_at"], self.board.thread + "/D02")
+                self.assertEqual(
+                    response["changes"], [dict(field="access", owners=["D02"])]
+                )
             self.assertEqual(
                 recheck(dict(self.plan, workspace="new"), self.sent)["reason"],
                 "workspace",
@@ -956,6 +1050,39 @@ class SavedChecks(unittest.TestCase):
             )
             self.board.correct(self.board.rows[1], "New split")
             self.assertEqual(self.recheck()["status"], "blocked")
+
+    def test_late_replacement_has_no_redirect_to_the_new_assignment(self):
+        for withdraw in (False, True):
+            with self.subTest(confirmed_mismatch=withdraw):
+                sent = self.sent if not withdraw else self.next_packet
+                if withdraw:
+                    self.path.write_bytes(b"mismatch")
+
+                def replace():
+                    self.next_packet = self.packet()
+                    change_result(self.plan, self.next_packet, "New " + str(withdraw))
+                    return self.plan
+
+                answer = recheck(
+                    self.plan, sent, withdraw_changed=True, reload_plan=replace
+                )
+                self.assertEqual(
+                    answer,
+                    dict(status="changed", work=["D02"], reason="changed_during_check"),
+                )
+                self.assertEqual(
+                    self.packet()["agent_results"][0]["text"], "New " + str(withdraw)
+                )
+
+    def test_scope_change_points_to_the_changed_input_owner(self):
+        moved = deepcopy(self.plan)
+        moved["access"]["D01"]["allowed_read"][0]["path"] = "private.csv"
+        with patch.object(verify_inputs, "verify", side_effect=AssertionError):
+            receipt = recheck(moved, self.sent, withdraw_changed=True)
+        self.assertEqual(receipt["preview_at"], self.board.thread + "/D01")
+        self.assertEqual(receipt["changes"], [dict(field="access", owners=["D01"])])
+        self.assertNotIn("private.csv", str(receipt))
+        self.assertEqual(self.recheck()["status"], "current")
 
     def test_permission_change_or_new_hold_during_verification_prevents_write(self):
         self.path.write_bytes(b"new data")

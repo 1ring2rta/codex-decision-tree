@@ -26,7 +26,7 @@ from context_pages import (
     revision as page_revision,
 )
 from context_selector import review_prerequisites
-from decision_index import cited_reports, lost_results
+from decision_index import PendingCitations, cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
 from workspaces import WorkspacePaths
@@ -660,7 +660,7 @@ class Board:
 
     @property
     def review_losses(self):
-        return self.pending_citations[0]
+        return self.pending_citations.losses
 
     @cached_property
     def pending_citations(self):
@@ -678,19 +678,19 @@ class Board:
             and not rows[n].get("result_hold")
             and not rows[n].get("correction")
         ]
+        citations = PendingCitations()
         if not pending:
-            return {}, {}
-        replacements = {}
-        losses = lost_results(
+            return citations
+        citations.losses = lost_results(
             rows,
             pending,
             self.results,
             self.intents,
             self.intent_text_versions,
             self.intent_releases,
-            replacements=replacements,
+            pending=citations,
         )
-        return losses, replacements
+        return citations
 
     def prepare_results(self):
         """Repair a missed local withdrawal and report whether to refresh cursors."""
@@ -996,15 +996,24 @@ class Board:
         self.check_review_workspace(number)
         if row["revision"] != revision:
             raise StaleReview(number, receipt)
-        losses, replacements = self.pending_citations
-        if source not in losses.get(number, ()):
+        citations = self.pending_citations
+        if source not in citations.losses.get(number, ()):
             raise ValueError("Use a source from this decision's lost_results")
         packet = dict(
             review_id=receipt,
             review_only=True,
             replacement_for=dict(id=number, revision=revision, source=source),
         )
-        if not (version := replacements.get((number, source))):
+        if not (version := citations.replacements.get((number, source))):
+            status, first = citations.hints(
+                LiveParents(self.selection_rows), (number,), source
+            )
+            if source in status:
+                packet["result_status"] = status[source]
+            if first:
+                packet["refresh_first"] = list(map(label, first[:12]))
+                if len(first) > 12:
+                    packet["refresh_first_total"] = len(first)
             return dict(
                 packet, status="unavailable", reason="no_current_upstream_result"
             )
@@ -1016,7 +1025,7 @@ class Board:
 
     def received_replacements(self, review, number, revision, sources, reads):
         """Match only requested citations, under the same lock as the revision check."""
-        _, current = self.pending_citations
+        current = self.pending_citations.replacements
         for source in sources:
             version = current.get((number, source))
             if version and reads.get((review[1], number, source)) == (
@@ -1030,12 +1039,12 @@ class Board:
         """Give Main a usable read, without authorizing a replacement by default."""
         row = self.rows.get(number)
         if review and row and row.get("needs_review") and refs:
-            losses, replacements = self.pending_citations
+            citations = self.pending_citations
             for name, version in refs["sources"].items():
                 source = int(name)
-                if version or source not in losses.get(number, ()):
+                if version or source not in citations.losses.get(number, ()):
                     continue
-                if (number, source) in replacements:
+                if (number, source) in citations.replacements:
                     return UnreadReplacement(row, review[1], source)
                 return ValueError(
                     f"{label(number)} has not received a current upstream result from {label(source)}. "

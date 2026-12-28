@@ -87,6 +87,15 @@ class Selection:
     choice_order: tuple[Ref, ...] = ()
     blocker_prerequisites: frozenset[Ref] = frozenset()
     work_blockers: Mapping[Ref, tuple[Ref, ...]] = field(default_factory=dict)
+    # Names of directly changed inputs for an expired result. None denotes
+    # a project-wide requirement. The host can omit unsupported provenance.
+    result_changes: Mapping[Ref, tuple[Ref | None, ...]] = field(default_factory=dict)
+    # Current starting points for an optional refresh, never a work queue.
+    refresh_first: tuple[Ref, ...] = ()
+
+    @property
+    def multiple_stale_results(self) -> bool:
+        return sum(s == "inputs_changed" for s in self.result_status.values()) > 1
 
 
 def material_order(material, tips, owners):
@@ -439,6 +448,35 @@ def dependency_schedule(parents, order):
         tuple(sorted(group, key=rank.__getitem__))
         for group in dependency_groups(reversed(rank), edges, children)
     )
+
+
+def refresh_first(
+    parents: Mapping[Ref, Sequence[Ref]],
+    groups: Sequence[Sequence[Ref]],
+    status: Mapping[Ref, str],
+    review: Set[Ref] = frozenset(),
+) -> tuple[Ref, ...]:
+    """Find the first stale reports on independent, usable paths.
+
+    A changed input can travel through choices with no report of their own.
+    Carry that fact forward in prerequisite order. One return can change
+    everything downstream, including the eligible peers in a feedback loop.
+    """
+    if "inputs_changed" not in status.values():
+        return ()
+    later = set()
+    first = []
+    for group in groups:
+        if any(n in review or any(p in later for p in parents[n]) for n in group):
+            later.update(group)
+            continue
+        stale = (n for n in group if status.get(n) == "inputs_changed")
+        # Keep the same loop entry when approaching it from another tip.
+        candidate = min(stale, key=lambda n: (isinstance(n, str), n), default=None)
+        if candidate is not None:
+            first.append(candidate)
+            later.update(group)
+    return tuple(first)
 
 
 def direct_branches(
@@ -1023,6 +1061,50 @@ def prioritize_results(
     )
 
 
+def prioritize_changes(
+    selection: Selection,
+    roots: Sequence[Ref],
+    *,
+    material: Mapping[Ref, Material] | None = None,
+) -> Selection:
+    """Keep the direct cause of a stale working result beside the work.
+
+    The work and its citations still come first. A pending citation can
+    explain a review but cannot promote a replacement as evidence.
+    """
+    if selection.work_blockers:
+        return selection
+    # In a chain the nearest change can itself need an earlier report.
+    # Preserve the existing choice order for a single distant notice.
+    multiple = selection.multiple_stale_results
+    if not (selection.result_changes or multiple):
+        return selection
+    material = material or {}
+    owners = tuple(material[n].owner if n in material else n for n in roots)
+    selected = set(selection.order)
+    causes = dict.fromkeys(
+        n
+        for owner in owners
+        for n in selection.result_changes.get(owner, ())
+        if n in selected
+    )
+    if multiple:
+        causes.update(dict.fromkeys(selection.refresh_first))
+    if not causes:
+        return selection
+    prefix = set(owners).union(selection.result_prerequisites)
+    first = (n for n in selection.order if n in prefix)
+    priority = dict.fromkeys(selection.priority_results)
+    if not selection.review:
+        eligible = set(selection.results)
+        priority.update(dict.fromkeys(n for n in causes if n in eligible))
+    return replace(
+        selection,
+        choice_order=tuple(dict.fromkeys(chain(first, causes, selection.order))),
+        priority_results=tuple(priority),
+    )
+
+
 def select_context(
     index: DecisionIndex,
     roots: Iterable[Ref],
@@ -1136,6 +1218,11 @@ def select_context(
                         and index.path_versions.get(owner) == version
                     ):
                         reply_inputs[owner] = version
+    status = {
+        n: state
+        for n, state in index.result_status.items()
+        if n in selected and n not in review
+    }
     return Selection(
         order,
         review,
@@ -1155,10 +1242,7 @@ def select_context(
             if index.result_inputs
             else ()
         ),
-        {
-            n: status
-            for n, status in index.result_status.items()
-            if n in selected and n not in review
-        },
+        status,
         reply_inputs,
+        refresh_first=refresh_first(index.parents, groups, status, review),
     )

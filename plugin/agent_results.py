@@ -78,7 +78,7 @@ def fold(group, base, results, live):
     return "path:" + digest((base, sorted(recorded.items())))[:24]
 
 
-def append(db, cutoff, workspace, node, item):
+def append(db, cutoff, workspace, node, item, inputs=None):
     db.execute(
         """CREATE TABLE IF NOT EXISTS agent_results (
         seq INTEGER PRIMARY KEY, cutoff INTEGER NOT NULL, workspace TEXT NOT NULL,
@@ -88,7 +88,7 @@ def append(db, cutoff, workspace, node, item):
         """CREATE INDEX IF NOT EXISTS result_owner
         ON agent_results(cutoff,workspace,node,seq)"""
     )
-    db.execute(
+    event = db.execute(
         "INSERT INTO agent_results(cutoff,workspace,node,payload) VALUES(?,?,?,?)",
         (
             cutoff,
@@ -97,6 +97,16 @@ def append(db, cutoff, workspace, node, item):
             json.dumps(item, ensure_ascii=False) if item else None,
         ),
     )
+    if inputs is not None:
+        # Keep diagnostics out of the result payload. Reading this graph
+        # with an older adapter must yield the exact same path versions.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS result_inputs (seq INTEGER PRIMARY KEY, versions TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO result_inputs VALUES(?,?)",
+            (event.lastrowid, json.dumps(inputs, separators=(",", ":"))),
+        )
 
 
 def read(db, cutoff, workspace, previous):
