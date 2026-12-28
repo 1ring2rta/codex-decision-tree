@@ -1,6 +1,6 @@
 # Reproduce the validation example
 
-[Read the post](../../README.md#we-held-out-the-wrong-thing) · [PDF](article.pdf) · [Download the interactive article](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/article.html)
+[Read the post](story.md) · [PDF](article.pdf) · [Download the interactive article](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/article.html)
 
 From this directory, use Python 3.12 on CPU.
 
@@ -349,3 +349,11 @@ python3 tests/withdrawal_pages.py bin/codex --portable --interrupt-read
 ## Data credit
 
 J. Reyes-Ortiz, D. Anguita, A. Ghio, L. Oneto and X. Parra (2013). [Human Activity Recognition Using Smartphones](https://doi.org/10.24432/C54S4K). UCI Machine Learning Repository. The labels, participant IDs and derived figures are shared under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We added fold assignments and model predictions.
+
+## Earlier demos
+
+**Back to D01 from D52** · [Terminal replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Run the test](README.md#back-to-d01-from-d52)
+
+**Same rule, new evidence** · [Watch the report change in 16 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Repeat the test](README.md#same-rule-new-evidence)
+
+**Can we keep the chart?** · [18-second animation](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html) · [Run the test](../../tests/return_order.py)

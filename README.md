@@ -60,10 +60,6 @@ Need the report before the export? Select the report and choose **Enter → [Rev
 
 The portable launcher adds the selection to chat and returns updates through the decision tool. On a goal continuation, Main can [look up the current path](docs/context-selector.md#switching-between-portable-and-native-mode). An [optional private server](docs/guide.md#optional-native-composition) applies the selection on every model request. It can omit outdated assistant replies and [bring selected reports together](docs/context-selector.md#comparing-results-across-pages) after compaction. Both modes keep the graph and short [user quotations](docs/context-selector.md#user-intent) locally.
 
-You told Codex to give each participant equal weight in one report. Weeks later, you change the split. [Which report gets that rule?](docs/validation/README.md#which-report-gets-the-rule) The [context selector](docs/context-selector.md#reconstruct-a-request) follows the decisions behind each report.
-
-Two choices can point to the [same file](docs/validation/README.md#two-cards-one-file). You can also [go back to D01 from D52](docs/validation/README.md#back-to-d01-from-d52), change the split and reuse the scoring program. The label a teammate edited survives.
-
 To open a particular branch from the shell, use [`bin/codex-decision-tree --at "$thread/D01+C02"`](docs/guide.md#open-a-card-from-the-shell). A running goal keeps its working position until you send your next ordinary message.
 
 </details>
@@ -72,84 +68,7 @@ To open a particular branch from the shell, use [`bin/codex-decision-tree --at "
 
 Pick the work you want to hand off. The [handoff](docs/handoff.md) includes the decisions, instructions and file references that task needs. A paused branch can wait while independent work continues.
 
-<details>
-<summary>Try an offline handoff</summary>
-
-Run this from the checkout, even before installing Codex.
-
-```sh
-bin/codex-decision-tree --handoff docs/validation/handoff.json --for score
-```
-
-The worker gets the split, the scoring rule and the path to one input file. [Check the calculation and bring the result back](docs/handoff.md#bring-the-score-back). The score reaches the report. The label audit stays separate.
-
-If the plan changes while the worker runs, `--check` identifies the affected inputs. In a saved thread, [open those cards together](docs/handoff.md#open-the-changed-inputs) with `--at`.
-
-Changed the split after the chart was drawn? [Update the score first](docs/handoff.md#which-report-to-update-first). The plan shows which reports are ready to redo. Send one with `--refresh ID` and keep your place on the chart.
-
-**[Which report goes first?](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/route.html)** Save the HTML and open it locally, or open `docs/validation/route.html` from a checkout. Try to finish in three updates, watch both orders in 21 seconds or run the same example in your terminal.
-
-Suppose Codex centers a plot at **93.79%** and chooses a vector format in the same turn. Then someone replaces the predictions file. [Recheck the accepted score](docs/handoff.md#recheck-an-accepted-result) with the original assignment. If you withdraw it, [only the axis comes back for review](docs/handoff.md#when-a-saved-choice-uses-a-result). The vector format still stands.
-
-What if a second worker interpreted the score? When you return to the chart, Codex gives the cited interpretation and its source priority over other reports. [Check the two assignments separately](docs/handoff.md#check-a-report-and-its-source). A matching report template tells you nothing about the current predictions.
-
-[Watch the report change in 16 seconds](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.2.0/report.html) · [Repeat the test](docs/validation/README.md#same-rule-new-evidence)
-
-</details>
-
-## Technical example
-
-<details>
-<summary>How one decision changed an activity recognition test</summary>
-
-[![18-second CLI replay. Changing who appears in training changes the predictions for the same 59 samples of one person walking.](docs/validation/assets/validation.webp)](docs/validation/README.md#one-edit-across-190-decisions)
-
-[Save the interactive map](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/map.html) and open it locally. Pause at 9 seconds and choose **Explore map** to inspect the 11 decisions behind the score. [See the full terminal view](docs/validation/assets/zoom.webp) or [reproduce the results](docs/validation/README.md#what-changed).
-
-### We held out the wrong thing
-
-I got **98.48%** validation accuracy with logistic regression. Then I noticed the first entry in the decision sidebar.
-
-> D01 · Split by window
-
-I’d asked Codex to train an activity classifier on [UCI HAR](https://doi.org/10.24432/C54S4K). I’d left out who would be carrying the phone.
-
-![Codex CLI with the decision sidebar open. D01 splits recordings by window, so the same user can appear in training and validation.](docs/validation/assets/sidebar.png)
-
-Each row covers 2.56 seconds of motion. With a random split, part of my walk could teach the model how to recognize the rest of my walk. I wanted to know how well it would work for someone who’d just installed the app.
-
-We built **Codex Decision Tree** so I could go back to that choice. I opened `/decision`, selected D01 and chose **Edit decision**.
-
-> Split by person. Hold out three people per fold.
-
-Codex dropped the window shuffle. The 561 features and the scoring rule stayed the same.
-
-![The revised graph shows the split by person, the original accuracy metric and the original features. The shuffle has been retired.](docs/validation/assets/after.png)
-
-I retrained the model. Across the same 7,352 windows, accuracy fell to **93.85%**.
-
-For one person, the test included 59 windows of walking. With other recordings from that person in training, the classifier got 57 right. Once I excluded that person from training, it called **all 59** “upstairs.” The data identifies this person as participant 14.
-
-![Participant 14. Correct walking predictions fell from 57 out of 59 to zero.](docs/validation/assets/walks.png)
-
-I checked the other 20 participants. Between them they had 1,167 walking windows.
-
-The model didn’t call a single one “upstairs.”
-
-*[UCI HAR](https://doi.org/10.24432/C54S4K) by Reyes-Ortiz et al. ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Terminal replay with scripted replies. Scores from the [training run](docs/validation/).*
-
-[Download the interactive article](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/article.html) · [PDF](docs/validation/article.pdf) · [Reproduce the results](docs/validation/)
-
-</details>
-
-<details>
-<summary>Earlier demos</summary>
-
-**Back to D01 from D52** · [Terminal replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.1.0/codex-decision-tree-vertical.mp4) · [Run the test](docs/validation/README.md#back-to-d01-from-d52)
-
-**Can we keep the chart?** · [18-second animation](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.mp4) · [Portrait](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart-vertical.mp4) · [Interactive replay](https://github.com/1ring2rta/codex-decision-tree/releases/download/v0.3.0/chart.html) · [Run the test](tests/return_order.py)
-
-</details>
+When the task comes back, [check what changed](docs/handoff.md#check-the-result-when-it-comes-back) before using the result. If an input changed, open the affected decisions together and leave unrelated work in place.
 
 ## Contributing
 
