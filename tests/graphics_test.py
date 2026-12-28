@@ -1,5 +1,6 @@
 """Exercise real image bytes and keyboard handoff without a window server."""
 
+import asyncio
 import base64
 import fcntl
 import os
@@ -167,9 +168,10 @@ class Protocol(unittest.TestCase):
             read.assert_not_called()
 
     def test_diagnostics_are_local_and_never_echo_client_fields(self):
-        with patch.dict(
-            os.environ, dict(TMUX="mux", TMUX_PANE="%24"), clear=True
-        ), patch("graphics.subprocess.check_output") as read:
+        with (
+            patch.dict(os.environ, dict(TMUX="mux", TMUX_PANE="%24"), clear=True),
+            patch("graphics.subprocess.check_output") as read,
+        ):
             message = display_status(os.environ, None, "")
             read.assert_not_called()
             private = b"focus,title|0|0|/dev/pts/99|UNTRUSTED"
@@ -629,17 +631,18 @@ class Display(unittest.IsolatedAsyncioTestCase):
 
     async def test_connections_leave_the_chat_and_its_window_size_in_place(self):
         t = self.t
-        t.master = 1
-        self.addCleanup(setattr, t, "master", None)
-        with patch("terminal.termios.tcgetwinsize", return_value=(38, 148)), patch(
-            "terminal.termios.tcsetwinsize"
-        ) as size, patch.object(t, "repaint"):
+        with (
+            patch.object(t, "master", 1),
+            patch("terminal.termios.tcgetwinsize", return_value=(38, 148)),
+            patch("terminal.termios.tcsetwinsize") as size,
+        ):
             t.draw()
             before = t.viewport.top
             size.reset_mock()
             self.emit.reset_mock()
             t.handle(ENTER)
-            t.draw()
+            await asyncio.sleep(0)
+            self.assertFalse(t.pending_draw)
             self.assertIsNone(t.project_size)
             self.assertEqual(t.viewport.top, before)
             data = b"".join(call.args[1] for call in self.emit.call_args_list)
@@ -647,7 +650,8 @@ class Display(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(b"\033[?1049h", data)
             self.assertIsNone(t.graphics.rect)
             t.handle(ESC)
-            t.draw()
+            await asyncio.sleep(0)
+            self.assertFalse(t.pending_draw)
             self.assertFalse(self.v.menu)
             self.assertEqual(t.viewport.top, before)
             size.assert_not_called()
