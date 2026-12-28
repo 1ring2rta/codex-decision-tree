@@ -15,7 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
 import intent
 from board import Board
-from compose import Composer, graph_index, intent_packet, packed, projected_bytes
+from compose import (
+    Composer,
+    graph_index,
+    intent_packet,
+    packed,
+    packet,
+    projected_bytes,
+)
 from context_pages import ReleaseRef, Remainder, tool_bytes
 from context_selector import DecisionIndex, select_context
 from patch_paths import PathIndex, TurnPatches
@@ -52,6 +59,32 @@ class Requests(unittest.TestCase):
         self.c.project(turn, 128000)
         self.c.reply = message
         self.c.finish(turn, True)
+
+    def test_promoting_a_distant_key_reuses_the_cost_of_visible_choices(self):
+        parents = {n: (n - 1,) if n > 1 else () for n in range(1, 21)}
+        index = DecisionIndex(parents, {})
+        plan = select_context(index, (20,))
+        rows = {
+            n: dict(
+                id=n,
+                revision=1,
+                value=dict(
+                    choice("Hold out people" if n == 2 else "x" * 160, *parents[n]),
+                    key=n == 2,
+                ),
+            )
+            for n in plan.order
+        }
+        with patch("compose.projected_bytes", wraps=projected_bytes) as price:
+            data, _ = packet(rows, (20,), {}, 8192, plan, index=index)
+        visible = data["choices"]
+        self.assertGreater(data["omitted_count"], 0)
+        self.assertEqual(visible[0]["id"], "D20")
+        self.assertEqual(visible[-1]["decision"], "Hold out people")
+        for item in visible:
+            self.assertEqual(
+                sum(call.args[0] is item for call in price.call_args_list), 1
+            )
 
     def test_losing_a_settled_reports_input_invalidates_only_its_old_reply(self):
         b = self.b

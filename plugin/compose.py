@@ -22,7 +22,6 @@ from context_pages import (
     choice,
     cursor_bytes,
     first_route_bytes,
-    inline_nodes,
     mark_result,
     material_card,
     merge_inputs,
@@ -473,9 +472,9 @@ def add_results(sent, order, results, space):
     return space - room if len(sent) > before else 0
 
 
-def promote_keys(packet, rows, owners, index, selection, available):
+def promote_keys(packet, rows, owners, index, selection, charges, available):
     """Trade distant wording for key choices after reserving all other inputs."""
-    visible = dict(zip(inline_nodes(packet), packet["choices"]))
+    visible = dict(zip(charges, packet["choices"], strict=True))
     full = {n for n, item in visible.items() if "decision" in item}
     pinned = set(owners).union(
         selection.review,
@@ -502,7 +501,7 @@ def promote_keys(packet, rows, owners, index, selection, available):
         and not row.get("result_hold")
     }
     if keys.issubset(full):
-        return available
+        return available, charges.keys()
 
     def size(item):
         # Choice, separator and its ID in the dependency schedule.
@@ -511,11 +510,9 @@ def promote_keys(packet, rows, owners, index, selection, available):
     def cost(n):
         return size(choice(n, rows[n], rows))
 
-    shown = {n: size(item) for n, item in visible.items() if n in full}
+    shown = {n: value for n, value in charges.items() if n in full}
     markers = {
-        n: size(item)
-        for n, item in visible.items()
-        if n not in full and n not in pinned
+        n: value for n, value in charges.items() if n not in full and n not in pinned
     }
     # Only exchange bytes already charged to choices. Reply excerpts and
     # file paths still have at least as much space as in the first pass.
@@ -534,7 +531,7 @@ def promote_keys(packet, rows, owners, index, selection, available):
         minimum=size(dict(id="D01", revision=1, decision="", key=True)),
     )
     if selected == tuple(shown):
-        return available
+        return available, charges.keys()
     chosen = {n: visible[n] for n in pinned if n in visible and n not in full}
     room = spare + sum(shown.values())
     for n in selected:
@@ -549,7 +546,7 @@ def promote_keys(packet, rows, owners, index, selection, available):
             chosen[n] = visible[n]
             room -= charge
     packet["choices"] = [chosen[n] for n in rows if n in chosen]
-    return available + room
+    return available + room, chosen.keys()
 
 
 def packet(
@@ -651,7 +648,9 @@ def packet(
             + len(',"omitted_material_count":')
             + len(str(len(selection.material)))
         )
-    included = set()
+    # Track the bytes already charged, in delivery order. A tight
+    # window can promote a key choice without encoding the rest twice.
+    charges = {}
     deferred = []
     first = frozenset(selection.refresh_first) if selection else ()
     for n, row in rows.items():
@@ -663,7 +662,7 @@ def packet(
             result_status=selection.result_status.get(n) if selection else None,
             refresh=n in first,
         )
-        schedule_size = len(label(n)) + 5 if selection else 0
+        schedule_size = len(item["id"]) + 5 if selection else 0
         size = projected_bytes(item) + 1 + schedule_size
         extra = 0
         # A working choice may have hundreds of direct inputs. Price its
@@ -671,7 +670,7 @@ def packet(
         if (
             selection
             and (selection.priority_results or changes)
-            and len(included) < root_count
+            and len(charges) < root_count
             and len(item.get("depends_on", ())) > INLINE_INPUTS
         ):
             parents = item.pop("depends_on")
@@ -681,12 +680,12 @@ def packet(
             size = cost
         # Leave room for a prerequisite or a cursor. Charge the latter
         # exactly once, only when at least one choice needs a later read.
-        more = len(included) + 1 < len(rows)
-        for_next = (80 if included else cursor_cost) if more else 0
+        more = len(charges) + 1 < len(rows)
+        for_next = (80 if charges else cursor_cost) if more else 0
         if size + for_next > available and "decision" in item:
             available -= cursor_cost
             cursor_cost = 0
-            item = dict(id=label(n), revision=row["revision"], status="read_details")
+            item = dict(id=item["id"], revision=row["revision"], status="read_details")
             if selection:
                 mark_result(item, selection.result_status.get(n), n in first)
             size = projected_bytes(item) + 1 + schedule_size
@@ -708,11 +707,11 @@ def packet(
             available += min(spare, len(f',"omitted_count":{len(rows)}')) - cursor_cost
             cursor_cost = 0
         result["choices"].append(item)
-        included.add(n)
+        charges[n] = size
         available -= size
         if "dependency_count" in item:
-            deferred.append((item, parents, extra))
-        if len(included) == root_count:
+            deferred.append((n, item, parents, extra))
+        if len(charges) == root_count:
             if selection.material:
                 room = max(0, min(available - cursor_cost, budget // 2))
                 cards, spent = select_material(items, selection, room)
@@ -735,10 +734,11 @@ def packet(
                 if available - cursor_cost >= cost:
                     held = cost
                     available -= held
-            for working, parents, extra in deferred:
+            for root, working, parents, extra in deferred:
                 if extra <= available - cursor_cost:
                     del working["dependency_count"]
                     working["depends_on"] = parents
+                    charges[root] += extra
                     available -= extra
     if selection and selection.material:
         # Short prerequisites can leave more room than the first pass
@@ -765,7 +765,7 @@ def packet(
             if (
                 not routes
                 and not changes
-                and len(included) == len(rows)
+                and len(charges) == len(rows)
                 and not any(
                     item.get("status") == "read_details" or "dependency_count" in item
                     for item in result["choices"]
@@ -774,12 +774,15 @@ def packet(
                 available += cursor_bytes("decision_cursor")
     if selection:
         if index is not None and (
-            len(included) < len(rows)
+            len(charges) < len(rows)
             or any(item.get("status") == "read_details" for item in result["choices"])
         ):
             owners = {items[n]["root"] if n < 0 else n for n in roots}
-            available = promote_keys(result, rows, owners, index, selection, available)
-            included = set(inline_nodes(result))
+            available, included = promote_keys(
+                result, rows, owners, index, selection, charges, available
+            )
+        else:
+            included = charges.keys()
         result["dependency_groups"] = [
             [label(n) for n in group if n in included]
             for group in selection.groups

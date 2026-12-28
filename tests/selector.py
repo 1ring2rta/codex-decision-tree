@@ -13,6 +13,7 @@ from context_selector import (
     Reply,
     Retirement,
     adjacent_relations,
+    dependency_schedule,
     dependents,
     direct_branches,
     direct_excerpts,
@@ -39,6 +40,31 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_schedule_stays_on_selected_inputs_even_when_cutting_a_loop(self):
+        class Parents(dict):
+            def __getitem__(self, n):
+                if n == "outside":
+                    raise AssertionError("Read an unrelated branch")
+                return super().__getitem__(n)
+
+        parents = Parents(
+            {
+                "tip": ("right", "left", "outside"),
+                "left": ("base", "right"),
+                "right": ("left", "outside"),
+                "base": ("retired",),
+                "outside": ("tip",),
+            }
+        )
+        self.assertEqual(
+            dependency_schedule(parents, iter(("tip", "right", "left", "base"))),
+            (("base",), ("right", "left"), ("tip",)),
+        )
+        self.assertEqual(
+            dependency_schedule(parents, ("tip", "left", "base")),
+            (("base",), ("left",), ("tip",)),
+        )
+
     def test_shared_inputs_exclude_selected_results_and_ignore_missing_roots(self):
         parents = {
             "split": (),

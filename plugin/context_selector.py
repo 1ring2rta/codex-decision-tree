@@ -512,7 +512,9 @@ def dependency_groups(nodes, parents, children):
             elif node not in visited:
                 visited.add(node)
                 stack.append((node, True))
-                stack.extend((child, False) for child in children.get(node, ()))
+                for child in children.get(node, ()):
+                    if child not in visited:
+                        stack.append((child, False))
     components = []
     while finished:
         start = finished.pop()
@@ -575,11 +577,12 @@ def review_paths(children, roots, *, reconnected=(), current=None):
 def dependency_schedule(parents, order):
     """A prerequisite-first execution order, with each feedback loop in one group."""
     rank = {n: i for i, n in enumerate(order)}
-    edges = {n: tuple(p for p in parents[n] if p in rank) for n in rank}
-    children = dependents(edges)
+    # Restrict the forward walk to the selected nodes. The reverse pass
+    # only visits members of that walk, so it can use the original inputs.
+    edges = {n: parents[n] for n in rank}
     return tuple(
-        tuple(sorted(group, key=rank.__getitem__))
-        for group in dependency_groups(reversed(rank), edges, children)
+        tuple(group) if len(group) == 1 else tuple(sorted(group, key=rank.__getitem__))
+        for group in dependency_groups(reversed(rank), edges, dependents(edges))
     )
 
 
@@ -656,21 +659,17 @@ def follow_work(
 
     # Walk only the new paths. A group with no successor on these paths is
     # a tip, even when its members depend on one another in a feedback loop.
-    reachable = set(dependency_order(parents, new))
-    children = {}
-    for n in reachable:
-        for parent in parents[n]:
-            if parent in reachable:
-                children.setdefault(parent, []).append(n)
+    reachable = {n: parents[n] for n in dependency_order(parents, new)}
+    children = dependents(reachable)
     tips = set()
-    for group in dependency_groups(reachable, parents, children):
+    for group in dependency_groups(reachable, reachable, children):
         members = set(group)
         if not any(c not in members for n in group for c in children.get(n, ())):
             tips.update(members)
 
     # Explicit edges identify the particular branch that moved. With only
     # provenance, the whole working group advanced. Keep attached material.
-    separate = keep_unrelated or not reachable.isdisjoint(work)
+    separate = keep_unrelated or not reachable.keys().isdisjoint(work)
     keep = (n for n in work if n not in parents or (separate and n not in reachable))
     return tuple(n for n in new if n in tips) + tuple(keep)
 
