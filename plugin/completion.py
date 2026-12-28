@@ -8,8 +8,10 @@ NAME = "/decisions"
 FOCUS = "/decision"
 # Only inspect cursor positioning and the composer edge. Chat and menu text
 # stay under Codex's control. CUP coordinates are one-based.
-CURSOR = re.compile(rb"\x1b\[([0-9]+);([0-9]+)H\x1b\[\?25h")
+POSITION = rb"\x1b\[([0-9]+);([0-9]+)H"
+CURSOR = re.compile(POSITION + rb"\x1b\[\?25h")
 RULE = re.compile(rb"\x1b\[([0-9]+);1H((?:\x1b\[[0-9;]*m)*)(\xe2\x94\x80| )\3{7}")
+PARTIAL = re.compile(POSITION + rb"(?:\x1b\[[0-9;]*m)*(?:\xe2\x94\x80| ){0,7}\Z")
 SELECTED = re.compile(rb"\x1b\[([0-9]+);1H(?:\x1b\[[0-9;]*m)*\xe2\x80\xba /[a-z]")
 LINE = "─".encode()
 PROMPT_CONTROL = re.compile(rb"\x1b\[(?:([0-9]+);([13])H|([0-9;]*)m|\?25h)")
@@ -22,6 +24,7 @@ class Completion:
         self.edge = None
         self.column = None
         self.edges = {}
+        self.prefix = b""
         self.painted = None
         self.reset()
 
@@ -89,11 +92,19 @@ class Completion:
         return empty
 
     def observe(self, data, height, active, *, inline=False):
+        # A PTY read can stop between the position, color, fill and cursor.
+        # Retain only an unfinished cursor or rule, never the transcript.
+        data = self.prefix + data
+        self.prefix = b""
+        if data.endswith((b"H", b"m", b" ", LINE)):
+            tail = PARTIAL.search(data, max(0, len(data) - 96))
+            if tail:
+                self.prefix = tail[0]
         # In inline mode the prompt follows the transcript, which may occupy
         # just a few lines even when the child PTY is tall.
         first = 2 if inline else max(2, height - 9)
         column = None
-        if LINE in data or b"        " in data:
+        if b";1H" in data:
             for match in RULE.finditer(data):
                 row = int(match[1])
                 if first - 1 <= row < height:

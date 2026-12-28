@@ -691,9 +691,7 @@ class Terminal:
                     self.child_mouse.add(mode)
                 else:
                     self.child_mouse.discard(mode)
-        if self.size and (
-            self.completion.edge is None or self.command or b"\x1b[?25h" in data
-        ):
+        if self.size:
             column = self.completion.observe(
                 data, self.size[0], bool(self.command), inline=not self.child_alt
             )

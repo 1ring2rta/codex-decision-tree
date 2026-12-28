@@ -23,6 +23,19 @@ from viewport import Viewport
 
 
 class Screen(unittest.TestCase):
+    def test_composer_rule_and_cursor_split_at_every_byte(self):
+        for fill in ("─", " "):
+            edge = ("\033[22m\033[38;5;244;49m" + fill * 80).encode()
+            frame = b"\033[8;1H" + edge + b"\033[9;3H\033[?25h"
+            for cut in range(len(frame) + 1):
+                menu = Completion(workspace=True)
+                start, tail = Viewport.split(frame[:cut])
+                for data in (start, tail + frame[cut:]):
+                    menu.observe(data, 12, False)
+                self.assertIn(b"/decision ", menu.draw("/dec", 80))
+                self.assertIn(b"\033[8;1H\033[0m" + edge, menu.draw("", 80), cut)
+                self.assertFalse(menu.prefix)
+
     def test_split_empty_prompt_after_queue(self):
         for paint in (
             "\033[16;3H\033[2mPlaceholder",
@@ -2328,6 +2341,23 @@ class Input(unittest.IsolatedAsyncioTestCase):
             t.draw_workspace(38, 148)
             self.assertIn(b"\033[?25h", emit.call_args.args[1])
             resize.assert_called_once()
+
+    async def test_focus_restores_the_composer_edge_when_the_cursor_arrives_later(self):
+        self.fixture()
+        t = self.term
+        with patch("terminal.emit"), patch("terminal.termios.tcsetwinsize"):
+            t.draw_workspace(24, 80)
+            for fill in ("─", " "):
+                edge = ("\033[38;5;244;49m" + fill * 80).encode()
+                t.relay_output(b"\033[11;3H\033[?25h")
+                t.relay_output(b"\033[8;1H" + edge)
+                t.relay_output(b"\033[9;3H\033[?25h")
+                t.keys = "/decision"
+                t.consume()
+                self.assertIn(b"/decision ", t.menu_frame())
+                t.handle(ENTER)
+                self.assertIn(b"\033[20;1H\033[0m" + edge, t.menu_frame())
+                t.handle(ESC)
 
     async def test_child_mouse_reports_are_relative_to_its_pane(self):
         self.fixture()
