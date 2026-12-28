@@ -337,6 +337,8 @@ class Impact(Page):
         if self.path:
             by_id = {r["id"]: r for r in affected}
             affected = [by_id[n] for n in self.path.nodes if n in by_id]
+            if preview:
+                _, elsewhere = ui.board.reviews.partition(self.number, self.before[1:])
         elif preview:
             affected, elsewhere = ui.board.reviews.partition(self.number, affected)
         count = len(affected)
@@ -413,7 +415,9 @@ class Impact(Page):
             for n in ids[:4]:
                 if n in rows and (n in nearby or len(ids) <= 4):
                     yield DIM, f"{tag(n)}   " + reference_text(rows[n], short=True)
-        if preview:
+        if preview and self.path:
+            yield DIM, "Main will check this path. Other affected branches stay pending."
+        elif preview:
             yield DIM, "Main will check the implementation and review only dependent choices."
         elif self.held_only(ui, pending := self.pending(ui)):
             yield REVIEW, "Continue the review in the original working directory."
@@ -463,6 +467,6 @@ class Impact(Page):
                     ui.message = "Review sent"
                 ui.dialog = None
                 return
-            ui.send_edit(self.before, self.proposed)
+            ui.send_edit(self.before, self.proposed, path=self.path)
         else:
             self.move(key)

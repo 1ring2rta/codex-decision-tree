@@ -581,6 +581,7 @@ class Canvas:
         self.compact = False
         self.overview = False
         self.pixels = False
+        self.display = "No inline image support detected."
         self.geometry = None
         self.review_key = self.review = None
         self.review_nodes = frozenset()
@@ -590,6 +591,10 @@ class Canvas:
         self.measure_key = None
         self.viewport = None
         self.other_view = None
+
+    @property
+    def map_mode(self):
+        return "Pixel map" if self.pixels else "Text map"
 
     def zoom(self):
         """Keep a separate scroll position for the map and the cards."""

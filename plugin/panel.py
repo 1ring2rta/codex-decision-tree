@@ -137,6 +137,7 @@ class Panel:
         self.page_step = 4
         self.cache_key = None
         self.editing = None
+        self.edit_tip = None
         self.options = None
         self.caret = None
         self.message = ""
@@ -441,12 +442,13 @@ class Panel:
             parts.append(f"{quotes} constraint{'s' if quotes > 1 else ''} to review")
         return "   ".join(parts)
 
-    def begin(self, row, action="Edit", node=None):
+    def begin(self, row, action="Edit", node=None, *, edit_tip=None):
         if not self.board.enabled:
             raise ValueError("Use /decisions on to edit this thread")
         if action in ("Edit", "Trial"):
             self.board.check_review_workspace(row["id"])
         self.editing = row
+        self.edit_tip = edit_tip
         self.target = node or row["id"]
         self.also = []
         if action == "Ask" and self.project:
@@ -458,17 +460,20 @@ class Panel:
         self.options = Picker([*options, "Other"]) if options else None
         self.text, self.pos = "", 0
 
-    def send_edit(self, before, text):
-        self.bridge.correct(before[0], text, expected=before)
+    def send_edit(self, before, text, *, path=None):
+        self.bridge.correct(before[0], text, expected=before, path=path)
         if self.workspace:
             self.project.resume_work()
         self.message = "Edit sent"
         self.editing = self.dialog = None
+        self.edit_tip = None
         self.text = ""
 
     def confirm_edit(self):
         return self.action == "Edit" and (
-            is_key(self.editing) or bool(self.affected(self.editing["id"]))
+            self.edit_tip is not None
+            or is_key(self.editing)
+            or bool(self.affected(self.editing["id"]))
         )
 
     def editor(self, key):
@@ -478,6 +483,7 @@ class Panel:
 
                 self.dialog = Alternatives(self, self.editing)
             self.editing = self.options = None
+            self.edit_tip = None
             self.text = ""
         elif self.options:
             choice = self.options.choose(key)
@@ -505,7 +511,10 @@ class Panel:
                 self.board.refresh()
                 before = self.board.impact(self.editing)
                 self.tree()
-                if self.confirm_edit():
+                if self.edit_tip is not None:
+                    path = self.board.edit_path(before, self.edit_tip)
+                    self.dialog = Impact(self, before, text, path=path)
+                elif self.confirm_edit():
                     self.dialog = Impact(self, before, text)
                 else:
                     self.send_edit(before, text)

@@ -435,6 +435,8 @@ Each list page holds up to 12 records within 8 KiB. If a single record exceeds t
 
 #### Review this path
 
+**Edit an input** sets the scope before sending the first message. The [CLI test](../tests/input_edit.py) opens D07, edits D01 and verifies that D06 stays outside that request. The preview intersects the affected choices with D07’s prerequisites and leaves each existing review with its owner. The adapter checks the preview again under the write lock and records the full impact. The first request carries the selected checks in `decision_event.review`. Until Main acknowledges the correction, a `review_id` read includes D01 as well. After acknowledgement the same read returns just the remaining checks.
+
 `pending_by_edit` walks the report and its live dependencies in order of distance. It groups pending choices in this checkout by the edit that owns them. Each group includes the original change if it still needs confirmation, even when a retired card handed off the review. When the only group already covers the pending card and the entire review, the ordinary review opens the same list.
 
 In the [terminal test](../tests/focused_review.py), D01 changed the split. The user opens **Review this path** on D07 while working at D06. For this turn the work packet starts at D07 and D01. The edit carries `review_path: 7` and lists D07, D05, D03 and D02. D04 supplies a settled input. D06 and its export rule stay out of the review. File groups still need every owner. The saved position stays at D06.

@@ -5,7 +5,14 @@ from collections import defaultdict, deque
 from copy import copy
 from itertools import islice
 
-from actions import Actions, BlockerTarget, BranchTarget, RemoveLink, ReviewTarget
+from actions import (
+    Actions,
+    BlockerTarget,
+    BranchTarget,
+    InputTarget,
+    RemoveLink,
+    ReviewTarget,
+)
 from board import processed
 from graph import card_ids, is_key, tag
 from panel import (
@@ -305,7 +312,9 @@ class Project:
                 hint += "   " + ui.message
             elif self.node:
                 hint += "   ↑↓←→ Move   Enter Actions"
-                if width >= 48:
+                if self.canvas.overview and width >= 54:
+                    hint += " · Pixel map"
+                elif width >= 48:
                     hint += " & zoom"
             elif self.board.enabled and self.board.undo_cutoff is not None:
                 hint += "   Enter Restore"
@@ -535,7 +544,7 @@ class Project:
         row = self.board.rows[n]
         if isinstance(action, ReviewTarget):
             action.open(ui, at=n)
-        elif isinstance(action, (BranchTarget, BlockerTarget)):
+        elif isinstance(action, (BranchTarget, BlockerTarget, InputTarget)):
             action.open(self)
         elif isinstance(action, RemoveLink):
             self.board.remove_link(
@@ -592,6 +601,10 @@ class Project:
         elif action == "scale":
             self.canvas.zoom()
             self.bar = self.drag = None
+        elif action == "pixels":
+            from map_view import MapView
+
+            ui.dialog = MapView(self)
         elif action == "unpick_all":
             self.preview_revision += 1
             self.picks.clear()
@@ -948,12 +961,14 @@ class Project:
             "Timeline"
             if self.timeline
             else (
-                "Overview"
-                if self.canvas.overview
+                self.canvas.map_mode
+                if overview
                 else "Compact" if self.canvas.compact else "Map"
             )
         )
         heading = f"  Project graph   /   {mode}" if width >= 52 else " Project graph"
+        if overview and width < 52:
+            heading = mode
         size = len(graph.timeline)
         summary = (
             f"{size} choices   ★ {len(graph.keys)} key   ? {ui.review_count} review"
@@ -1017,7 +1032,15 @@ class Project:
             if cursor:
                 ui.caret = (height - len(footer) + cursor[0], cursor[1] + 2)
             affected = ui.affected(ui.editing["id"]) if ui.action == "Edit" else ()
-            if affected and height >= 10:
+            if ui.edit_tip is not None and height >= 10:
+                footer.insert(
+                    0,
+                    (
+                        REVIEW,
+                        f"  Edit {tag(ui.target)}   Review path to {tag(ui.edit_tip)}",
+                    ),
+                )
+            elif affected and height >= 10:
                 footer.insert(
                     0, (REVIEW, f"  Affects {len(affected)}   " + ids(affected))
                 )

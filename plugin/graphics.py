@@ -25,29 +25,32 @@ def cell_size(fd):
     return 0, 0
 
 
-def tmux_sixel(pane):
+def tmux_clients(pane):
     # A client attached over SSH can differ from the one that launched tmux.
     # Only ask about the active pane. Never enable passthrough or send a probe.
     if not re.fullmatch(r"%[0-9]+", pane):
-        return None
+        raise ValueError("Unknown tmux pane")
+    return subprocess.check_output(
+        [
+            "tmux",
+            "list-clients",
+            "-t",
+            pane,
+            "-F",
+            "#{client_termfeatures}|#{client_cell_width}|#{client_cell_height}|"
+            "#{client_tty}|#{client_termtype}",
+        ],
+        timeout=0.2,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).splitlines()
+
+
+def tmux_sixel(pane):
     try:
-        info = subprocess.check_output(
-            [
-                "tmux",
-                "list-clients",
-                "-t",
-                pane,
-                "-F",
-                "#{client_termfeatures}|#{client_cell_width}|#{client_cell_height}|"
-                "#{client_tty}|#{client_termtype}",
-            ],
-            timeout=0.2,
-            stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
         # tmux can return DA1 feature 4 even without a capable client.
         # Two clients may have incompatible protocols or different cell sizes.
-        (client,) = info.splitlines()
+        (client,) = tmux_clients(pane)
         features, w, h, tty, termtype = client.split(b"|")
         if b"sixel" not in features.split(b",") or not int(w) or not int(h):
             return None
@@ -74,18 +77,22 @@ def tmux_sixel(pane):
     return None
 
 
+def through_mux(env, tmux_reply):
+    return (
+        tmux_reply
+        or env.get("TMUX")
+        or env.get("TERM", "").startswith(("tmux", "screen"))
+        or env.get("TERM_PROGRAM") == "tmux"
+    )
+
+
 def capabilities(env, reported, cell, *, tmux_reply=False, demo=None):
     option = env.get("CODEX_DECISIONS_GRAPHICS", "auto").lower()
     if option not in ("auto", "kitty", "iterm2", "sixel"):
         return None
     term = env.get("TERM", "")
     program = env.get("TERM_PROGRAM", "")
-    if (
-        tmux_reply
-        or env.get("TMUX")
-        or term.startswith(("tmux", "screen"))
-        or program == "tmux"
-    ):
+    if through_mux(env, tmux_reply):
         if not reported or option not in ("auto", "sixel"):
             return None
         if env.get("TMUX"):
@@ -119,6 +126,61 @@ def capabilities(env, reported, cell, *, tmux_reply=False, demo=None):
             return None  # Sixel has no fit-to-cell placement.
         cw, ch = 10, 20
     return option, cw, ch
+
+
+TMUX_TEXT = "Text map in tmux."
+
+
+def explain_display(display):
+    """Get the current client details only when the user opens Pixel map."""
+    if display != TMUX_TEXT:
+        return display
+    reason = "Inline images need one attached SIXEL client with whole-cell pixel sizes."
+    try:
+        clients = tmux_clients(os.environ.get("TMUX_PANE", ""))
+        if len(clients) != 1:
+            reason = f"Attached clients · {len(clients)}. Inline images need a single client."
+        else:
+            features, w, h, _, _ = clients[0].split(b"|")
+            if b"sixel" not in features.split(b",") or not int(w) or not int(h):
+                sixel = (
+                    "available" if b"sixel" in features.split(b",") else "unconfirmed"
+                )
+                reason = f"Client SIXEL · {sixel}    Cell size · {int(w)}×{int(h)} px"
+            else:
+                reason = "Could not confirm SIXEL with whole-cell placement through this pane."
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return (
+        display + "\n" + reason + "\n"
+        "In VS Code, enable terminal.integrated.enableImages and open a new terminal outside tmux."
+    )
+
+
+def display_status(env, device, attributes):
+    """Explain the last negotiation without sending another terminal query."""
+    if device:
+        protocol = {"sixel": "SIXEL", "iterm2": "inline PNG", "kitty": "Kitty graphics"}
+        return "Pixel map via " + protocol[device[0]] + "."
+    option = env.get("CODEX_DECISIONS_GRAPHICS", "auto").lower()
+    if option == "text":
+        return "CODEX_DECISIONS_GRAPHICS=text selects the text map."
+    if option != "auto":
+        return (
+            "The requested protocol is unavailable. Try CODEX_DECISIONS_GRAPHICS=auto."
+        )
+    if through_mux(env, attributes == "1;2;4"):
+        return TMUX_TEXT
+    if env.get("TERM_PROGRAM") == "vscode":
+        return (
+            "VS Code did not confirm image support. Enable "
+            "terminal.integrated.enableImages and open a new terminal."
+        )
+    if "4" in attributes.split(";")[1:]:
+        return "No usable SIXEL cell size. Try a terminal with inline PNG support."
+    return (
+        "No supported image protocol detected. Try a terminal with inline PNG support."
+    )
 
 
 def position(x, y):
@@ -242,6 +304,12 @@ class Graphics:
         )
         if not enabled:
             self.checked = None
+            if canvas.overview and not view.modal:
+                canvas.display = (
+                    "Enlarge the terminal for inline images."
+                    if view.board.enabled
+                    else "Inline images require an active graph."
+                )
         elif self.checked != (size, self.attributes) or (
             self.multiplexed() and time.monotonic() >= self.recheck
         ):
@@ -258,6 +326,7 @@ class Graphics:
                 tmux_reply=self.attributes == "1;2;4",
                 demo=self.demo_cell if self.demo is not None else None,
             )
+            canvas.display = display_status(os.environ, self.device, self.attributes)
         canvas.pixels = bool(enabled and self.device)
         canvas.geometry = None
         lines = render(*args, **kwargs)
@@ -269,6 +338,10 @@ class Graphics:
             # A missing rasterizer, an excessive size or a failed allocation
             # must leave the same interactive map available in text.
             self.device = None
+            canvas.display = (
+                "Inline rendering failed. Check that libcairo.so.2 is installed "
+                "on the CLI host or try a smaller terminal."
+            )
             canvas.pixels = False
             canvas.geometry = canvas.measure_key = None
             return render(*args, **kwargs), self.clear(size)

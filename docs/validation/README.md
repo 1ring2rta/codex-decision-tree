@@ -41,6 +41,8 @@ bin/codex-decision-tree --demo map
 3. Type `/decision D52` and choose **Enter → Review this path**. Check the list and confirm. The script verifies and keeps 11 scoring decisions. The other 98 stay open for later.
 4. Press **Ctrl+D** to leave the temporary project. For the four-card introduction, run `bin/codex-decision-tree --demo`.
 
+For the same result in one request, start a fresh demo and open `/decision D52`. Choose **Enter → Edit an input → D01 → Split by person**. Press **Enter** to see the 11 scoring decisions and the count of 98 deferred checks. Press **Enter** again to apply the edit. The [terminal test](../../tests/demo.py) exercises both routes.
+
 [![CLI replay. The cursor moves across the same map. D52 picks up a review from D01.](assets/zoom.webp)](assets/overview.png)
 
 These frames come from the upper pane of Codex CLI 0.180.0 running in xterm.js with its image addon enabled. The replay skips the menus and pauses on selected cards. The [CLI test](../../tests/demo.py) checks the [sample decisions](map.json), dependencies, navigation links and review list against the animation. A local script supplies model replies. The adapter performs the edits, selects the review path and records the outcomes. See [terminal images](../guide.md#terminal-images) for VS Code and tmux.

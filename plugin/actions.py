@@ -185,6 +185,52 @@ class BranchOptions:
 
 
 @dataclass(frozen=True)
+class InputTarget:
+    source: int
+    tip: int
+    version: tuple
+
+    def open(self, view):
+        board = view.board
+        board.refresh()
+        if (
+            view.node != self.tip
+            or self.version != revision(board)
+            or self.source not in board.editable_inputs(self.tip)
+        ):
+            raise ValueError("Inputs changed. Open the card again.")
+        view.panel.begin(board.rows[self.source], edit_tip=self.tip)
+
+
+class InputOptions:
+    """Show key decisions first. Leave the cursor and saved work at their cards."""
+
+    def __init__(self, view):
+        self.rows = view.board.rows
+        self.version = revision(view.board)
+        self.tip = view.node
+        self.nodes = sorted(
+            view.board.editable_inputs(self.tip),
+            key=lambda n: (n not in view.graph.keys, n),
+        )
+
+    def __len__(self):
+        return len(self.nodes)
+
+    def __getitem__(self, index):
+        node = self.nodes[index]
+        row = self.rows[node]
+        text = " ".join(plain(row["value"]["decision"]).split())
+        title = plain(row["value"].get("title") or text)
+        star = "★ " if is_key(row) else ""
+        action = InputTarget(node, self.tip, self.version)
+        return action, f"{label(node)}  {star}{title}", text
+
+
+SUBMENUS = (list, BranchOptions, InputOptions)
+
+
+@dataclass(frozen=True)
 class RemoveLink:
     source: int
     source_revision: int
@@ -323,6 +369,22 @@ class Actions:
                         if view.canvas.overview
                         else "See the graph as symbols with details on the right."
                     ),
+                )
+            )
+            if view.canvas.overview and enabled:
+                options.append(
+                    (
+                        "pixels",
+                        "Pixel map",
+                        "Check terminal support or save the whole map as a PNG.",
+                    )
+                )
+        if enabled and node > 0 and not held and (inputs := InputOptions(view)):
+            options.append(
+                (
+                    inputs,
+                    "Edit an input",
+                    f"Change a prerequisite and review only the path to {label(node)}.",
                 )
             )
         options.append(
@@ -505,8 +567,10 @@ class Actions:
             self.parent = None
         elif selected:
             command, name, _ = selected
-            if isinstance(command, (list, BranchOptions)):
+            if isinstance(command, SUBMENUS):
                 self.parent = self.title, self.picker
+                if isinstance(command, InputOptions):
+                    name += f" · {label(command.tip)}"
                 self.title, self.picker = name, Picker(command)
             elif key == ENTER or (
                 not isinstance(command, RemoveLink)
@@ -533,7 +597,7 @@ class Actions:
         room = height - len(lines)
         # Keep the items fixed while the highlighted action changes.
         hint_rows = min(3, max(0, room - size - 1))
-        if isinstance(self.picker.rows, BranchOptions) and room >= 5:
+        if isinstance(self.picker.rows, (BranchOptions, InputOptions)) and room >= 5:
             hint_rows = min(3, room - 4)
         if hint_rows:
             room -= hint_rows + 1
@@ -544,11 +608,7 @@ class Actions:
         ):
             if spaced and i:
                 line("", "")
-            caption = (
-                prefix
-                + name
-                + (" ›" if isinstance(action, (list, BranchOptions)) else "")
-            )
+            caption = prefix + name + (" ›" if isinstance(action, SUBMENUS) else "")
             line(SELECTED if active else TEXT, caption)
         if hint_rows:
             line(RULE, "─" * cols)

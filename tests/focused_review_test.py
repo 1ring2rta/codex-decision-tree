@@ -17,12 +17,16 @@ from impact import Impact
 from reviews import StaleReview
 
 
-def launch(project, path):
+def launch(project, path, edit=None):
     b, board = project.b, project.board
-    before = board.review_before(path.source)
-    b.review(
-        path.source, [board.rows[n] for n in path.nodes], expected=before, path=path
-    )
+    if edit is not None:
+        before = board.impact(board.rows[path.source])
+        b.correct(before[0], edit, expected=before, path=path)
+    else:
+        before = board.review_before(path.source)
+        b.review(
+            path.source, [board.rows[n] for n in path.nodes], expected=before, path=path
+        )
     req = json.loads(b.writer.write.call_args.args[0])
     data = req["params"]["additionalContext"]
     event = json.loads(data["decision_event"]["value"])
@@ -67,6 +71,166 @@ class Focused(ReviewProject):
     def portable(self):
         self.b.native = False
         self.b.tool_config = {"command": "/adapter"}
+
+    def edit_input(self, source=1, tip=4):
+        before = self.board.impact(self.board.rows[source])
+        path = self.board.edit_path(before, tip)
+        return launch(self, path, "Use a weekly schedule")
+
+    def test_scope_applies_to_the_first_edit_request(self):
+        self.seed(
+            dict(quote="Always include the date.", nodes=[2, 5]),
+            dict(quote="Secret format for exports.", nodes=[5]),
+        )
+        self.save("private.py", "private", (5,))
+        self.save("shared.py", "input", (2,))
+        self.c.use((6,))
+        event, continuity, plan = self.edit_input()
+        params = json.loads(self.b.writer.write.call_args.args[0])["params"]
+        self.assertEqual(params["input"][0]["text"], "Edit D01\nUse a weekly schedule")
+        self.assertIn("path to D04", str(params["additionalContext"]))
+        self.assertEqual(event["action"], "edit")
+        self.assertEqual(event["previous"], "Split")
+        self.assertEqual(event["review_path"], 4)
+        self.assertEqual(event["review_count"], 2)
+        self.assertEqual(event["outside_count"], 1)
+        self.assertEqual([r["id"] for r in event["review"]], [4, 2])
+        self.assertEqual(plan["work"], ["D04", "D01"])
+        receipt = event["review_id"]
+        records = self.call(review_id=receipt)
+        self.assertEqual([r["id"] for r in records["records"]], [1, 2, 4])
+        self.assertEqual(records["records"][0]["correction"], "Use a weekly schedule")
+        rules = self.call(intent_cursor=records["intent_cursor"])
+        files = self.call(patch_cursor=records["patch_cursor"])
+        evidence = str((event, continuity, plan, records, rules, files))
+        self.assertIn("shared.py", evidence)
+        self.assertIn("Always include the date.", evidence)
+        self.assertIn("Exporter", evidence)
+        for private in (
+            "Private sibling",
+            "Independent work",
+            "private.py",
+            "Secret format",
+        ):
+            self.assertNotIn(private, evidence)
+        before = self.board.seq
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(2), self.keep(5))
+        self.assertEqual(self.board.seq, before)
+        self.assertEqual(self.board.reviews.sources, {2: 1, 4: 1, 5: 1})
+        self.call(
+            dict(id=1, revision=2, decision="Use a weekly schedule"),
+            self.keep(2),
+            self.keep(4),
+        )
+        self.assertEqual(self.call(review_id=receipt)["total"], 0)
+        self.finish()
+        self.assertEqual(self.c.work, (6,))
+        self.assertEqual(self.board.reviews.sources, {5: 1})
+
+    def test_input_edit_after_portable_compaction_recovers_only_the_selected_checks(
+        self,
+    ):
+        self.portable()
+        event, _, _ = self.edit_input()
+        self.call(dict(id=1, revision=2, decision="Use a weekly schedule"))
+        self.c.observed_compaction()
+        restored = self.call(review_cursor="current")
+        (opened,) = restored["open_reviews"]
+        self.assertEqual(opened["review_id"], event["review_id"])
+        self.assertEqual(opened["review_count"], 2)
+        self.assertEqual(restored["decision_context"]["work"], ["D04", "D01"])
+        self.assertNotIn("Private sibling", str(restored))
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(5))
+        self.call(self.keep(2), self.keep(4))
+        self.finish()
+        self.assertEqual(self.board.reviews.sources, {5: 1})
+
+    def test_full_path_cannot_fall_back_to_an_unrestricted_edit(self):
+        event, _, _ = self.edit_input(3)
+        self.assertEqual(event["outside_count"], 0)
+        self.assertEqual(event["review_path"], 4)
+        self.assertIsNone(self.board.path_review(3, 4))
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(choice("Unrelated work"))
+        self.call(
+            dict(id=3, revision=2, decision="Use a weekly schedule"), self.keep(4)
+        )
+        self.finish()
+        self.assertFalse(self.board.reviews.sources)
+
+    def test_other_edit_still_owns_the_report(self):
+        self.board.correct(self.board.rows[3], "Check sources")
+        event, _, _ = self.edit_input()
+        self.assertTrue(event["read_only_tip"])
+        self.assertEqual([item["id"] for item in event["review"]], [2])
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(4))
+        self.call(
+            dict(id=1, revision=2, decision="Use a weekly schedule"), self.keep(2)
+        )
+        self.finish()
+        self.assertEqual(self.board.reviews.sources, {4: 3, 5: 1})
+
+    def test_edit_from_a_running_turn_waits_for_actual_delivery(self):
+        self.begin("ongoing", (6,))
+        before = self.board.impact(self.board.rows[1])
+        path = self.board.edit_path(before, 4)
+        self.b.correct(before[0], "New schedule", expected=before, path=path)
+        request = json.loads(self.b.writer.write.call_args.args[0])
+        self.assertEqual(request["method"], "turn/steer")
+        self.b.server(encode(dict(id=request["id"], result=dict(turnId="ongoing"))))
+        self.assertIsNone(self.c.review_path)
+        self.assertEqual(self.c.focus, (6,))
+        self.notify(
+            "item/completed",
+            turnId="ongoing",
+            item=dict(type="userMessage", content=request["params"]["input"]),
+        )
+        self.assertEqual(self.c.review_path.nodes, (4, 2, 1))
+        self.assertEqual(self.c.focus, (4, 1))
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(5))
+        self.finish("interrupted")
+        self.assertEqual(self.c.work, (6,))
+        self.assertEqual(self.board.reviews.sources, {2: 1, 4: 1, 5: 1})
+
+    def test_reject_stale_scope_and_roll_back_unsubmitted_edits(self):
+        board = self.board
+        before = board.impact(board.rows[1])
+        path = board.edit_path(before, 4)
+        for method, effect in (
+            ("path_review", ValueError("Changed")),
+            ("repair_event", OSError("Cannot prepare")),
+        ):
+            target = self.b if method == "repair_event" else board
+            with patch.object(target, method, side_effect=effect), self.assertRaises(
+                type(effect)
+            ):
+                self.b.correct(before[0], "New", expected=before, path=path)
+            self.b.writer.write.assert_not_called()
+            self.assertEqual(board.rows[1]["value"]["decision"], "Split")
+            self.assertFalse(board.reviews.sources)
+            before = board.impact(board.rows[1])
+        self.b.writer.write.side_effect = OSError
+        with self.assertRaisesRegex(ValueError, "Send failed"):
+            self.b.correct(before[0], "New", expected=before, path=path)
+        self.assertFalse(board.reviews.sources)
+        self.assertFalse(self.b.submissions)
+        before = board.impact(board.rows[1])
+        board.record(
+            dict(
+                decisions=[
+                    dict(id=4, revision=board.rows[4]["revision"], depends_on=[3])
+                ]
+            )
+        )
+        now = board.seq
+        with self.assertRaisesRegex(ValueError, "Impact changed"):
+            self.b.correct(before[0], "New", expected=before, path=path)
+        self.assertEqual(board.seq, now)
+        self.assertFalse(board.reviews.sources)
 
     def test_approval_changes_the_live_path_and_the_quote_owners(self):
         self.seed(

@@ -304,6 +304,55 @@ class WorkspaceLayout(unittest.TestCase):
                 return
         self.fail(f"Missing {prefix}")
 
+    def test_edit_input_keeps_the_target_and_does_not_consume_picks_on_cancel(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        b.change(b.rows[2], key_override=True)
+        v.select(3)
+        v.picks = {4: None, 5: None}
+        ui.focus = True
+        self.screen(17, 91)
+        before = v.node, v.prompt_selection(), self.composer.work, b.seq
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        # Key choices first. Neither the link to D05 nor the D04 pick is a prerequisite.
+        self.assertEqual(v.menu.picker.rows.nodes, [2, 1])
+        self.assertIn("D02  ★ Model", "".join(v.render(22, 110)))
+        ui.key("2")
+        self.assertEqual((ui.target, ui.edit_tip, v.node), (1, 3, 3))
+        self.assertIn("> D01 Split by participant.", "".join(v.render(22, 110)))
+        ui.key("Use separate sessions")
+        ui.key(ENTER)
+        self.assertIn("2 to review · 1 left for later", "".join(v.render(22, 110)))
+        self.assertNotIn("Share validation predictions", "".join(v.render(22, 110)))
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Use separate sessions")
+        ui.key(ESC)
+        self.assertEqual(
+            before, (v.node, v.prompt_selection(), self.composer.work, b.seq)
+        )
+        self.assertFalse(ui.bridge.writer)
+        ui.key(ENTER)
+        self.choose_action("Edit decision")
+        self.assertIsNone(ui.edit_tip)
+        self.assertEqual(ui.target, 3)
+
+    def test_old_menu_cannot_edit_a_different_prerequisite(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        v.select(3)
+        ui.focus = True
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        b.change(b.rows[1], key_override=True)
+        ui.key(ENTER)
+        self.assertIn("Inputs changed", ui.message)
+        self.assertIsNone(ui.editing)
+        self.assertFalse(ui.bridge.writer)
+        v.select(1)
+        ui.key(ENTER)
+        self.assertNotIn("Edit an input", [name for _, name, _ in v.menu.picker.rows])
+
     def test_zoom_and_hover_never_consume_an_input(self):
         self.fork()
         b, ui, v, c = self.board, self.ui, self.view, self.composer

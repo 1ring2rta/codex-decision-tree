@@ -19,8 +19,9 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
-from graphics import capabilities, cell_size, kitty
-from keys import ENTER
+from graphics import capabilities, cell_size, display_status, explain_display, kitty
+from keys import ENTER, ESC
+from map_view import full_map
 from pixel_map import map_palette, tracks, curve
 from raster import Surface, cairo
 import sixel
@@ -164,6 +165,27 @@ class Protocol(unittest.TestCase):
                 self.assertIsNone(capabilities({**env, key: value}, True, (16, 32)))
             read.assert_not_called()
 
+    def test_diagnostics_are_local_and_never_echo_client_fields(self):
+        with patch.dict(
+            os.environ, dict(TMUX="mux", TMUX_PANE="%24"), clear=True
+        ), patch("graphics.subprocess.check_output") as read:
+            message = display_status(os.environ, None, "")
+            read.assert_not_called()
+            private = b"focus,title|0|0|/dev/pts/99|UNTRUSTED"
+            read.return_value = private
+            details = explain_display(message)
+            self.assertIn("SIXEL · unconfirmed", details)
+            self.assertIn("0×0 px", details)
+            self.assertNotIn("UNTRUSTED", details)
+            self.assertNotIn("/dev/pts", details)
+            self.assertEqual(
+                read.call_args.args[0][:4], ["tmux", "list-clients", "-t", "%24"]
+            )
+            read.return_value = private + b"\n" + private
+            self.assertIn("Attached clients · 2", explain_display(message))
+            read.side_effect = OSError
+            self.assertIn("one attached SIXEL client", explain_display(message))
+
     def test_chunks_are_quiet_and_have_one_placement(self):
         for size in (1, 3072, 3073, 28881):
             original = bytes(i % 256 for i in range(size))
@@ -279,6 +301,94 @@ class Display(unittest.IsolatedAsyncioTestCase):
             cairo()
         except (ImportError, OSError, AttributeError):
             self.skipTest("Install libcairo2 for raster tests")
+
+    def open_map(self):
+        self.ui.key(ENTER)
+        menu = self.v.menu
+        menu.picker.index = next(
+            i for i, (_, name, _) in enumerate(menu.picker.rows) if name == "Pixel map"
+        )
+        self.v.render(36, 129)
+        self.ui.key(ENTER)
+        return self.ui.dialog
+
+    async def test_text_map_explains_tmux_and_saves_only_on_explicit_confirmation(self):
+        self.require_cairo()
+        os.environ.update(TERM="tmux-256color", TERM_PROGRAM="tmux")
+        ui, view = self.ui, self.v
+        before = view.prompt_selection(), ui.composer.work, ui.board.seq
+        self.assertIn(b"Text map", self.draw())
+        expected = full_map(view)
+        view.canvas.hover = 4
+        self.assertEqual(full_map(view), expected)
+        self.assertEqual(view.canvas.hover, 4)
+        dialog = self.open_map()
+        self.assertIn("tmux", dialog.display)
+        self.assertIn("SIXEL", dialog.display)
+        self.assertIn("Enter Save PNG", "".join(view.render(36, 129)))
+        ui.key(ESC)
+        self.draw()
+        self.assertFalse(list(ui.board.path.glob("*.png")))
+        dialog = self.open_map()
+        ui.key(ENTER)
+        self.assertFalse(ui.message, ui.message)
+        saved = dialog.file
+        self.assertEqual(saved.parent, ui.board.path)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved.read_bytes(), expected)
+        self.assertEqual(unpack_png(expected)[2], 6)
+        for private in (b"Score", b"Report", b"Source", b"tEXt", b"zTXt", b"iTXt"):
+            self.assertNotIn(private, expected)
+        self.assertIn("PNG saved", "".join(view.render(36, 129)))
+        ui.key(ENTER)
+        self.assertEqual(list(ui.board.path.glob("*.png")), [saved])
+        ui.key(ESC)
+        self.assertEqual(
+            before, (view.prompt_selection(), ui.composer.work, ui.board.seq)
+        )
+        self.assertFalse(ui.bridge.writer)
+        view.select(3)
+        self.assertNotEqual(full_map(view), expected)
+
+    async def test_no_stale_or_partial_file_after_an_update_or_render_failure(self):
+        self.draw()
+        self.open_map()
+        self.v.board.change(self.v.board.rows[3], key_override=True)
+        self.ui.key(ENTER)
+        self.assertIn("Map changed", self.ui.message)
+        self.ui.key(ESC)
+        self.draw()
+        self.open_map()
+        with patch("map_view.full_map", side_effect=OSError):
+            self.ui.key(ENTER)
+        self.assertIn("libcairo", self.ui.message)
+        with patch("map_view.full_map", return_value=b""), patch(
+            "map_view.NamedTemporaryFile", side_effect=PermissionError
+        ):
+            self.ui.key(ENTER)
+        self.assertIn("Could not save PNG", self.ui.message)
+        self.assertFalse(list(self.ui.board.path.glob("*.png")))
+
+    async def test_overview_label_tracks_the_actual_renderer_and_fallback(self):
+        self.require_cairo()
+        self.assertIn(b"Pixel map", self.draw())
+        self.assertIn("Kitty", self.open_map().display)
+        self.ui.key(ESC)
+        self.t.graphics.checked = None
+        self.t.graphics.clear()
+        with patch("graphics.PixelMap", side_effect=OSError):
+            self.assertIn(b"Text map", self.draw())
+        self.assertIn("libcairo", self.open_map().display)
+        self.ui.key(ESC)
+        os.environ.update(TERM="xterm-256color", TERM_PROGRAM="vscode")
+        self.t.graphics.checked = None
+        self.draw()
+        self.assertIn(b"Text map", self.t.paint)
+        self.assertIn("enableImages", self.open_map().display)
+        self.ui.key(ESC)
+        self.t.handle("\033[?62;4;9;22c")
+        self.assertIn(b"Pixel map", self.draw())
+        self.assertIn("inline PNG", self.open_map().display)
 
     async def test_independent_base_highlight_and_replay(self):
         self.require_cairo()
@@ -486,7 +596,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.draw(92, 242)
         self.assertEqual(g.tiles, original)
 
-    async def test_wide_text_terminal_fits_a_hundred_columns(self):
+    def wide_text_map(self):
         os.environ["CODEX_DECISIONS_GRAPHICS"] = "text"
         v = self.v
         for first in range(6, 103, 20):
@@ -512,6 +622,23 @@ class Display(unittest.IsolatedAsyncioTestCase):
         v.select(102)
         self.draw(89, 246)
         self.assertEqual(v.canvas.cards, points)
+
+    async def test_wide_text_terminal_fits_a_hundred_columns(self):
+        self.wide_text_map()
+
+    async def test_export_covers_every_column_independent_of_pan(self):
+        self.require_cairo()
+        self.wide_text_map()
+        view = self.v
+        expected = full_map(view)
+        self.draw(38, 69)
+        self.assertNotIn(1, view.canvas.cards)
+        self.assertIn(102, view.canvas.cards)
+        before = view.canvas.origin, view.canvas.viewport, view.canvas.cards.copy()
+        self.assertEqual(full_map(view), expected)
+        self.assertEqual(
+            before, (view.canvas.origin, view.canvas.viewport, view.canvas.cards)
+        )
 
     async def test_missing_cairo_and_inactive_views_never_emit_images(self):
         self.v.act("scale")

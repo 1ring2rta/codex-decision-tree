@@ -99,7 +99,9 @@ class MapTour:
                 f"Scripted demo · {len(self.cards)} decisions. D52 reports {self.window} accuracy. "
                 "Will it work on a new person?\n\n"
                 "Run /decision D01. Choose Enter → Zoom out to see the map. "
-                "Then Enter → Edit decision → Split by person. Press Enter to preview and again to apply."
+                "Then Enter → Edit decision → Split by person. Press Enter to preview and again to apply.\n\n"
+                "To start from the report instead, run /decision D52 and choose "
+                "Enter → Edit an input → D01 → Split by person."
             )
 
         event = next(
@@ -118,8 +120,14 @@ class MapTour:
             if (
                 event.get("id") != 1
                 or event.get("previous") != self.cards[0]["decision"]
+                or event.get("review_path") not in (None, 52)
             ):
                 return STOP
+            if event.get("review_path") == 52:
+                # Inspect the live path before acknowledging the edit. Changing
+                # D01 alone would invalidate this request's comparison cursor.
+                self.affected = event["review_count"] + event["outside_count"]
+                return (yield from self.review(context(items), event))
             result = yield dict(
                 decisions=[dict(id=1, revision=event["revision"], decision=PERSON)]
             )
@@ -170,10 +178,21 @@ class MapTour:
             )
             records.extend(page.get("records", []))
             after = page.get("next_after_id")
+        changes = []
+        if event["action"] == "edit":
+            source = records.pop(0)
+            if (
+                source["id"] != 1
+                or source["revision"] != event["revision"]
+                or source["correction"] != PERSON
+            ):
+                return STOP
+            changes.append(dict(id=1, revision=source["revision"], decision=PERSON))
+        elif event.get("decision") != PERSON:
+            return STOP
         expected = {41, *range(43, 53)}
         if (
             previous != self.cards[0]["decision"]
-            or event.get("decision") != PERSON
             or event["review_count"] != len(expected)
             or event["outside_count"] + len(expected) != self.affected
             or {r["id"] for r in records} != expected
@@ -188,8 +207,9 @@ class MapTour:
         keep = [
             dict(id=r["id"], revision=r["revision"], review="keep") for r in records
         ]
-        result = yield dict(decisions=keep)
-        if not saved(result, (r["id"] for r in records)):
+        changes.extend(keep)
+        result = yield dict(decisions=changes)
+        if not saved(result, (r["id"] for r in changes)):
             return STOP
         self.stage = 3
         return (

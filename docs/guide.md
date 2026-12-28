@@ -19,10 +19,11 @@ The main agent records a decision only when you left a choice open and another r
   › 1. Work from here
     2. Edit decision
     3. Accept locally
-    4. View details
-    5. Ask once
-    6. More actions ›
-    7. Explore project ›
+    4. Zoom out
+    5. View details
+    6. Ask once
+    7. More actions ›
+    8. Explore project ›
   ─────────────────────────────────────────────
   Chat and /goal will use D01, then follow new decisions.
 ```
@@ -30,6 +31,7 @@ The main agent records a decision only when you left a choice open and another r
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
 - **Ask once** saves a question and reply under the card without changing the working position.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
+- **Edit an input** starts from a result. Pick one of its prerequisites and check just the path to that result.
 - **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
 - **Accept locally** moves the decision to **Processed** without sending a message or authorizing work.
 
@@ -126,6 +128,8 @@ If an early choice keeps getting left out of a long request, open its actions an
 ### Zoom and navigation
 
 With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to trace its direct inputs in teal and downstream decisions in orange. Dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
+
+The header says **Pixel map** or **Text map**. In either view, **Enter → Pixel map** explains what the terminal supports and offers a [local PNG](#terminal-images).
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
@@ -251,6 +255,10 @@ After `/goal resume` in **Chat only**, Main can [look up the current working car
 After you [return to native mode](context-selector.md#switching-between-portable-and-native-mode), a fresh selection replaces earlier graph data that the adapter can identify. Replies to confirmed portable inputs follow the cards you used at the time. Older entries with no delivery record stay visible. Rebuild the private server to enable this behavior on an existing installation.
 
 ### Edit and review
+
+To change an earlier choice from the result you need, select the result and choose **Enter → Edit an input**. The list shows available prerequisites, with key decisions first. Pick one, edit it and press **Enter** to preview the path. **Esc** returns to the draft. A second **Enter** sends the correction and this path together.
+
+The change applies to the shared decision. All affected branches are flagged, including those outside the preview. For this turn, Main can resolve only the correction and the listed checks. If another edit already owns the result, it stays read-only. Your saved working position stays put. To check every affected branch together, choose **Edit decision** directly on the earlier card.
 
 Editing D01 in the example highlights D02 and D03 for review. **Review impact** shows the previous and proposed choices, direct and indirect dependents, and cards outside this review. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Pending corrections keep their own review. **Esc** returns to the draft. **Enter → Apply & continue** checks the revisions again and sends the edit to Main.
 
@@ -412,6 +420,10 @@ Native thread goal syntax follows the current Codex model catalog. Catalogs offe
 Use a local interactive session. Piped commands, `exec`, `agents`, explicit remote or cloud sessions, `--worktree`, `--add-dir`, and administrative commands go directly to the official CLI. For an incompatible CLI, bypass the adapter and report the CLI version, terminal type and reproduction steps. After forcibly closing the terminal, allow the previous local server to exit before reopening the same thread.
 
 ### Terminal images
+
+Open `/decision` and choose **Enter → Zoom out**. The header names the active renderer. **Enter → Pixel map** shows the protocol or explains why the text map is active. **Enter → Save PNG** writes one private file on the machine running Codex and shows its path. Open it in your editor. **Esc** returns to the map.
+
+The image includes the entire layout and highlights the selected node, even if the pointer is hovering over another card. It contains no decision text or chat. The file lives alongside the thread’s local graph. A demo’s temporary directory disappears when you exit, so copy out any images you want to keep.
 
 Only the left side of the zoomed-out map uses pixels. The inspector and chat stay in the terminal font. The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). The adapter reads terminal replies that Codex already receives. It leaves terminal and tmux settings alone.
 

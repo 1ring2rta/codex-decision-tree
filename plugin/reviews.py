@@ -7,6 +7,29 @@ from context_selector import dependency_order
 
 
 @dataclass(frozen=True, slots=True)
+class EditPath:
+    """A preview lists downstream checks only. The edit has no receipt yet."""
+
+    source: int
+    tip: int
+    nodes: tuple[int, ...]
+    outside: int
+
+    @property
+    def read_only_tip(self):
+        return self.tip not in self.nodes
+
+    def matches(self, path):
+        return (
+            path is not None
+            and self.source == path.source
+            and self.tip == path.tip
+            and self.nodes == tuple(n for n in path.nodes if n != self.source)
+            and self.outside == path.outside
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ReviewPath:
     """One turn's upper bound. The durable review keeps every branch."""
 

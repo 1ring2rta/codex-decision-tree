@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from ctypes.util import find_library
 from pathlib import Path
 import re
 import shlex
@@ -14,7 +15,7 @@ import terminal as tui
 from terminal import key, screen, send, tmux, wait_for
 
 
-def walkthrough(root, *, large):
+def walkthrough(root, *, large, targeted=False):
     binary = Path(__file__).resolve().parents[1] / "bin/codex-decision-tree"
     project = root / "original"
     project.mkdir()
@@ -61,7 +62,9 @@ def walkthrough(root, *, large):
                 for i, p in db.execute("SELECT id, payload FROM events ORDER BY seq")
             }
 
-    if large:
+    if targeted:
+        input_tour(records, thread)
+    elif large:
         map_tour(records)
     else:
         quick_tour(records)
@@ -112,6 +115,49 @@ def quick_tour(records):
     assert after[3]["value"] == before[3]["value"] and not after[3]["needs_review"]
     assert after[3]["revision"] > before[3]["revision"]
     assert after[4] == before[4] and after[4]["derived_from"] == [1]
+
+
+def input_tour(records, thread):
+    before = records()
+    send("/decision D52")
+    wait_for("↑↓←→ Move")
+    tui.choose("Zoom out")
+    wait_for("Text map")
+    tui.choose("Pixel map")
+    wait_for("Enter Save PNG")
+    assert not list(thread.glob("*.png"))
+    key("Escape")
+    wait_for("↑↓←→ Move")
+    if find_library("cairo"):
+        tui.choose("Pixel map")
+        key("Enter")
+        wait_for("PNG saved on the CLI host")
+        (file,) = thread.glob("map-D52-*.png")
+        assert file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        key("Escape")
+        wait_for("↑↓←→ Move")
+    tui.choose("Edit an input", "D01", "Split by person")
+    wait_for("Enter review impact")
+    key("Enter")
+    wait_for("11 to review · 98 left for later")
+    assert "Downstream review · 11" in screen()
+    assert records() == before
+    key("Escape")
+    wait_for("Enter review impact")
+    assert records() == before
+    key("Enter")
+    wait_for("11 to review · 98 left for later")
+    key("Enter")
+    wait_for("98 decisions still need review", 16)
+    after = records()
+    assert after[1]["value"]["decision"] == "Split by person"
+    assert not after[1].get("correction")
+    assert {
+        n
+        for n in after
+        if n != 1 and after[n] != before[n] and not after[n].get("needs_review")
+    } == {41, *range(43, 53)}
+    assert sum(bool(r.get("needs_review")) for r in after.values()) == 98
 
 
 def map_tour(records):
@@ -252,11 +298,11 @@ def map_tour(records):
 
 
 if __name__ == "__main__":
-    for large in (False, True):
+    for large, targeted in ((False, False), (True, False), (True, True)):
         with TemporaryDirectory(dir="/tmp") as temp:
             tui.root = Path(temp)
             try:
-                walkthrough(tui.root, large=large)
+                walkthrough(tui.root, large=large, targeted=targeted)
             except BaseException:
                 print(screen())
                 raise

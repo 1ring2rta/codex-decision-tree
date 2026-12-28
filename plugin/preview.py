@@ -503,6 +503,9 @@ class ContextPreview:
     def workspace_title(view, width, enabled):
         ui = view.panel
         title = "  Project graph" if width >= 36 else "Project graph"
+        if view.canvas.overview:
+            mode = view.canvas.map_mode
+            title = title + "   " + mode if width >= 48 else mode
         if width <= len(title):
             return ACCENT + fit(title, width) + RESET
         size = len(view.graph.timeline)

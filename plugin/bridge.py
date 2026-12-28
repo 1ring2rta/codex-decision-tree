@@ -1379,7 +1379,7 @@ class Bridge:
         ):
             raise ValueError("Busy. Please retry shortly.")
 
-    def envelope(self, action, node, text):
+    def envelope(self, action, node, text, *, tip=None):
         params = dict(
             threadId=self.board.thread,
             input=[
@@ -1392,6 +1392,12 @@ class Bridge:
         )
         if self.context(params) and action in ("Edit", "Review"):
             params["additionalContext"][CONTEXT]["value"] += "\n" + REPAIR
+            if tip is not None:
+                params["additionalContext"][CONTEXT]["value"] += (
+                    f"\nApply the correction to {label(node)}. Review only the listed "
+                    f"choices on the path to {label(tip)}. Leave other branches and "
+                    "detached rules pending. A read_only_tip is reference only."
+                )
         return params
 
     @staticmethod
@@ -1666,21 +1672,41 @@ class Bridge:
         )
         self.submit_review(params, [], review)
 
-    def correct(self, row, text, *, expected=None):
+    def correct(self, row, text, *, expected=None, path=None):
         self.ready()
         text = clean(text, 1200)
-        params = self.envelope("Edit", row["id"], text)
-        before = self.board.correct(row, text, expected=expected)
-        source = self.board.rows[row["id"]]
-        owner = source["review_span"][0]
-        affected = (self.board.rows[r["id"]] for r in before[1:])
-        review = self.repair_event(
-            params,
-            source,
-            [r for r in affected if r.get("review_owner") == owner],
-            action="edit",
-            previous=before[0]["value"]["decision"],
-        )
+        number = row["id"]
+        params = self.envelope("Edit", number, text, tip=path.tip if path else None)
+        before = self.board.correct(row, text, expected=expected, path=path)
+        try:
+            source = self.board.rows[number]
+            owner = source["review_span"][0]
+            bound = None
+            if path:
+                # Bind to the durable receipt, including the user's outstanding
+                # correction. The event lists the downstream checks separately.
+                bound = self.board.path_review(number, path.tip, include_full=True)
+                if (
+                    source["revision"] != before[0]["revision"] + 1
+                    or source.get("correction") != text
+                    or not path.matches(bound)
+                ):
+                    raise ValueError("Review path changed. Preview again.")
+                pending = [self.board.rows[n] for n in path.nodes]
+            else:
+                affected = (self.board.rows[r["id"]] for r in before[1:])
+                pending = [r for r in affected if r.get("review_owner") == owner]
+            review = self.repair_event(
+                params,
+                source,
+                pending,
+                path=bound,
+                action="edit",
+                previous=before[0]["value"]["decision"],
+            )
+        except Exception:
+            self.board.rollback(before)
+            raise
         return self.submit_review(params, before, review)
 
     def submit_review(self, params, before, review):
