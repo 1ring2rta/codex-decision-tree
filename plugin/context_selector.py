@@ -395,6 +395,40 @@ def split_work(
     return tuple(ready), blocked
 
 
+def pending_by_edit(
+    parents: Mapping[Ref, Sequence[Ref]],
+    tip: Ref,
+    owners: Mapping[Ref, Ref],
+) -> dict[Ref, dict[Ref, int]]:
+    """Group pending inputs of a report by edit in one breadth-first walk.
+
+    The report need not be pending. A retired input can hand its review
+    to an edit outside the dependency graph. Include that edit only when
+    it owns a reachable choice and still needs confirmation itself.
+    """
+    if not owners or tip not in parents:
+        return {}
+    groups = {}
+    distance = {tip: 0}
+    queue = deque([tip])
+    while queue:
+        n = queue.popleft()
+        if n in owners:
+            groups.setdefault(owners[n], {})[n] = distance[n]
+        for parent in parents[n]:
+            if parent in parents and parent not in distance:
+                distance[parent] = distance[n] + 1
+                queue.append(parent)
+    for source, pending in groups.items():
+        if (
+            owners.get(source) == source
+            and source in parents
+            and source not in distance
+        ):
+            pending[source] = len(distance)
+    return groups
+
+
 def pending_on_path(
     parents: Mapping[Ref, Sequence[Ref]],
     tip: Ref,
@@ -407,20 +441,10 @@ def pending_on_path(
     adding an edge. Include an unresolved source even in that case.
     Settled inputs and other reviews are traversable but never added.
     """
-    allowed = set(pending)
-    if tip not in allowed or tip not in parents:
+    owners = dict.fromkeys(pending, source)
+    if tip not in owners:
         return {}
-    distance = {tip: 0}
-    queue = deque([tip])
-    while queue:
-        n = queue.popleft()
-        for parent in parents[n]:
-            if parent in parents and parent not in distance:
-                distance[parent] = distance[n] + 1
-                queue.append(parent)
-    if source in allowed and source in parents and source not in distance:
-        distance[source] = len(distance)
-    return {n: d for n, d in distance.items() if n in allowed}
+    return pending_by_edit(parents, tip, owners).get(source, {})
 
 
 def review_prerequisites(parents: Mapping[Ref, Sequence[Ref]], affected: Iterable[Ref]):

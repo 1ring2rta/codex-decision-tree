@@ -548,6 +548,19 @@ class Checkouts(unittest.TestCase):
             b.record(dict(decisions=[dict(id=6, revision=2, review="keep")]), **args)
         self.assertEqual(self.open(self.first).rows, a.rows)
 
+    def test_confirmed_report_only_offers_the_path_in_its_own_checkout(self):
+        a = self.open(self.first)
+        a.correct(a.rows[4], "Use a new layout")
+        self.write(a, *(dict(id=n, revision=2, review="keep") for n in (6, 7)))
+        path = a.path_review(4, 6)
+        self.assertTrue(path.read_only_tip)
+        self.assertEqual(path.nodes, (5, 4))
+        b = self.open(self.second)
+        self.assertEqual(list(b.path_reviews(6)), [])
+        self.assertEqual(b.path_review(4, 7).nodes, (4,))
+        self.assertEqual(b.path_review(4, 7).outside, 0)
+        self.assertEqual(self.open(self.first).path_review(4, 6), path)
+
     def test_distinct_review_and_correction_survive_inherited_directory_holds(self):
         a = self.open(self.first)
         a.correct(a.rows[6], "Use a new legend")

@@ -531,7 +531,16 @@ class PathIndex:
                     yield ref
 
     def pages(
-        self, board, packet, selection, parts, hidden, previous, *, get_distances=None
+        self,
+        board,
+        packet,
+        selection,
+        parts,
+        hidden,
+        previous,
+        *,
+        get_distances=None,
+        reviewable=None,
     ):
         if not self.by_node:
             return None, None
@@ -539,7 +548,11 @@ class PathIndex:
         unavailable = {
             self.names[n]
             for n in selection.review
-            if n in self.names and board.selection_rows[n].get("result_hold")
+            if n in self.names
+            and (
+                board.selection_rows[n].get("result_hold")
+                or (reviewable is not None and n not in reviewable)
+            )
         }
         sent = included(packet)
         live, review = [], []

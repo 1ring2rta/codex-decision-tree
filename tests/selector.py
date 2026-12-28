@@ -19,6 +19,7 @@ from context_selector import (
     evidence_distances,
     follow_work,
     nearest_causes,
+    pending_by_edit,
     pending_on_path,
     prioritize_blockers,
     prioritize_changes,
@@ -37,6 +38,48 @@ from context_selector import (
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_settled_join_reaches_separate_pending_edits_in_one_walk(self):
+        parents = {
+            "report": ("unit", "band", "removed"),
+            "unit": ("score",),
+            "score": ("unit", "calibration"),
+            "band": ("calibration",),
+            "calibration": (),
+            "split": (),
+            "local": (),
+        }
+        owners = dict(
+            score="split",
+            unit="split",
+            split="split",
+            band="calibration",
+            calibration="calibration",
+            local="local",
+            removed="local",
+        )
+        actual = pending_by_edit(parents, "report", owners)
+        self.assertEqual(list(actual), ["split", "calibration"])
+        self.assertEqual(actual["split"], {"unit": 1, "score": 2, "split": 5})
+        self.assertEqual(actual["calibration"], {"band": 1, "calibration": 2})
+        self.assertEqual(pending_by_edit(parents, "gone", owners), {})
+        self.assertEqual(pending_by_edit(parents, "report", {"local": "local"}), {})
+
+        # An edit with many independent inputs should not walk the
+        # common report for each original decision.
+        class Count(dict):
+            reads = 0
+
+            def __getitem__(self, n):
+                self.reads += 1
+                return super().__getitem__(n)
+
+        mapping = Count({n: () for n in range(1000)})
+        mapping["report"] = tuple(range(1000))
+        self.assertEqual(
+            len(pending_by_edit(mapping, "report", {n: n for n in range(1000)})), 1000
+        )
+        self.assertEqual(mapping.reads, 1001)
+
     def test_one_review_path_crosses_settled_inputs_without_claiming_them(self):
         parents = {1: (), 2: (1, 3), 3: (2,), 4: (2,), 5: (1,), 6: (4, 3)}
         self.assertEqual(

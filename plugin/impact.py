@@ -263,7 +263,14 @@ class Impact(Page):
             return
         preview = self.proposed is not None
         if self.path:
-            yield REVIEW, f"{len(self.path.nodes)} to review · {self.path.outside} left for later"
+            path = self.path
+            if path.read_only_tip:
+                yield BOLD, f"{tag(path.tip)}   Read-only"
+                yield DIM, reference_text(rows.get(path.tip), short=True)
+            summary = f"{len(path.nodes)} to review"
+            if path.outside:
+                summary += f" · {path.outside} left for later"
+            yield REVIEW, summary
             yield "", ""
         change = top.get("review_input_change") if not preview else None
         if not preview and (lost := ui.board.review_losses.get(self.number)):

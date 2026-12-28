@@ -95,6 +95,30 @@ def review_options(view, included):
     return list(entries.values())
 
 
+def path_option(board, tip):
+    """Only ask for the original edit when several reach this report."""
+    options = []
+    for path in board.path_reviews(tip):
+        source = path.source
+        action = ReviewTarget(source, path.receipt, path.nodes[0], path=path)
+        title = " ".join(plain(board.rows[source]["value"]["decision"]).split())
+        name = f"{label(source)}   {title}"
+        if path.read_only_tip:
+            hint = f"Check {len(path.nodes)} from {label(source)}. Keep {label(tip)} read-only."
+        else:
+            hint = f"Check {label(tip)} and its inputs. Leave {path.outside} for later."
+        options.append((action, name, hint))
+    if len(options) == 1:
+        action, _, hint = options[0]
+        return action, "Review this path", hint
+    if options:
+        return (
+            options,
+            "Review this path",
+            f"Choose one of {len(options)} edits behind {label(tip)}.",
+        )
+
+
 @dataclass(frozen=True)
 class BranchTarget:
     node: int
@@ -249,26 +273,28 @@ class Actions:
                         )
                     )
             reviews = review_options(view, included)
+            focused = (
+                path_option(view.board, node)
+                if reviews and node > 0 and not held
+                else None
+            )
             if len(reviews) == 1:
                 options.extend(reviews)
             elif reviews:
                 options.append(
                     (
                         reviews,
-                        "Review changes on this path",
-                        "Choose an earlier edit to inspect.",
+                        (
+                            "Review all branches"
+                            if focused
+                            else "Review changes on this path"
+                        ),
+                        "Choose one edit to see all its branches.",
                     )
                 )
             if node > 0 and not held:
-                source = view.graph.review_sources.get(node)
-                if source and (path := view.board.path_review(source, node)):
-                    options.append(
-                        (
-                            ReviewTarget(source, path.receipt, node, path=path),
-                            "Review this path",
-                            f"Check {label(node)} and its inputs. Leave {path.outside} for later.",
-                        )
-                    )
+                if focused:
+                    options.append(focused)
                 options.append(
                     (
                         "edit",

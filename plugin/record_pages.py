@@ -173,6 +173,8 @@ class OpenReviews:
                 item["graph_edit"] = True
             if self.path:
                 item["review_path"] = self.path.tip
+                if self.path.read_only_tip:
+                    item["read_only_tip"] = True
             elif n in board.intent_reviews:
                 item["detached_quotes"] = True
             if not row.get("needs_review"):

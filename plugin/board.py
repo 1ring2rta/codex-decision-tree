@@ -1,5 +1,6 @@
 """Thread-local decisions. The on-disk schema is shared with the original Rust sidebar."""
 
+from collections import Counter
 from contextlib import closing, contextmanager, nullcontext
 from functools import cached_property
 import json
@@ -26,7 +27,7 @@ from context_pages import (
     review_summaries,
     revision as page_revision,
 )
-from context_selector import pending_on_path, review_prerequisites
+from context_selector import pending_by_edit, pending_on_path, review_prerequisites
 from decision_index import PendingCitations, cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
@@ -631,33 +632,65 @@ class Board:
         return [n for n in pending if n not in held]
 
     def path_review(self, source, tip):
-        """Offer a narrower review only when another branch would be left open."""
-        row = self.rows.get(source, {})
+        """Recheck the original path against this snapshot before sending."""
+        return next((p for p in self.path_reviews(tip) if p.source == source), None)
+
+    def path_reviews(self, tip):
+        """Keep the report in scope even after it was confirmed separately."""
+        row = self.selection_rows.get(tip)
         if (
-            source == tip
-            or self.reviews.sources.get(tip) != source
-            or row.get("merge_repo")
-            or row.get("merge_roots")
-            or self.selection_rows[source].get("result_hold")
+            not row
+            or row.get("retired")
+            or row.get("result_hold")
+            or row.get("correction")
         ):
-            return None
-        receipt = row["review_span"][0]
-        pending = set(self.local_pending(source))
-        if self.reviews.includes(row, receipt):
-            pending.add(source)
-        distances = pending_on_path(LiveParents(self.rows), tip, source, pending)
-        if not distances or len(distances) == len(pending):
-            return None
-        return ReviewPath(
-            source,
-            receipt,
-            tuple(distances),
-            tuple(distances.values()),
-            tuple(
-                self.rows[n]["revision"] for n in dict.fromkeys((source, *distances))
-            ),
-            len(pending) - len(distances),
-        )
+            return
+        index = self.reviews
+        parents = LiveParents(self.rows)
+        if row.get("needs_review"):
+            source = index.sources.get(tip)
+            if not source:
+                return
+            pending = set(self.local_pending(source))
+            if source in index.corrections:
+                pending.add(source)
+            distances = pending_on_path(parents, tip, source, pending)
+            if not distances or len(distances) == len(pending):
+                return
+            groups = {source: distances}
+            counts = {source: len(pending)}
+        else:
+            # A settled report can join many unrelated edits. Selection
+            # follows the report alone, regardless of other marked cards.
+            owners = index.sources.copy()
+            for n in index.at_source | index.corrections:
+                owners[n] = n
+            if self.foreign_citations:
+                for n in self.workspace_paths.held:
+                    owners.pop(n, None)
+            groups = pending_by_edit(parents, tip, owners)
+            counts = Counter(owners.values())
+        for source, distances in groups.items():
+            edit = self.selection_rows[source]
+            if (
+                source == tip
+                or edit.get("merge_repo")
+                or edit.get("merge_roots")
+                or edit.get("result_hold")
+            ):
+                continue
+            yield ReviewPath(
+                source=source,
+                receipt=edit["review_span"][0],
+                tip=tip,
+                nodes=tuple(distances),
+                depths=tuple(distances.values()),
+                revisions=tuple(
+                    self.rows[n]["revision"]
+                    for n in dict.fromkeys((source, tip, *distances))
+                ),
+                outside=counts[source] - len(distances),
+            )
 
     def check_review_workspace(self, number, *, edit=None):
         if not self.foreign_citations or number not in self.workspace_paths.held:

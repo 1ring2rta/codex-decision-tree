@@ -25,7 +25,11 @@ def launch(project, path):
     req = json.loads(b.writer.write.call_args.args[0])
     data = req["params"]["additionalContext"]
     event = json.loads(data["decision_event"]["value"])
-    context = json.loads(data["decision_continuity"]["value"])
+    context = (
+        json.loads(data["decision_continuity"]["value"])
+        if "decision_continuity" in data
+        else {}
+    )
     b.server(encode(dict(id=req["id"], result=dict(turn=dict(id="review")))))
     project.notify("turn/started", turn=dict(id="review"))
     project.notify(
@@ -296,6 +300,152 @@ class Focused(ReviewProject):
         self.assertEqual(rule["other_node_count"], 1)
         self.call(self.keep(2))
         self.assertEqual(self.call(review_id=path.receipt)["total"], 1)
+
+    def joined_report(self):
+        source = self.add_choice("Choose a reference population")
+        self.add_choice("Separate appendix", source)
+        self.board.record(dict(decisions=[dict(id=3, revision=1, depends_on=[source])]))
+        for n in (1, source):
+            self.board.record(
+                dict(decisions=[dict(choice(f"Revised input {n}"), id=n, revision=1)]),
+                turn=f"edit-{n}",
+            )
+        self.board.record(dict(decisions=[self.keep(4)]))
+        return tuple(self.board.path_reviews(4))
+
+    def test_two_edits_on_a_kept_report_never_share_old_wording_or_pending_files(self):
+        self.seed(
+            dict(quote="Show the units on the chart.", nodes=[4, 6]),
+            dict(quote="Use a household mean.", nodes=[2]),
+            dict(quote="Only for the raw export.", nodes=[5]),
+        )
+        for name, nodes in [
+            ("score.py", (2,)),
+            ("labels.py", (3,)),
+            ("combined.py", (2, 3)),
+            ("chart.py", (4,)),
+            ("export.py", (5,)),
+        ]:
+            self.save(name, name, nodes)
+        self.c.use((6,))
+        first, second = self.joined_report()
+        self.assertEqual([p.nodes for p in (first, second)], [(2,), (3,)])
+        self.assertEqual([p.outside for p in (first, second)], [1, 1])
+        original = self.board.rows[4].copy()
+        event, continuity, plan = launch(self, first)
+        self.assertTrue(event["read_only_tip"])
+        self.assertEqual(event["review_path"], 4)
+        self.assertEqual([r["id"] for r in event["review"]], [2])
+        self.assertEqual(plan["work"], ["D04", "D01"])
+        self.assertEqual(plan["choices"][0]["decision"], "Compare")
+        self.assertEqual(continuity["user_intent"], plan["user_intent"])
+        self.assertEqual(plan["user_intent"][0]["nodes"], ["D04"])
+        self.assertEqual(plan["user_intent"][0]["other_node_count"], 1)
+        (catalog,) = self.call(review_cursor="current")["open_reviews"]
+        self.assertTrue(catalog["read_only_tip"])
+        self.assertEqual((catalog["review_path"], catalog["review_count"]), (4, 1))
+        page = self.call(review_id=first.receipt)
+        self.assertEqual([r["id"] for r in page["records"]], [2])
+        rules = self.call(intent_cursor=page["intent_cursor"])
+        self.assertEqual([i["nodes"] for i in rules["intents"]], [[4], [2]])
+        details = self.call(review_cursor=plan["review_cursor"])
+        self.assertEqual([r["id"] for r in details["pending"]], ["D02"])
+        patches = self.call(patch_cursor=details["patch_cursor"])
+        self.assertEqual([p["path"] for p in patches["past_patches"]], ["score.py"])
+        evidence = str((event, continuity, plan, page, rules, details, patches))
+        for hidden in (
+            "labels.py",
+            "combined.py",
+            "export.py",
+            "Only for the raw export.",
+            "Private sibling",
+            "Exporter",
+            "Separate appendix",
+        ):
+            self.assertNotIn(hidden, evidence)
+        seq = self.board.seq
+        for bad in (self.keep(4), self.keep(3), self.keep(5), self.keep(8)):
+            with self.assertRaisesRegex(ValueError, "review path"):
+                self.call(self.keep(2), bad)
+            self.assertEqual(self.board.seq, seq)
+        with self.assertRaises(ValueError):
+            self.call(review_id=second.receipt)
+        self.call(self.keep(2))
+        self.assertNotIn("review_cursor", self.c.project("review", 128000)["context"])
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        self.assertEqual(self.board.rows[4], original)
+        self.assertEqual(self.c.work, (6,))
+        self.assertEqual(self.board.reviews.sources, {3: 7, 5: 1, 8: 7})
+        self.assertIsNone(self.board.path_review(1, 4))
+        self.assertEqual(list(self.board.path_reviews(4)), [second])
+        _, _, second_plan = launch(self, second)
+        self.assertEqual(second_plan["work"], ["D04", "D07"])
+        self.call(self.keep(3))
+        self.finish()
+        self.assertEqual(self.board.reviews.sources, {5: 1, 8: 7})
+        self.assertEqual(self.c.work, (6,))
+
+    def test_confirmed_report_rules_still_constrain_premise_writes(self):
+        first, _ = self.joined_report()
+        launch(self, first)
+        self.c.basis = self.c.cache.basis
+        self.seed(dict(quote="Use the same units on both axes.", nodes=[4]))
+        seq = self.board.seq
+        self.assertIn("Inputs changed", self.call(self.keep(2))["error"])
+        self.assertEqual(self.board.seq, seq)
+        packet = self.c.project("review", 128000)["context"]
+        self.assertIn("same units", str(packet["user_intent"]))
+        self.c.basis = self.c.cache.basis
+        self.seed(dict(quote="Keep the export private.", nodes=[5]))
+        self.assertEqual(self.call(self.keep(2))["saved"][0]["id"], 2)
+        self.assertEqual(self.board.reviews.sources, {3: 7, 5: 1, 8: 7})
+
+    def test_changing_a_premise_reopens_the_report_under_a_separate_review(self):
+        first, second = self.joined_report()
+        launch(self, first)
+        result = self.call(dict(choice("Weight by duration", 1), id=2, revision=2))
+        self.assertEqual(result["omitted_review_count"], 1)
+        self.assertNotIn("reviews", result)
+        self.assertEqual(self.board.reviews.sources, {3: 7, 4: 2, 5: 1, 8: 7})
+        request = self.c.project("review", 128000)["context"]
+        self.assertEqual(request["choices"][0]["review_from"], "D02")
+        self.assertNotIn("review_cursor", request)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(4))
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        self.assertEqual(self.c.work, (6,))
+
+    def test_only_a_pending_correction_survives_the_first_pass(self):
+        self.board.correct(self.board.rows[1], "Evaluate by household")
+        self.board.record(dict(decisions=[self.keep(2), self.keep(4), self.keep(5)]))
+        path = self.board.path_review(1, 4)
+        self.assertEqual(path.nodes, (1,))
+        self.assertEqual(path.outside, 0)
+        event, _, plan = launch(self, path)
+        self.assertTrue(event["read_only_tip"] and event["correction"])
+        self.assertEqual(plan["work"], ["D04", "D01"])
+        self.call(dict(id=1, revision=2, decision="Hold out whole households"))
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        self.assertFalse(list(self.board.path_reviews(4)))
+
+    def test_read_only_tip_has_a_revision_even_when_no_premise_changed(self):
+        first, _ = self.joined_report()
+        before = self.board.review_before(1)
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(id=4, revision=self.board.rows[4]["revision"], depends_on=[2])
+                ]
+            )
+        )
+        self.assertEqual(self.board.path_review(1, 4).nodes, first.nodes)
+        self.b.writer.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Review changed"):
+            self.b.review(1, [], expected=before, path=first)
+        self.b.writer.write.assert_not_called()
 
     def test_relinking_the_tip_leaves_disconnected_choices_in_the_full_review(self):
         self.save("baseline.py", "score", [2])

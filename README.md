@@ -51,7 +51,7 @@ When Codex records a new branch, it can use that branch’s prerequisites [befor
 
 Interrupted a turn? Return to the starting card and choose **Enter → [Branches from here](docs/guide.md#find-a-saved-branch)**. Pick a saved choice, press **Esc** and send your next instruction.
 
-Need the report before the export? Select the pending report and choose **Enter → [Review this path](docs/guide.md#edit-and-review)**. Check its inputs now and leave the export for later. [Save the 24-second replay](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/review.html) and open it locally to inspect the actual tool results.
+Need the report before the export? Select the report and choose **Enter → [Review this path](docs/guide.md#edit-and-review)**. Check its inputs now and leave the export for later. If you've already confirmed the report, Main keeps it in view as a read-only reference. [Save the 24-second replay](https://raw.githubusercontent.com/1ring2rta/codex-decision-tree/main/docs/validation/review.html) and open it locally to inspect the actual tool results.
 
 The portable launcher adds the selection to chat and returns updates through the decision tool. On a goal continuation, Main can [look up the current path](docs/context-selector.md#switching-between-portable-and-native-mode). An [optional private server](docs/guide.md#optional-native-composition) applies the selection on every model request. It can omit outdated assistant replies and [bring selected reports together](docs/context-selector.md#comparing-results-across-pages) after compaction. Both modes keep the graph and short [user quotations](docs/context-selector.md#user-intent) locally.
 

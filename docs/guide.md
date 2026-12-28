@@ -264,11 +264,13 @@ What if you already approved the short report when the threshold moves from 90% 
 
 If the report is [already under review](validation/README.md#what-if-main-has-already-read-the-report) for a format change, it stays there. **Other open reviews** in the edit preview tells you where to find it. A delayed approval based on the old threshold will fail. Main can read your new instruction and finish the same review. A [change limited to the benchmark](validation/README.md#changing-a-shared-rule-during-review) leaves the validation report alone.
 
-If you return to a report several steps downstream, run `/decision` and press **Enter → Review from D01** on the report. With several edits, pick one under **Review changes on this path**. You can see the original change and every affected branch, including user constraints left without a scope. **Esc** takes you back to the report. **Enter → Continue review** asks Main to check the full list.
+If you return to a report several steps downstream, run `/decision` and press **Enter → Review from D01** on the report. With several edits, pick one under **Review all branches** or **Review changes on this path**. You can see the original change and every affected branch, including user constraints left without a scope. **Esc** takes you back to the report. **Enter → Continue review** asks Main to check the full list.
 
 To finish just the report, choose **Enter → Review this path** on its pending card. The preview shows which decisions Main can resolve and how many will wait. **Enter** sends that list. **Esc** cancels. Your saved working position stays put.
 
 For example, changing a validation split affects both a confidence interval and a prediction export. [Reviewing the interval](../tests/focused_review.py) checks four choices, including the bootstrap method. The export stays open under the original edit. If Main changes a shared input, every dependent still gets a fresh check. The path option appears when a separate branch can wait. Use the full review for merged trials and user constraints that need a new home.
+
+Already confirmed the report? You can still choose **Review this path** while one of its inputs needs attention. If you [changed both the split and the reference cohort](../tests/confirmed_report.py), pick one edit. The preview marks the report **Read-only**. Main sees the report and its rules and can resolve just the listed inputs from that edit. Changing an input can put the report up for a fresh review.
 
 Open [the replay](validation/review.html) from a checkout. Step through the example with **Next** or watch it in 24 seconds. Expand **Inspect the request and tool results** to see how the adapter handles a call that tries to approve the export too.
 
@@ -481,6 +483,8 @@ python3 tests/review_reports.py bin/codex --portable --interrupt-read --strict
 python3 tests/review_reports.py bin/codex --portable --graph --long
 python3 tests/replacement_result.py bin/codex --portable --graph --match --interrupt-read
 python3 tests/review_path.py bin/codex
+python3 tests/focused_review.py bin/codex --compose --portable
+python3 tests/confirmed_report.py bin/codex --compose --portable
 python3 tests/constraint_route.py bin/codex
 python3 tests/recover_rule.py bin/codex
 python3 tests/shared_recovery.py bin/codex

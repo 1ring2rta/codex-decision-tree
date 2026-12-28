@@ -1762,6 +1762,7 @@ class Composer:
             hidden=self.patches.replaced,
             intent_scope=scope,
             get_distances=distances,
+            review_path=self.review_path,
         )
         pages = (
             ReplyPages.attach(self.board, projection, get_distances=distances)
@@ -1880,7 +1881,13 @@ class Composer:
         return distances
 
     def portable_selection(
-        self, nodes, previous=(), *, allow_recovery=True, intent_scope=None
+        self,
+        nodes,
+        previous=(),
+        *,
+        allow_recovery=True,
+        intent_scope=None,
+        review_path=None,
     ):
         """Use the same bounded selection for submitted chat and explicit lookup."""
         selection = None
@@ -1912,6 +1919,7 @@ class Composer:
             hidden=self.patches.replaced,
             intent_scope=intent_scope,
             get_distances=distances,
+            review_path=review_path,
         )
 
     def read_open_reviews(self, args):
@@ -2003,7 +2011,10 @@ class Composer:
         if self.valid(inputs) != inputs:
             raise ValueError("The original selection is no longer available")
         data, pages = self.portable_selection(
-            inputs, allow_recovery=False, intent_scope=self.review_owners(inputs)
+            inputs,
+            allow_recovery=False,
+            intent_scope=self.review_owners(inputs),
+            review_path=self.review_path,
         )
         self.basis = self.input_basis(inputs, packet=data, pages=pages)
         self.input_pages = pages
@@ -2209,7 +2220,13 @@ class Composer:
                     # A graph merge can have explicit inputs outside the
                     # source's causal path. Re-read those same live owners.
                     order = (*roots, *inputs)
-                    if not chat and (
+                    if self.review_path and self.review_path.read_only_tip:
+                        order = tuple(
+                            dependency_order(
+                                index.parents, (self.review_path.tip, source)
+                            )
+                        )
+                    elif not chat and (
                         extra := merge_inputs(board.rows[source], board.rows)
                     ):
                         order = tuple(

@@ -797,6 +797,7 @@ class Remainder:
         hidden=(),
         intent_scope=None,
         get_distances=None,
+        review_path=None,
     ):
         """Only outgoing packets get cursors. Browsing is side-effect free."""
         pages = []
@@ -852,6 +853,13 @@ class Remainder:
                 scope=frozenset(intent_scope) if intent_scope is not None else None,
             )
         if selection is not None:
+            # Keep every pending marker on a joined report. Only this
+            # edit can open previous wording or pending file groups.
+            reviewable = selection.review
+            if review_path and reviewable:
+                reviewable = reviewable.intersection(
+                    review_path.pending(board, LiveParents(board.rows))
+                )
             active, pending = board.files.pages(
                 board,
                 packet,
@@ -860,6 +868,7 @@ class Remainder:
                 hidden,
                 previous,
                 get_distances=get_distances,
+                reviewable=reviewable,
             )
             if active:
                 packet["patch_cursor"] = active.cursor()
@@ -874,11 +883,16 @@ class Remainder:
                     for i in range(0, len(nodes), CANDIDATE_BLOCK)
                 )
                 add("recovery_cursor", blocks, len(selection.recoverable))
-            if selection.review:
+            if reviewable:
                 # Local holds share the selector's exclusion rules but
                 # cannot be settled by reading a review in this checkout.
                 missing = tuple(
-                    missing_choices(board, packet, selection, evidence=True)
+                    missing_choices(
+                        board,
+                        packet,
+                        replace(selection, review=reviewable),
+                        evidence=True,
+                    )
                 )
                 if missing:
                     total = sum(not isinstance(ref, ParentBlock) for ref in missing)

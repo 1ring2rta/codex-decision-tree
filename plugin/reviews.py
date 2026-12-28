@@ -12,14 +12,15 @@ class ReviewPath:
 
     source: int
     receipt: int
+    tip: int
     nodes: tuple[int, ...]
     depths: tuple[int, ...]
     revisions: tuple[int, ...]
     outside: int
 
     @property
-    def tip(self):
-        return self.nodes[0]
+    def read_only_tip(self):
+        return self.tip != self.nodes[0]
 
     def distances(self):
         return dict(zip(self.nodes, self.depths))
@@ -249,6 +250,7 @@ class ReviewIndex:
         self.sources = {}
         self.inherited = {}
         self.at_source = set()
+        self.corrections = set()
         if not origins:
             return
 
@@ -263,6 +265,12 @@ class ReviewIndex:
             original: rows[n]["review_span"][0] for original, n in targets.items()
         }
         for n, row in rows.items():
+            if (
+                row.get("correction")
+                and row.get("review_span")
+                and self.includes(row, row["review_span"][0])
+            ):
+                self.corrections.add(n)
             if not row.get("needs_review") or row.get("retired"):
                 continue
             if span := row.get("review_span"):

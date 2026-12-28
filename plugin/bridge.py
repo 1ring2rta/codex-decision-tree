@@ -288,7 +288,14 @@ class Bridge:
         return True
 
     def portable_context(
-        self, params, nodes, *, allow_recovery=True, continuing=False, intent_scope=None
+        self,
+        params,
+        nodes,
+        *,
+        allow_recovery=True,
+        continuing=False,
+        intent_scope=None,
+        review_path=None,
     ):
         if (
             self.native
@@ -300,7 +307,10 @@ class Bridge:
         self.board.prepare_results()
         inputs = self.composer.model_nodes(nodes) if continuing else nodes
         data, pages = self.composer.portable_selection(
-            inputs, allow_recovery=allow_recovery, intent_scope=intent_scope
+            inputs,
+            allow_recovery=allow_recovery,
+            intent_scope=intent_scope,
+            review_path=review_path,
         )
         if not data:
             return None
@@ -1485,6 +1495,8 @@ class Bridge:
         if path:
             nodes = (path.tip, number)
             event.update(review_path=path.tip, outside_count=path.outside)
+            if path.read_only_tip:
+                event["read_only_tip"] = True
         elif merge_roots:
             event["trial_inputs"] = merge_roots
             if c:
@@ -1498,6 +1510,8 @@ class Bridge:
             # Working on a different report does not make its rules apply
             # to this edit. Keep that position as a reference in continuity.
             roots = (number, *merge_roots, *(row["id"] for row in pending))
+            if path and path.read_only_tip:
+                roots = (path.tip, *roots)
             intent, pages, scope = c.review_intents(roots)
         if opened_from is not None:
             node, revision = opened_from
@@ -1567,7 +1581,7 @@ class Bridge:
             event["review_count"] = total
         snapshots = [self.event(params, event)]
         packet = self.portable_context(
-            params, nodes, allow_recovery=False, intent_scope=scope
+            params, nodes, allow_recovery=False, intent_scope=scope, review_path=path
         )
         if packet:
             pages += packet.pages
@@ -1617,6 +1631,8 @@ class Bridge:
                 f"Review only the path to D{path.tip:02}. Read the pending list with review_id. "
                 "Check the affected implementation. Leave other branches and detached rules for the full review."
             )
+            if path.read_only_tip:
+                message += f" D{path.tip:02} is read-only. Resolve only the listed inputs from D{number:02}."
         elif source.get("merge_repo"):
             message = "Review the trial merged into the original checkout. Check the staged changes and affected decisions against the current constraints of the original project and selected trial inputs. Leave the changes uncommitted."
         params = self.envelope("Review", number, message)

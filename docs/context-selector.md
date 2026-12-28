@@ -443,6 +443,8 @@ The preview limits reads and writes for this turn. Use `review_cursor="current"`
 
 Main can confirm D07 first. Its rules still name D07 and its current inputs. If D07 switches to using only D04, the next lookup drops D05, D03 and D02. Any choices still pending there stay in the full review. The same limit applies to later writes and replacement report lookups. The original edit stays available if it still needs confirmation.
 
+On a confirmed report, `pending_by_edit` walks the inputs once and groups pending choices by the edit that owns them. In the [two-edit example](../tests/confirmed_report.py), the user selects the cohort change D03 on D08. Main gets D08 and D03 as work cards, the wording of D08, its rule about units and a single pending choice D04. The edit and `review_cursor="current"` both identify D08 with `review_path: 8` and `read_only_tip: true`. A batch that includes D08 fails in full. The other edit's pending input stays marked. Its previous wording and pending files are unavailable through this review's cursors. Rewriting D04 can trigger a separate review of D08.
+
 In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
 
 ### Inputs from another branch
