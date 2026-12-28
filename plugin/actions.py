@@ -1,14 +1,16 @@
 """Contextual project actions. Menu choices and shortcuts share one dispatcher."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from branch_pages import branches, describe
-from canvas import Canvas, SELECTED, TEAL, TEXT, preview, excerpt
+from canvas import SELECTED, TEAL, TEXT, preview, excerpt
 from components import label, plain
 from context_pages import revision
 from context_selector import dependency_order
 from graph import is_key
 from keys import ENTER, ESC, Picker
+from neighbors import Neighborhood
 from panel import BOLD, RESET, RULE, fit, prose
 from reviews import ReviewPath
 
@@ -41,7 +43,11 @@ class ReviewTarget:
         if not pending:
             raise ValueError("Review changed. Open the card again.")
         if self.path:
-            if board.path_review(self.source, self.path.tip) != self.path:
+            if (
+                self.path.also and ui.project.prompt_selection() != self.path.targets
+            ) or board.path_review(
+                self.source, self.path.tip, also=self.path.also
+            ) != self.path:
                 raise ValueError("Review changed. Open the card again.")
             ui.dialog = Impact(ui, board.review_before(self.source), path=self.path)
             return
@@ -58,6 +64,11 @@ class ReviewTarget:
 def review_options(view, included):
     """Offer each live review once, closest pending prerequisite first."""
     sources = view.graph.review_sources
+    reviews = view.board.reviews
+    if not (
+        sources or reviews.at_source or reviews.corrections or view.board.intent_reviews
+    ):
+        return []
     entries = {}
     for via in included:
         source = sources.get(via)
@@ -95,15 +106,18 @@ def review_options(view, included):
     return list(entries.values())
 
 
-def path_option(board, tip):
+def path_option(board, tip, *, also=()):
     """Only ask for the original edit when several reach this report."""
     options = []
-    for path in board.path_reviews(tip):
+    title = "Review selected paths" if also else "Review this path"
+    for path in board.path_reviews(tip, also=also):
         source = path.source
         action = ReviewTarget(source, path.receipt, path.nodes[0], path=path)
-        title = " ".join(plain(board.rows[source]["value"]["decision"]).split())
-        name = f"{label(source)}   {title}"
-        if path.read_only_tip:
+        text = " ".join(plain(board.rows[source]["value"]["decision"]).split())
+        name = f"{label(source)}   {text}"
+        if also:
+            hint = f"{len(path.nodes)} to review from {label(source)} across {len(path.targets)} results. {path.outside} for later."
+        elif path.read_only_tip:
             hint = f"Check {len(path.nodes)} from {label(source)}. Keep {label(tip)} read-only."
         elif path.outside:
             hint = f"Check {label(tip)} and its inputs. Leave {path.outside} for later."
@@ -112,12 +126,16 @@ def path_option(board, tip):
         options.append((action, name, hint))
     if len(options) == 1:
         action, _, hint = options[0]
-        return action, "Review this path", hint
+        return action, title, hint
     if options:
         return (
             options,
-            "Review this path",
-            f"Choose one of {len(options)} edits behind {label(tip)}.",
+            title,
+            (
+                f"Choose one of {len(options)} edits behind {len(also)+1} results."
+                if also
+                else f"Choose one of {len(options)} edits behind {label(tip)}."
+            ),
         )
 
 
@@ -189,30 +207,45 @@ class InputTarget:
     source: int
     tip: int
     version: tuple
+    also: tuple[int, ...] = ()
 
     def open(self, view):
         board = view.board
         board.refresh()
         if (
             view.node != self.tip
+            or (self.also and view.review_picks != self.also)
             or self.version != revision(board)
-            or self.source not in board.editable_inputs(self.tip)
+            or self.source not in board.editable_inputs(self.tip, also=self.also)
         ):
             raise ValueError("Inputs changed. Open the card again.")
-        view.panel.begin(board.rows[self.source], edit_tip=self.tip)
+        view.panel.begin(
+            board.rows[self.source], edit_tip=self.tip, edit_also=self.also
+        )
 
 
 class InputOptions:
     """Show key decisions first. Leave the cursor and saved work at their cards."""
 
-    def __init__(self, view):
+    def __init__(self, view, *, also=()):
         self.rows = view.board.rows
         self.version = revision(view.board)
         self.tip = view.node
-        self.nodes = sorted(
-            view.board.editable_inputs(self.tip),
-            key=lambda n: (n not in view.graph.keys, n),
-        )
+        self.also = also
+        self.keys = view.graph.keys
+        self.inputs = view.board.editable_inputs(self.tip, also=also)
+        self.first = next(self.inputs, None)
+
+    def __bool__(self):
+        return self.first is not None
+
+    @cached_property
+    def nodes(self):
+        # Opening Connections needs only one editable input. Enumerate and
+        # sort the rest when the user actually opens the input picker.
+        if self.first is None:
+            return []
+        return sorted((self.first, *self.inputs), key=lambda n: (n not in self.keys, n))
 
     def __len__(self):
         return len(self.nodes)
@@ -223,7 +256,7 @@ class InputOptions:
         text = " ".join(plain(row["value"]["decision"]).split())
         title = plain(row["value"].get("title") or text)
         star = "★ " if is_key(row) else ""
-        action = InputTarget(node, self.tip, self.version)
+        action = InputTarget(node, self.tip, self.version, self.also)
         return action, f"{label(node)}  {star}{title}", text
 
 
@@ -245,11 +278,7 @@ class Actions:
         row = view.board.rows[view.number]
         self.revision = row["revision"]
         self.parent = None
-        # Opening a drawer must not pan the full map or change its arrow navigation.
-        self.canvas = Canvas()
-        self.canvas.compact = view.canvas.compact
-        self.canvas.overview = view.canvas.overview
-        self.canvas.origin = view.canvas.origin
+        self.neighbors = Neighborhood(view)
         self.title = label(node)
         self.text = (
             row["value"]["decision"] if node > 0 else view.parts.items[node]["text"]
@@ -322,6 +351,17 @@ class Actions:
                         )
                     )
             reviews = review_options(view, included)
+            if not held and (also := view.review_picks):
+                if reviews and (joined := path_option(view.board, node, also=also)):
+                    options.append(joined)
+                if shared := InputOptions(view, also=also):
+                    options.append(
+                        (
+                            shared,
+                            "Edit a shared input",
+                            f"Change one prerequisite and review the paths to these {count} results together.",
+                        )
+                    )
             focused = (
                 path_option(view.board, node)
                 if reviews and node > 0 and not held
@@ -387,38 +427,7 @@ class Actions:
                     f"Change a prerequisite and review only the path to {label(node)}.",
                 )
             )
-        options.append(
-            (
-                "details",
-                "Close details" if view.inspect else "View details",
-                (
-                    "Return to the map."
-                    if view.inspect
-                    else (
-                        "Read the choice, reason and impact."
-                        if node > 0
-                        else "Read the full note or conversation."
-                    )
-                ),
-            )
-        )
         if enabled:
-            if view.panel.composer:
-                options.append(
-                    (
-                        "ask",
-                        "Ask once",
-                        "Save the reply here. Keep the current working position.",
-                    )
-                )
-                if view.panel.composer.caption:
-                    options.append(
-                        (
-                            "unfocus",
-                            "Use full conversation",
-                            "Clear the working position for chat and /goal.",
-                        )
-                    )
             more = [
                 (
                     "note",
@@ -439,6 +448,22 @@ class Actions:
                 more.append(
                     ("unpick_all", "Clear selection", "Keep the cards on the map.")
                 )
+            if view.panel.composer:
+                more.append(
+                    (
+                        "ask",
+                        "Ask once",
+                        "Save the reply here. Keep the current working position.",
+                    )
+                )
+                if view.panel.composer.caption:
+                    more.append(
+                        (
+                            "unfocus",
+                            "Use full conversation",
+                            "Clear the working position for chat and /goal.",
+                        )
+                    )
             if node > 0 and not held:
                 more.append(
                     (
@@ -476,15 +501,7 @@ class Actions:
                 (
                     more,
                     "More actions",
-                    (
-                        "Notes, selection, alternatives and key marks."
-                        if node > 0 and not held
-                        else (
-                            "Notes, selection and key marks."
-                            if held
-                            else "Notes and selection."
-                        )
-                    ),
+                    "Ask once, add notes, select cards or change the working position.",
                 )
             )
         elif not view.board.read_only:
@@ -502,20 +519,27 @@ class Actions:
         if (
             enabled
             and view.graph.derived.get(node)
+            and len(branch_sources(view)) > 1
             and (targets := BranchOptions(view))
         ):
             origin = " + ".join(map(label, targets.origins[:3]))
             if len(targets.origins) > 3:
                 origin += f" + {len(targets.origins) - 3} more"
-            title = "here" if len(targets.origins) == 1 else origin
             options.append(
                 (
                     targets,
-                    f"Branches from {title} · {len(targets)}",
+                    f"Branches from {origin} · {len(targets)}",
                     f"Preview one decision started from {origin}. Working stays in place.",
                 )
             )
-        browse = [("read", "Read all", "Scroll through choices, notes and replies.")]
+        browse = [
+            ("read", "Read all", "Scroll through choices, notes and replies."),
+            (
+                "details",
+                "Close details" if view.inspect else "View details",
+                "Return to the map." if view.inspect else "Read this card in full.",
+            ),
+        ]
         if not view.timeline and not view.canvas.overview:
             browse.append(
                 (
@@ -537,11 +561,6 @@ class Actions:
             )
         if view.graph.key_path:
             browse.append(("next_key", "Next key decision", "Jump to a starred card."))
-        target = view.link()
-        if target:
-            browse.append(
-                ("link", "Follow link to " + label(target), "Visit a connected card.")
-            )
         if view.trail:
             back = "Return from branch" if view.trail[-1][1] else "Return from link"
             browse.append(("return", back, "Go back to the previous card."))
@@ -554,7 +573,11 @@ class Actions:
                 )
             )
         options.append(
-            (browse, "Explore project", "Read all, change views or follow links.")
+            (
+                browse,
+                "Explore project",
+                "Read details, change views or revisit another card.",
+            )
         )
         self.picker = Picker(options)
 
@@ -570,7 +593,7 @@ class Actions:
             if isinstance(command, SUBMENUS):
                 self.parent = self.title, self.picker
                 if isinstance(command, InputOptions):
-                    name += f" · {label(command.tip)}"
+                    name += " · " + " + ".join(map(label, (command.tip, *command.also)))
                 self.title, self.picker = name, Picker(command)
             elif key == ENTER or (
                 not isinstance(command, RemoveLink)
@@ -578,7 +601,7 @@ class Actions:
             ):
                 return command
 
-    def render(self, height, width):
+    def render(self, height, width, *, focused=True):
         pad = 2 if width >= 29 else 0
         cols = width - pad * 2
         lines = []
@@ -590,7 +613,7 @@ class Actions:
         if height >= 3:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
             line(TEAL + BOLD, title)
-        if height >= size + 5:
+        if height >= size + 5 and (not self.neighbors or self.parent):
             for s in excerpt(preview(self.text, cols), cols, 2):
                 line(TEXT, s)
             line(RULE, "─" * cols)
@@ -609,8 +632,10 @@ class Actions:
             if spaced and i:
                 line("", "")
             caption = prefix + name + (" ›" if isinstance(action, SUBMENUS) else "")
-            line(SELECTED if active else TEXT, caption)
-        if hint_rows:
+            if not focused and active:
+                caption = " " + caption[1:]
+            line(SELECTED if active and focused else TEXT, caption)
+        if hint_rows and focused:
             line(RULE, "─" * cols)
             note = self.picker.rows[self.picker.index][2]
             for s in excerpt(list(prose(note, cols)), cols, hint_rows):

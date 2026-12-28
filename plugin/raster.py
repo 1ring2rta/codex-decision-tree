@@ -133,6 +133,17 @@ class Surface:
             c.arc(ctx, x, y, radius, 0, 6.283185307179586)
         c.fill(ctx)
 
+    def region(self, x, y, width, height):
+        """Return the native pixels for a rectangular tile."""
+        start = 4 * (y * self.width + x)
+        pitch = 4 * self.width
+        if width == self.width:
+            return self.pixels[start : start + pitch * height]
+        return b"".join(
+            self.pixels[i : i + 4 * width]
+            for i in range(start, start + height * pitch, pitch)
+        )
+
     def rgb(self):
         if sys.byteorder == "little":
             return self.pixels[2::4], self.pixels[1::4], self.pixels[::4]

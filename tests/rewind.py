@@ -44,7 +44,7 @@ def seed():
     removed = f"Local response {len(tui.requests)}"
     turn(RULE + " " + EXTRA, "D01")
     focus_graph()
-    tui.choose("Ask once")
+    tui.choose("More actions", "Ask once")
     tui.wait_for("Ask · D01")
     answer = f"Local response {len(tui.requests)+1}"
     tui.send(ASK)

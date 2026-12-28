@@ -81,7 +81,7 @@ def run():
         assert (folder / name).read_text() == contents
 
     focus_graph()
-    tui.choose("Use full conversation")
+    tui.choose("More actions", "Use full conversation")
     tui.wait_for("Full conversation")
     project.send(REMOVE, 2)
     assert not (folder / "settings.py").exists()

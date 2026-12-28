@@ -29,7 +29,12 @@ from context_pages import (
     review_summaries,
     revision as page_revision,
 )
-from context_selector import dependency_order, pending_by_edit, review_prerequisites
+from context_selector import (
+    dependency_order,
+    pending_by_edit,
+    review_prerequisites,
+    shared_prerequisites,
+)
 from decision_index import PendingCitations, cited_reports, lost_results
 from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
@@ -633,20 +638,26 @@ class Board:
         held = self.workspace_paths.held
         return [n for n in pending if n not in held]
 
-    def path_review(self, source, tip, *, include_full=False):
+    def path_review(self, source, tip, *, also=(), include_full=False):
         """Recheck the original path against this snapshot before sending."""
-        paths = self.path_reviews(tip, include_full=include_full)
+        paths = self.path_reviews(tip, also=also, include_full=include_full)
         return next((p for p in paths if p.source == source), None)
 
-    def path_reviews(self, tip, *, include_full=False):
-        """Offer one review per edit behind a pending or confirmed report."""
-        row = self.selection_rows.get(tip)
-        if (
-            not row
-            or row.get("retired")
-            or row.get("result_hold")
-            or row.get("correction")
-        ):
+    def available_targets(self, targets):
+        """A review selection must be usable in full in this working directory."""
+        rows = self.selection_rows
+        return len(set(targets)) == len(targets) and all(
+            (row := rows.get(n))
+            and not row.get("retired")
+            and not row.get("result_hold")
+            and not row.get("correction")
+            for n in targets
+        )
+
+    def path_reviews(self, tip, *, also=(), include_full=False):
+        """Offer one review per shared edit, keeping its other branches pending."""
+        targets = (tip, *also)
+        if not self.available_targets(targets):
             return
         index = self.reviews
         # Only one edit can own the tip. Other edits can still own its
@@ -657,11 +668,11 @@ class Board:
         if self.foreign_citations:
             for n in self.workspace_paths.held:
                 owners.pop(n, None)
-        groups = pending_by_edit(LiveParents(self.rows), tip, owners)
+        groups = pending_by_edit(LiveParents(self.rows), tip, owners, also=also)
         for source in tuple(groups):
             edit = self.selection_rows[source]
             if (
-                source == tip
+                source in targets
                 or edit.get("merge_repo")
                 or edit.get("merge_roots")
                 or edit.get("result_hold")
@@ -674,6 +685,7 @@ class Board:
             outside = counts[source] - len(distances)
             if (
                 not include_full
+                and not also
                 and len(groups) == 1
                 and tip in distances
                 and not outside
@@ -683,11 +695,12 @@ class Board:
                 source=source,
                 receipt=self.rows[source]["review_span"][0],
                 tip=tip,
+                also=tuple(also),
                 nodes=tuple(distances),
                 depths=tuple(distances.values()),
                 revisions=tuple(
                     self.rows[n]["revision"]
-                    for n in dict.fromkeys((source, tip, *distances))
+                    for n in dict.fromkeys((source, *targets, *distances))
                 ),
                 outside=outside,
             )
@@ -1676,13 +1689,19 @@ class Board:
             self.rows[n] for n in affected if not self.rows[n]["correction"]
         ]
 
-    def editable_inputs(self, tip):
-        """Only live prerequisites. Picks, navigation and lineage do not count."""
-        rows = self.selection_rows
-        target = rows.get(tip)
-        if not target or target.get("correction") or target.get("result_hold"):
+    def editable_inputs(self, tip, *, also=()):
+        """Only live causal inputs of every result named by this action."""
+        targets = (tip, *also)
+        if not self.available_targets(targets):
             return
-        for n in dependency_order(LiveParents(self.rows), (tip,)):
+        rows = self.selection_rows
+        parents = LiveParents(self.rows)
+        inputs = (
+            shared_prerequisites(parents, targets)
+            if also
+            else dependency_order(parents, targets)
+        )
+        for n in inputs:
             row = rows[n]
             if n != tip and not (
                 row.get("result_hold")
@@ -1693,17 +1712,17 @@ class Board:
             ):
                 yield n
 
-    def edit_path(self, before, tip):
+    def edit_path(self, before, tip, *, also=()):
         """Plan the new receipt without writing an edit or stealing another review."""
         source = before[0]["id"]
-        if source not in self.editable_inputs(tip):
+        if source not in self.editable_inputs(tip, also=also):
             raise ValueError("Inputs changed. Open the card again.")
         own, _ = self.reviews.partition(source, before[1:])
         held = self.workspace_paths.held if self.foreign_citations else ()
         owners = {row["id"]: source for row in own if row["id"] not in held}
-        groups = pending_by_edit(LiveParents(self.rows), tip, owners)
+        groups = pending_by_edit(LiveParents(self.rows), tip, owners, also=also)
         nodes = tuple(groups.get(source, ()))
-        return EditPath(source, tip, nodes, len(owners) - len(nodes))
+        return EditPath(source, tip, nodes, len(owners) - len(nodes), also=tuple(also))
 
     def review_change(self, number):
         """Read the origin of a selected review without loading its siblings."""
@@ -1957,7 +1976,7 @@ class Board:
             before = self.impact(row)
             if expected is not None and expected != before:
                 raise ValueError("Impact changed. Preview again.")
-            if path and path != self.edit_path(before, path.tip):
+            if path and path != self.edit_path(before, path.tip, also=path.also):
                 raise ValueError("Review path changed. Preview again.")
             source = before[0]
             self.check_review_workspace(source["id"])

@@ -9,6 +9,7 @@ import re
 import struct
 import sys
 import termios
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -417,7 +418,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         g = self.mux()
         v, ui = self.v, self.ui
         before = v.prompt_selection(), ui.composer.work, ui.board.seq
-        self.assertIn(b"Text map", self.draw())
+        self.assertIn(b"Nodes only", self.draw())
         self.assertIn("SIXEL", self.open_map().display)
         self.assertIn("Enter Allow live map", "".join(v.render(36, 129)))
         ui.key(ESC)
@@ -456,7 +457,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(list(ui.board.path.glob("*.png")))
         self.assertFalse(ui.bridge.writer)
         ui.key(ESC)
-        self.assertIn(b"Text map", self.draw())
+        self.assertIn(b"Nodes only", self.draw())
         self.assertFalse(g.connection or g.rect or g.replay or g.tiles or g.previous)
         self.close.assert_called_once()
         self.open.reset_mock()
@@ -473,7 +474,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         g.recheck = 0
         self.open.return_value = (43, 130, 37, 36)
         data = self.draw()
-        self.assertIn(b"Text map", data)
+        self.assertIn(b"Nodes only", data)
         self.assertNotIn(b"1337;File=", data)
         self.assertIsNotNone(g.waiting)
         self.t.handle("\033[?2;0;1084;592S")
@@ -484,7 +485,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.close.assert_called_once()
         self.ui.key(ENTER)
         self.draw()
-        self.assertIn(b"Text map", self.t.paint)
+        self.assertIn(b"Nodes only", self.t.paint)
         self.assertFalse(self.v.canvas.tmux_images)
         self.assertFalse(g.connection)
 
@@ -549,7 +550,7 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.open.assert_not_called()
         self.close.assert_not_called()
 
-    async def test_large_map_reuses_node_layer_and_restores_a_lost_tmux_frame(self):
+    def large_live_map(self):
         self.require_cairo()
         self.wide_text_map()
         self.v.board.record(
@@ -573,6 +574,10 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.t.handle("\033[?2;0;2091;1440S")
         self.draw(89, 246)
         self.assertEqual(g.device, ("tmux", 8, 16))
+        return g
+
+    async def test_large_map_reuses_node_layer_and_restores_a_lost_tmux_frame(self):
+        g = self.large_live_map()
         nodes = g.scene.nodes
         self.assertIsNotNone(nodes)
         self.assertGreater(len(g.tiles), 1)
@@ -584,7 +589,9 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.assertIs(g.scene.nodes, nodes)
         self.assertLess(move.count(b"1337;File="), len(g.tiles))
         self.assertNotEqual(g.replay, old)
-        g.last_frame = 0
+        # A quick round trip to a different tmux window can clear the
+        # entire image without a resize or a focus event.
+        g.last_move = g.last_frame = time.monotonic() - 0.5
         self.assertEqual(self.draw(89, 246), b"")
         self.v.select(102)
         with patch.object(g.scene, "render", side_effect=AssertionError):
@@ -592,6 +599,59 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.v.board.change(self.v.board.rows[101], key_override=True)
         self.draw(89, 246)
         self.assertIsNot(g.scene.nodes, nodes)
+
+    async def test_tmux_motion_restores_the_last_marker_and_sleeps(self):
+        g = self.large_live_map()
+        for node in (101, 100, 98):
+            g.last_move = g.last_frame = time.monotonic() - 0.03
+            self.v.select(node)
+            data = self.draw(89, 246)
+            self.assertIsNotNone(g.cursor)
+            if node != 101:
+                self.assertLess(len(data), len(g.replay) // 2)
+            self.assertEqual(self.draw(89, 246), b"")
+        g.motion.cancel()
+        g.settle()
+        self.assertIn(b"1337;File=", self.draw(89, 246))
+        self.assertIsNone(g.motion)
+        self.assertIsNone(g.cursor)
+        self.assertEqual(self.draw(89, 246), b"")
+        self.assertEqual(g.image_tiles(g.scene.render(self.v), "tmux"), b"")
+        g.last_move = time.monotonic() - 0.03
+        self.v.select(100)
+        self.draw(89, 246)
+        timer = g.motion
+        self.ui.key(ENTER)
+        self.draw(89, 246)
+        self.assertTrue(timer.cancelled())
+        self.assertIsNone(g.cursor)
+        self.assertFalse(g.replay)
+
+    async def test_connections_leave_the_chat_and_its_window_size_in_place(self):
+        t = self.t
+        t.master = 1
+        self.addCleanup(setattr, t, "master", None)
+        with patch("terminal.termios.tcgetwinsize", return_value=(38, 148)), patch(
+            "terminal.termios.tcsetwinsize"
+        ) as size, patch.object(t, "repaint"):
+            t.draw()
+            before = t.viewport.top
+            size.reset_mock()
+            self.emit.reset_mock()
+            t.handle(ENTER)
+            t.draw()
+            self.assertIsNone(t.project_size)
+            self.assertEqual(t.viewport.top, before)
+            data = b"".join(call.args[1] for call in self.emit.call_args_list)
+            self.assertIn(b"Connections", data)
+            self.assertNotIn(b"\033[?1049h", data)
+            self.assertIsNone(t.graphics.rect)
+            t.handle(ESC)
+            t.draw()
+            self.assertFalse(self.v.menu)
+            self.assertEqual(t.viewport.top, before)
+            size.assert_not_called()
+            t.send.assert_not_called()
 
     async def test_motion_burst_schedules_one_draw_for_the_last_selection(self):
         self.require_cairo()
@@ -623,13 +683,13 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.t.graphics.checked = None
         self.t.graphics.clear()
         with patch("graphics.PixelMap", side_effect=OSError):
-            self.assertIn(b"Text map", self.draw())
+            self.assertIn(b"Nodes only", self.draw())
         self.assertIn("libcairo", self.open_map().display)
         self.ui.key(ESC)
         os.environ.update(TERM="xterm-256color", TERM_PROGRAM="vscode")
         self.t.graphics.checked = None
         self.draw()
-        self.assertIn(b"Text map", self.t.paint)
+        self.assertIn(b"Nodes only", self.t.paint)
         self.assertIn("enableImages", self.open_map().display)
         self.ui.key(ESC)
         self.t.handle("\033[?62;4;9;22c")
@@ -701,6 +761,26 @@ class Display(unittest.IsolatedAsyncioTestCase):
             x, y = scene.points[n]
             self.assertTrue(left <= x / cw < left + w)
             self.assertTrue(top <= y / ch < top + h)
+        self.assertFalse(self.draw())
+        self.assertEqual(before, (v.prompt_selection(), v.board.seq))
+        self.assertFalse(self.ui.bridge.writer)
+
+    async def test_joined_trace_crosses_a_confirmed_input_without_reopening_it(self):
+        self.require_cairo()
+        v = self.v
+        v.board.correct(v.board.rows[1], "Use held-out groups")
+        v.board.record(dict(decisions=[dict(id=2, revision=2, review="keep")]))
+        v.sync()
+        v.open_address("D03+D04", focus=True)
+        before = v.prompt_selection(), v.board.seq
+        data = self.draw()
+        self.assertIn("2 results · D01".encode(), data + self.t.paint)
+        self.assertEqual(v.canvas.review_nodes, {1, 3, 4})
+        self.assertEqual(v.canvas.review_trace, {1, 2, 3, 4})
+        scene = self.t.graphics.scene
+        self.assertEqual(
+            {(a, b) for a, b, _, _ in scene.highlighted(v)}, {(1, 2), (2, 3), (2, 4)}
+        )
         self.assertFalse(self.draw())
         self.assertEqual(before, (v.prompt_selection(), v.board.seq))
         self.assertFalse(self.ui.bridge.writer)

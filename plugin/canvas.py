@@ -3,9 +3,11 @@
 from collections import defaultdict
 from bisect import bisect_left
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import islice
 
 from components import label
+from context_selector import dependency_order
 from panel import ACCENT, BOLD, DIM, RESET, REVIEW, fit, prose, width
 
 TEAL = "\033[38;5;80m"
@@ -14,13 +16,8 @@ PURPLE = "\033[38;5;147m"
 TEXT = "\033[38;5;252m"
 BG = "\033[48;5;235m"
 SELECTED = BG + "\033[1;38;5;159m"
-FAINT = "\033[38;5;239m"
 SKY = "\033[38;5;111m"
 PEACH = "\033[38;5;215m"
-
-# N E S W bit masks. Crossing reference strokes never create new model edges.
-STROKE = " │─╰││╭├─╯─┴╮┤┬┼"
-HEAVY = " ┃━┗┃┃┏┣━┛━┻┓┫┳╋"
 
 
 @dataclass(frozen=True)
@@ -285,23 +282,21 @@ class Layout:
                     y += 1
         self.index_positions()
         self.routes = defaultdict(list)
-        self.spans = []
-        tracks = defaultdict(dict)
-        self.lanes = {}
-        for index, (a, b, kind) in enumerate(self.edges):
+        for index, (a, b, _) in enumerate(self.edges):
             self.routes[a].append(index)
             self.routes[b].append(index)
+
+    @cached_property
+    def spans(self):
+        """Only the pixel renderer needs to route edges past off-screen nodes."""
+        spans = []
+        for index, (a, b, _) in enumerate(self.edges):
             (i, j), (k, l) = self.pos[a], self.pos[b]
             # A long or diagonal route can cross a window that contains
             # neither endpoint. Ordinary linear steps need no extra index.
             if j != l or abs(i - k) > 1:
-                self.spans.append((index, min(i, k), max(i, k), min(j, l), max(j, l)))
-            # A route keeps its lane as other endpoints enter or leave the viewport.
-            if abs(i - k) == 1:
-                lane = tracks[min(i, k)]
-                self.lanes[index] = lane.setdefault(
-                    (a if i < k else b, kind), len(lane)
-                )
+                spans.append((index, min(i, k), max(i, k), min(j, l), max(j, l)))
+        return spans
 
     def visible_routes(self, cards, viewport, margin=0):
         left, top, cols, rows = viewport
@@ -376,202 +371,16 @@ class Layout:
         return best[1]
 
 
-class Paper:
-    """Clip routes before rasterizing, then paint the cards over the strokes."""
-
-    def __init__(self, cols, rows):
-        self.cols, self.rows = cols, rows
-        self.strokes = {}
-        self.marks = {}
-        self.cards = defaultdict(list)
-
-    def stroke(self, x, y, mask, priority):
-        old, tone = self.strokes.get((x, y), (0, 0))
-        # The shape of a crossing belongs to the map. Focus only changes ink.
-        self.strokes[x, y] = old | mask, max(priority, tone)
-
-    def path(self, points, tone, arrow):
-        x, y = points[0]
-        for a, b in points[1:]:
-            if x == a and 0 <= x < self.cols:
-                low, high = sorted((y, b))
-                for j in range(max(0, low), min(self.rows, high + 1)):
-                    self.stroke(
-                        x,
-                        j,
-                        (
-                            5
-                            if low == high and len(points) == 2
-                            else (1 if j > low else 0) | (4 if j < high else 0)
-                        ),
-                        tone,
-                    )
-            elif y == b and 0 <= y < self.rows:
-                low, high = sorted((x, a))
-                for i in range(max(0, low), min(self.cols, high + 1)):
-                    self.stroke(
-                        i, y, (8 if i > low else 0) | (2 if i < high else 0), tone
-                    )
-            x, y = a, b
-        if arrow and 0 <= x < self.cols and 0 <= y < self.rows:
-            if (x, y) not in self.marks or tone in (3, 7):
-                self.marks[x, y] = arrow
-
-    def render(self):
-        shades = [FAINT, PURPLE, SKY, DIM, PURPLE, SKY, SKY, ACCENT, TEAL, PEACH]
-        for y in range(self.rows):
-            line = []
-            ink = None
-            x = 0
-            for a, w, s in sorted(self.cards[y]) + [(self.cols, 0, "")]:
-                while x < a:
-                    mask, tone = self.strokes.get((x, y), (0, 0))
-                    char = (HEAVY if tone == 7 else STROKE)[mask]
-                    if tone in (1, 4, 6):
-                        if tone == 6:
-                            char = (
-                                "╌"
-                                if mask in (2, 8, 10)
-                                else "╎" if mask in (1, 4, 5) else char
-                            )
-                        else:
-                            char = (
-                                "┄"
-                                if mask in (2, 8, 10)
-                                else "┊" if mask in (1, 4, 5) else char
-                            )
-                    char = self.marks.get((x, y), char)
-                    if char != " " and ink != tone:
-                        line.append(RESET + shades[tone])
-                        ink = tone
-                    line.append(char)
-                    x += 1
-                if s:
-                    line.extend((RESET, s, RESET))
-                    ink = None
-                    x += w
-            yield "".join(line) + RESET
-
-
-def route_tone(kind, highlight):
-    if kind == "origin":
-        return 6 if highlight else 1
-    if kind == "reference":
-        return 4 if highlight else 1
-    if kind == "component":
-        return 5 if highlight else 2
-    return 7 if highlight else 3
-
-
-# A Braille cell gives connecting lines a 2 by 4 grid. Nodes themselves
-# always own a whole terminal cell and have an unambiguous mouse target.
-DOTS = ((1, 2, 4, 64), (8, 16, 32, 128))
-
-
-def strand(a, b, width, height, dashed):
-    """Clip in dot coordinates, even for a link many screens long."""
-    x, y = a
-    dx, dy = b[0] - x, b[1] - y
-    length = max(abs(dx), abs(dy), 1)
-    if abs(dx) >= abs(dy):
-        lo, hi = (-x, 2 * width - x) if dx >= 0 else (x - 2 * width + 1, x + 1)
-    else:
-        lo, hi = (-y, 4 * height - y) if dy > 0 else (y - 4 * height + 1, y + 1)
-    for i in range(max(0, lo), min(length + 1, hi)):
-        if dashed and i % 4 == 3:
-            continue
-        t = i / length
-        if abs(dx) > abs(dy):
-            t_y = t * t * (3 - 2 * t)
-        else:
-            t_y = t
-        j, k = x + round(dx * t), y + round(dy * t_y)
-        if 0 <= j < 2 * width and 0 <= k < 4 * height:
-            yield (j // 2, k // 4), DOTS[j % 2][k % 4]
-
-
-def bypass(layout, i, j, k, side):
-    # Probe logical rows, never the visible subset. Panning must not send
-    # a line through a different gap. Bound the search on very wide joins.
-    for distance in range(1, 9):
-        for step in (side * distance, -side * distance):
-            line = layout.lines[0].get(j + step, ())
-            pos = bisect_left(line, (i + 1,))
-            if pos == len(line) or line[pos][0] >= k:
-                return step
-    return side
-
-
-def overview_edge(layout, a, b, point, dy):
-    """Route shortcuts through a free row. Wide fans share a vertical stem."""
-    x, y = point(a)
-    u, v = point(b)
-    i, j = layout.pos[a]
-    k, l = layout.pos[b]
-    x, y, u, v = 2 * x + 1, 4 * y + 1, 2 * u, 4 * v + 1
-    if i == k:
-        lane = x + 2 if i < layout.width - 1 else u - 2
-        return ((x, y), (lane, y), (lane, v), (u, v))
-    if k == i + 1:
-        if abs(y - v) <= max(5, u - x):
-            return ((x, y), (u, v))
-        lane = (x + u) // 2
-        return ((x, y), (lane, y), (lane, v), (u, v))
-    side = -1 if l < j or l == j == layout.height - 1 else 1
-    via = y + 4 * (bypass(layout, i, j, k, side) if dy == 1 else side)
-    return ((x, y), (x + 2, y), (x + 2, via), (u - 2, via), (u - 2, v), (u, v))
-
-
-def symbol_paths(layout, cards, viewport, point, dy, w, h):
-    """Rasterize once. Index the cells that change color for each endpoint."""
-    dots, rows = defaultdict(int), defaultdict(int)
-    routes = defaultdict(lambda: ({}, defaultdict(int)))
-    dependencies = {}
-    every_fourth = ((1 << (4 * ((w + 1) // 2))) - 1) // 15
-    for index in layout.visible_routes(cards, viewport, margin=8):
-        a, b, kind = layout.edges[index]
-        if kind == "reference":
-            continue
-        dashed = kind != "dependency"
-        path = overview_edge(layout, a, b, point, dy)
-        cells = defaultdict(int) if a in cards or b in cards else None
-        for start, end in zip(path, path[1:]):
-            x, y = start
-            u, v = end
-            if y == v and x != u:
-                lo, hi = max(0, min(x, u)), min(2 * w, max(x, u) + 1)
-                if lo < hi and 0 <= y < h * 4:
-                    bits = (1 << hi) - (1 << lo)
-                    if dashed:
-                        bits &= ~(every_fourth << ((x + (3 if u > x else -3)) % 4))
-                    rows[y] |= bits
-                    if cells is not None and bits:
-                        # Even a dashed run touches every two-dot cell between
-                        # its first and last lit dots. Keep whole runs compact.
-                        left = ((bits & -bits).bit_length() - 1) // 2
-                        right = (bits.bit_length() + 1) // 2
-                        cells[y // 4] |= (1 << right) - (1 << left)
-            else:
-                for cell, bit in strand(start, end, w, h, dashed):
-                    dots[cell] |= bit
-                    if cells is not None:
-                        cells[cell[1]] |= 1 << cell[0]
-        if cells:
-            if not dashed:
-                dependencies[a, b] = dict(cells)
-            for n, peer, tone in ((a, b, 9), (b, a, 8)):
-                if n in cards:
-                    peers, ink = routes[n]
-                    shade = 6 if dashed else tone
-                    peers[peer] = max(peers.get(peer, 0), shade)
-                    for row, mask in cells.items():
-                        ink[shade, row] |= mask
-    for y, bits in rows.items():
-        while bits:
-            x = (bits & -bits).bit_length() - 1
-            dots[x // 2, y // 4] |= DOTS[x % 2][y % 4]
-            bits &= bits - 1
-    return {p: chr(0x2800 + bits) for p, bits in dots.items()}, routes, dependencies
+def render_rows(cards, width, height):
+    """Paint only visible nodes. The terminal never has to approximate curves."""
+    for y in range(height):
+        line = []
+        x = 0
+        for start, size, text in sorted(cards[y]):
+            line.extend((" " * (start - x), text, RESET))
+            x = start + size
+        line.append(" " * (width - x))
+        yield "".join(line)
 
 
 class Canvas:
@@ -588,7 +397,7 @@ class Canvas:
         self.retry_images = False
         self.geometry = None
         self.review_key = self.review = None
-        self.review_nodes = frozenset()
+        self.review_nodes = self.review_trace = frozenset()
         self.points = {}
         self.hover = None
         self.offset = 0
@@ -598,7 +407,7 @@ class Canvas:
 
     @property
     def map_mode(self):
-        return "Pixel map" if self.pixels else "Text map"
+        return "Pixel map" if self.pixels else "Nodes only"
 
     def zoom(self):
         """Keep a separate scroll position for the map and the cards."""
@@ -658,8 +467,6 @@ class Canvas:
                 consequences[j] = max(
                     consequences[j], 2 + min(limit, len(lines) + min(2, len(impact)))
                 )
-        # Include the same visible edges and boundary stubs for every focus.
-        self.routes = self.layout.visible_routes(self.cards, viewport, margin=1)
         remaining = h - sum(heights.values()) - rows + 1
         # Spend spare lines on consequences only after the choices themselves fit.
         for targets in (desired, consequences):
@@ -669,7 +476,6 @@ class Canvas:
                         heights[j] += 1
                         remaining -= 1
         gap = min(3, 1 + remaining // (rows - 1)) if rows > 1 else 1
-        self.row_pitch = minimum + gap
         y = (h - sum(heights.values()) - gap * (rows - 1)) // 2
         self.bands = {}
         for j, height in heights.items():
@@ -684,19 +490,12 @@ class Canvas:
             self.hover = None
             self.short_width = None
         if self.overview:
-            if self.pixels:
-                # Pixel curves can fit closer together. Keep distinct mouse
-                # targets and an integral step whenever the viewport pans.
-                span = max(0, w - 3)
-                count = self.layout.width
-                if count > 1 and span >= (count - 1) * 1.65:
-                    return count, min(10, span / (count - 1))
-                return min(count, 1 + span // 2), 2
-            # On a wide terminal, spend one cell on the node and one
-            # on the link if that lets the whole graph fit without pans.
-            # Scrolled maps retain the roomier, fixed three-cell stride.
-            compact = w >= 90 and self.layout.width * 2 <= w
-            return self.spacing(w, self.layout.width, 2 if compact else 3, 10)
+            # Probing, displaying and leaving a pixel map share mouse targets.
+            span = max(0, w - 3)
+            count = self.layout.width
+            if count > 1 and span >= (count - 1) * 1.65:
+                return count, min(10, span / (count - 1))
+            return min(count, 1 + span // 2), 2
         # Keep several branches side by side, spending spare room on the
         # choice itself. All cards share a footprint, independent of focus.
         gap = 5 if self.compact else 6
@@ -743,53 +542,53 @@ class Canvas:
         oy = max(0, min(max(oy, y - rows + 1), y, self.layout.height - rows))
         return ox, oy
 
-    @staticmethod
-    def spacing(cells, total, minimum, maximum):
-        """Fit whole layers without ever combining two nodes in one cell."""
-        span = max(0, cells - minimum)
-        pitch = min(maximum, max(minimum, span // max(1, total - 1)))
-        return min(total, 1 + span // pitch), pitch
-
     def review_scope(self, view):
         """Preview only the unambiguous action offered for this selection."""
-        key = view.graph, view.node, self.hover
+        also = view.review_picks
+        key = view.graph, view.node, self.hover, also
         if key == self.review_key:
             return
         self.review_key = key
         self.review = None
-        self.review_nodes = frozenset()
+        self.review_nodes = self.review_trace = frozenset()
         n = view.node
         if (
             n <= 0
             or self.hover not in (None, n)
-            or not view.board.rows[n].get("needs_review")
+            or (not also and not view.board.rows[n].get("needs_review"))
         ):
             return
-        paths = view.board.path_reviews(n)
+        paths = view.board.path_reviews(n, also=also)
         path = next(paths, None)
-        if path and not path.read_only_tip and next(paths, None) is None:
+        if path and (also or not path.read_only_tip) and next(paths, None) is None:
             self.review = path
             # A confirmed edit can anchor the visible path without
             # increasing the action's pending count.
             self.review_nodes = frozenset((*path.nodes, path.source))
+            # Draw through settled intermediate choices without marking
+            # them for review. A transferred review may have no edge back
+            # to the original edit. Never invent that connection.
+            selected = set(dependency_order(view.graph.parents, path.targets))
+            trace = selected.intersection(self.review_nodes)
+            queue = list(trace)
+            while queue:
+                for child in view.graph.children.get(queue.pop(), ()):
+                    if child in selected and child not in trace:
+                        trace.add(child)
+                        queue.append(child)
+            self.review_trace = frozenset(trace)
 
     def symbols(self, view, h, w, columns, dx):
         layout = self.layout
-        rows, dy = self.spacing(h, layout.height, 1, 4)
+        rows = min(h, layout.height)
         ox, oy = self.origin = self.pan(view.node, columns, rows)
-        if 1 < columns == layout.width:
-            dx = min(10, max(dx, (w - 3) / (columns - 1)))
-        # Round the origin once. Rounding half cells after adding a pan
-        # offset alternately compresses and stretches adjoining columns.
-        x0 = round((w - 1 - (columns - 1) * dx) / 2)
-        y0 = (h - 1 - (rows - 1) * dy) // 2
+        dy = max(1, min(5, (h - 1) / max(1, rows - 1)))
+        x0 = (w - 1 - (columns - 1) * dx) / 2
+        y0 = (h - 1 - (rows - 1) * dy) / 2
         if self.pixels:
-            dy = max(1, min(5, (h - 1) / max(1, rows - 1)))
-            x0 = (w - 1 - (columns - 1) * dx) / 2
-            y0 = (h - 1 - (rows - 1) * dy) / 2
             self.geometry = w, h, x0, y0, dx, dy
         viewport = (ox, oy, columns, rows)
-        key = self.token, viewport, h, w, self.pixels
+        key = self.token, viewport, h, w
         if self.measure_key != key:
             self.hover = None
             self.viewport = viewport
@@ -797,39 +596,26 @@ class Canvas:
 
             def point(node):
                 x, y = layout.pos[node]
-                if self.pixels:
-                    return int(x0 + 0.5 + (x - ox) * dx), int(y0 + 0.5 + (y - oy) * dy)
-                return x0 + round((x - ox) * dx), y0 + (y - oy) * dy
+                return int(x0 + 0.5 + (x - ox) * dx), int(y0 + 0.5 + (y - oy) * dy)
 
             self.cards = {
                 n: point(n) for n in layout.visible(self.column_ids, oy, rows)
             }
             self.points = {p: n for n, p in self.cards.items()}
-            if not self.pixels:
-                self.lines, self.routes, self.dependencies = symbol_paths(
-                    layout, self.cards, viewport, point, dy, w, h
-                )
             self.measure_key = key
         self.review_scope(view)
         if self.pixels:
             return [" " * w] * h
         focus = self.hover or view.node
-        grid = Paper(w, h)
-        grid.marks = self.lines
-        peers, ink = self.routes.get(focus, ({}, {}))
-        if self.review:
-            ink = defaultdict(int, ink)
-            for child in self.review_nodes:
-                for parent in view.graph.parents.get(child, ()):
-                    if parent in self.review_nodes:
-                        path = self.dependencies.get((parent, child), {})
-                        for y, bits in path.items():
-                            ink[8, y] |= bits
-        for (tone, row), bits in sorted(ink.items()):
-            while bits:
-                x = (bits & -bits).bit_length() - 1
-                grid.strokes[x, row] = (0, tone)
-                bits &= bits - 1
+        grid = defaultdict(list)
+        peers = {}
+        for index in layout.routes[focus]:
+            a, b, kind = layout.edges[index]
+            other = b if focus == a else a
+            if kind == "dependency":
+                peers[other] = TEAL if focus == b else PEACH
+            else:
+                peers.setdefault(other, PURPLE if kind == "reference" else SKY)
         for node, (x, y) in self.cards.items():
             if node in view.picks:
                 ink, dot = PURPLE, "◇"
@@ -850,9 +636,9 @@ class Canvas:
             elif node in self.review_nodes:
                 ink = TEAL + BOLD
             elif node in peers:
-                ink = BOLD + {6: SKY, 8: TEAL, 9: PEACH}[peers[node]]
-            grid.cards[y].append((x, 1, ink + dot))
-        return list(grid.render())
+                ink = BOLD + peers[node]
+            grid[y].append((x, 1, ink + dot))
+        return list(render_rows(grid, w, h))
 
     def arrange(self, view, h, w, *, workspace=False):
         columns, gap = self.prepare(view, w, workspace=workspace)
@@ -890,7 +676,7 @@ class Canvas:
             oy, rows = layout.pos[n][1], 1
         x0 = (w - columns * pitch + gap) // 2
         if layout.width == 1:
-            # Keep a lone card near the title. Allow a gutter for cycle edges.
+            # Keep a lone card near the title.
             x0 = min(3, x0) if workspace else 0
         self.viewport = (ox, oy, columns, rows)
         limit = 8 if workspace else 5
@@ -898,104 +684,15 @@ class Canvas:
         if self.measure_key != measure_key:
             self.measure(view, self.viewport, h, card, limit)
             self.measure_key = measure_key
-        grid = Paper(w, h)
+        grid = defaultdict(list)
 
         def left(i):
             return (i - ox) * pitch + x0
-
-        def band(j):
-            if j in self.bands:
-                return self.bands[j]
-            # Continue the same row spacing outside the window. The rasterizer
-            # clips the path after its bends and arrowheads have been placed.
-            offset = (j - oy) * self.row_pitch
-            return tuple(y + offset for y in self.bands[oy])
 
         preview = set()
         if view.panel.editing and view.panel.action == "Edit":
             view.panel.affected(view.number)
             preview = view.panel.preview_set
-        for index in self.routes:
-            a, b, kind = layout.edges[index]
-            i, j = layout.pos[a]
-            k, l = layout.pos[b]
-            highlight = n in (a, b)
-            tone = route_tone(kind, highlight)
-            xa, xb = left(i), left(k)
-            top, ya, bottom = band(j)
-            dest_top, yb, dest_bottom = band(l)
-            arrow = kind in ("origin", "dependency")
-            right, back, up, down = "▷◁△▽" if kind == "origin" else "▶◀▲▼"
-            if i == k and abs(j - l) == 1:
-                d = 1 if j < l else -1
-                port = xa + card // 2
-                grid.path(
-                    [
-                        (port, bottom if d > 0 else top - 1),
-                        (port, dest_top - 1 if d > 0 else dest_bottom),
-                    ],
-                    tone,
-                    (down if d > 0 else up) if arrow else None,
-                )
-                continue
-            if abs(i - k) == 1:
-                d = 1 if i < k else -1
-                start = xa + card if d > 0 else xa - 1
-                end = xb - 1 if d > 0 else xb + card
-                via = min(xa, xb) + card + 1 + (layout.lanes[index] + 1) % (gap - 2)
-                if not self.compact:
-                    shift = {
-                        "reference": -1,
-                        "dependency": 0,
-                        "origin": -1,
-                        "component": 1,
-                    }[kind]
-                    ya += shift
-                    yb += min(shift, 0)
-                    if arrow and j != l:
-                        offset = 1 if j < l else -1
-                        ya = max(top + 1, min(bottom - 2, ya + offset))
-                        yb = max(dest_top + 1, min(dest_bottom - 2, yb - offset))
-                grid.path(
-                    [(start, ya), (via, ya), (via, yb), (end, yb)],
-                    tone,
-                    (right if d > 0 else back) if arrow else None,
-                )
-            elif i == k:
-                side = 1 if i < layout.width - 1 or layout.width == 1 else -1
-                edge = xa + card if side > 0 else xa - 1
-                via = edge + side * 2
-                if kind == "reference" and not self.compact:
-                    ya -= 1
-                    yb -= 1
-                grid.path(
-                    [(edge, ya), (via, ya), (via, yb), (edge, yb)],
-                    tone,
-                    (back if side > 0 else right) if arrow else None,
-                )
-            else:
-                d = 1 if i < k else -1
-                start = xa + card if d > 0 else xa - 1
-                end = xb - 1 if d > 0 else xb + card
-                via = top - 1 if j > l or j == l == layout.height - 1 else bottom
-                if rows == layout.height:
-                    if via >= h and top > 0:
-                        via = top - 1
-                    elif via < 0 and bottom < h:
-                        via = bottom
-                grid.path(
-                    [
-                        (start, ya),
-                        (start + d, ya),
-                        (start + d, via),
-                        (end - d, via),
-                        (end - d, yb),
-                        (end, yb),
-                    ],
-                    tone,
-                    (right if d > 0 else back) if arrow else None,
-                )
-
         for node, (i, j, text, wrapped, impact) in self.cards.items():
             top, _, bottom = self.bands[j]
             active = n == node
@@ -1063,5 +760,5 @@ class Canvas:
             for offset, line in enumerate(content):
                 y = top + offset
                 if 0 <= y < h:
-                    grid.cards[y].append((left(i), card, line))
-        return list(grid.render())
+                    grid[y].append((left(i), card, line))
+        return list(render_rows(grid, w, h))

@@ -32,12 +32,56 @@ from context_selector import (
     review_tips,
     select_context,
     select_key_choices,
+    shared_prerequisites,
     split_work,
     work_blockers,
 )
 
 
 class SelectionPolicy(unittest.TestCase):
+    def test_shared_inputs_exclude_selected_results_and_ignore_missing_roots(self):
+        parents = {
+            "split": (),
+            "unit": ("split", "left"),
+            "left": ("unit", "label"),
+            "right": ("unit",),
+            "label": (),
+            "unrelated": (),
+        }
+        self.assertEqual(
+            shared_prerequisites(parents, ("left", "right")), ("unit", "label", "split")
+        )
+        for tips in [(), ("left", "unrelated"), ("left", "unknown")]:
+            self.assertEqual(shared_prerequisites(parents, tips), ())
+
+    def test_joined_review_keeps_only_the_shared_edit_and_nearest_depth(self):
+        # A -> B -> C -> D, B -> E. D also has its own premise F.
+        parents = {
+            "A": (),
+            "B": ("A",),
+            "C": ("B",),
+            "D": ("C", "F"),
+            "E": ("B",),
+            "F": (),
+            "other": (),
+            "handoff": (),
+        }
+        owners = dict(A="A", B="A", C="A", D="A", E="A", F="F")
+        plan = pending_by_edit(parents, "D", owners, also=("E",))
+        self.assertEqual(list(plan), ["A"])
+        self.assertEqual(
+            list(plan["A"].items()), [("D", 0), ("E", 0), ("C", 1), ("B", 1), ("A", 2)]
+        )
+        for target in ("unknown", "other"):
+            self.assertFalse(pending_by_edit(parents, "D", owners, also=(target,)))
+        self.assertEqual(
+            pending_by_edit(parents, "D", {"E": "A"}, also=("E",)), {"A": {"E": 0}}
+        )
+        # A shared pending node may have been passed to a new receipt.
+        inherited = dict(B="handoff", handoff="handoff", C="F")
+        plan = pending_by_edit(parents, "D", inherited, also=("E",))
+        self.assertEqual(plan, {"handoff": {"B": 1, "handoff": 6}})
+
     def test_settled_join_reaches_separate_pending_edits_in_one_walk(self):
         parents = {
             "report": ("unit", "band", "removed"),

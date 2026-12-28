@@ -51,63 +51,6 @@ def ids(numbers):
     return "  ".join(map(label, numbers))
 
 
-class Routes:
-    """Pack non-overlapping arcs into vertical lanes, indexed by visible row."""
-
-    def __init__(self, graph, limit):
-        arcs = []
-        for n in graph.timeline:
-            for a, b, reference in [
-                *((p, n, False) for p in graph.parents[n]),
-                *((n, p, True) for p in graph.references[n]),
-            ]:
-                start, end = graph.position[a], graph.position[b]
-                if not reference and end == start + 1:
-                    continue
-                arcs.append((min(start, end), max(start, end), start, end, reference))
-        self.lanes = []
-        self.starts = []
-        for arc in sorted(arcs):
-            lane = next(
-                (
-                    i
-                    for i, segments in enumerate(self.lanes)
-                    if segments[-1][1] < arc[0]
-                ),
-                len(self.lanes),
-            )
-            if lane >= limit:
-                continue  # The menu retains every link.
-            if lane == len(self.lanes):
-                self.lanes.append([])
-                self.starts.append([])
-            self.lanes[lane].append(arc)
-            self.starts[lane].append(arc[0])
-
-    def line(self, index, selected, gap=False):
-        result = []
-        across = False
-        for starts, segments in reversed(list(zip(self.starts, self.lanes))):
-            item = bisect_right(starts, index) - 1
-            lo, hi, source, dest, ref = segments[item]
-            if item < 0 or index > hi or (gap and index == hi):
-                result.append("──" if across else "  ")
-                continue
-            shade = (PURPLE if ref else TEAL) if selected in (source, dest) else DIM
-            if not gap and index in (lo, hi):
-                line = (
-                    ("┬" if index == lo else "┴")
-                    if across
-                    else ("╭" if index == lo else "╰")
-                )
-                line += "▶" if index == dest else "─"
-                across = True
-            else:
-                line = "┼─" if across else ("┊ " if ref else "│ ")
-            result.append(shade + line + RESET)
-        return "".join(result), 2 * len(self.lanes)
-
-
 class Project:
     def __init__(self, panel, current=None):
         self.panel = panel
@@ -138,9 +81,7 @@ class Project:
         self.page = self.start = 0
         self.page_size = 1
         self.trail = deque(maxlen=256)
-        self.link_index = {}
         self.picks = {}
-        self.route_key = None
         self.seen = None
         self.refresh_alternatives()
         self.sync()
@@ -155,8 +96,11 @@ class Project:
         self.route_rows = min(3, max(map(len, self.routes_by_id.values()), default=0))
 
     def sync(self):
-        self.panel.tree()
+        self.panel.sync_graph()
         self.graph = self.panel.graph
+        if self.neighbors and self.neighbors.version != self.panel.graph_seq:
+            self.menu = None
+            self.panel.message = "Connections changed. Open the card again."
         if self.panel.graph_native and self.panel.composer:
             work = self.panel.composer.valid(self.panel.composer.work)
             if work != self.following and not self.modal and not self.panel.focus:
@@ -244,6 +188,13 @@ class Project:
         if (self.browsed or self.picks) and self.node:
             return tuple(dict.fromkeys((self.node, *self.picks)))
 
+    @property
+    def review_picks(self):
+        """Only a deliberate selection of decisions can join a review."""
+        if self.node <= 0 or not self.picks or any(n < 0 for n in self.picks):
+            return ()
+        return tuple(n for n in self.picks if n != self.node)
+
     def open_address(self, cards, *, focus=False):
         """Restore an explicit, one-use preview. Never commit a partial selection."""
         try:
@@ -286,6 +237,9 @@ class Project:
         if not ui.captured:
             self.canvas.hover = None
         self.sync()
+        if self.menu and ui.captured:
+            self.bar = None
+            return self.action_lines(height, width)
         opening = self.open_right
         lines = self.context_preview.workspace(self, max(1, height - 1), width)
         if opening:
@@ -336,14 +290,56 @@ class Project:
 
     @property
     def pointing(self):
+        if self.neighbors:
+            return bool(self.neighbors.hits)
         return bool(
             self.canvas.overview and not self.modal and self.node and self.canvas.points
         )
+
+    @property
+    def neighbors(self):
+        if self.menu and not self.menu.parent:
+            return self.menu.neighbors
+
+    def open_neighbor(self, node):
+        """Only a confirmed hop updates the one-use preview."""
+        local = self.neighbors
+        self.board.refresh()
+        self.parts.refresh(if_changed=True)
+        self.sync()
+        if (
+            not local
+            or local is not self.neighbors
+            or self.panel.graph_seq != local.version
+            or self.node != local.node
+        ):
+            self.menu = None
+            self.panel.message = "Connections changed. Open the card again."
+            return
+        self.trail.append((self.node, None))
+        if node < 0:
+            self.timeline = False
+        self.select(node)
+        self.menu = Actions(self)
 
     def mouse(self, button, x, y, released):
         bar = self.bar
         if released:
             self.drag = None
+            return
+        if local := self.neighbors:
+            item = local.hit(x, y)
+            if button == 35 and item != local.hover:
+                local.hover = item
+                self.panel.repaint()
+            elif button == 0 and item:
+                from bridge import ERRORS
+
+                try:
+                    self.open_neighbor(item[2])
+                except ERRORS:
+                    self.panel.message = "Could not open the card"
+                self.panel.repaint()
             return
         if (
             self.menu
@@ -392,28 +388,6 @@ class Project:
             self.canvas.slide(self, offset, bar.shown)
             self.panel.repaint()
 
-    def link(self):
-        if self.node < 0:
-            item = self.parts.items[self.node]
-            targets = [item["parent"]] + [
-                n for n in item["also"] if self.parts.root(n) in self.graph.position
-            ]
-        else:
-            targets = self.graph.links(self.number)
-        if self.timeline:
-            targets = [t for t in targets if t > 0]
-        else:
-            if self.node < 0:
-                targets.extend(self.graph.derived.get(self.node, ()))
-            targets.extend(
-                n
-                for n, v in self.parts.items.items()
-                if v["root"] in self.graph.position
-                and (v["parent"] == self.node or self.node in v["also"])
-            )
-        if targets:
-            return targets[self.link_index.get(self.node, 0) % len(targets)]
-
     def undo(self):
         self.board.undo_clear()
         self.parts.refresh()
@@ -440,7 +414,6 @@ class Project:
                     ui.composer.work = ()
                     ui.composer.full = False
                 self.trail.clear()
-                self.link_index.clear()
                 self.start = 0
                 ui.message = "Cleared this thread"
             else:
@@ -449,9 +422,18 @@ class Project:
         if ui.editing:
             ui.editor(key)
             return
+        menu = self.menu
         self.sync()
+        if menu and not self.menu:
+            return
         graph, n = self.graph, self.number
         if self.menu:
+            if local := self.neighbors:
+                if local.move(key):
+                    return
+                if key == ENTER and local.current:
+                    self.open_neighbor(local.current[2])
+                    return
             command = self.menu.choose(key)
             if command:
                 self.menu = None
@@ -553,8 +535,6 @@ class Project:
                 action.target,
                 action.target_revision,
             )
-            self.link_index.pop(action.source, None)
-            self.link_index.pop(action.target, None)
             ui.message = f"Removed link {tag(action.source)} ↔ {tag(action.target)}"
         elif action == "trials":
             from trial_view import Alternatives
@@ -630,14 +610,6 @@ class Project:
                 )
         elif action == "next_key":
             self.jump_key(True)
-        elif action == "link":
-            target = self.link()
-            if target:
-                self.trail.append((self.node, None))
-                self.link_index[self.node] = self.link_index.get(self.node, 0) + 1
-                self.select(target)
-            else:
-                ui.message = "No links for this decision"
         elif action == "return":
             while self.trail:
                 previous, preview = self.trail.pop()
@@ -699,10 +671,6 @@ class Project:
         capacity = max(1, (height + stride - 1) // stride)
         self.start = max(0, min(self.start, selected, len(graph.timeline) - capacity))
         self.start = max(self.start, selected - capacity + 1)
-        limit = max(0, min(8, (width - 30) // 3))
-        if self.route_key != (self.seen, limit):
-            self.routes = Routes(graph, limit)
-            self.route_key = (self.seen, limit)
         result = []
         for i in range(self.start, min(self.start + capacity, len(graph.timeline))):
             number = graph.timeline[i]
@@ -710,12 +678,11 @@ class Project:
             active = number == self.number
             key = is_key(row)
             state = self.panel.card_status(number)
-            arc, used = self.routes.line(i, selected)
             mark = "★" if key else "●" if active else "◇"
             tone = GOLD if key else TEAL if active else DIM
             base = SELECTED if active else DIM if processed(row) else TEXT
-            start = ("› " if active else "  ") + arc + tone + mark + " " + RESET
-            available = width - used - 4
+            start = ("› " if active else "  ") + tone + mark + " " + RESET
+            available = width - 4
             label = f"{tag(number)}  {self.panel.card_text(number)}"
             extras = graph.references[number] or [
                 p
@@ -738,18 +705,7 @@ class Project:
                 + cell((BG if active else "") + shade, badge, len(badge))
             )
             if stride == 2 and i + 1 < len(graph.timeline):
-                arc, used = self.routes.line(i, selected, True)
-                following = graph.timeline[i + 1]
-                direct = number in graph.parents[following]
-                result.append(
-                    "  "
-                    + arc
-                    + cell(
-                        TEAL if direct else RULE,
-                        "▼" if direct else " ",
-                        width - used - 2,
-                    )
-                )
+                result.append(" " * width)
         return result[:height]
 
     def detail(self, height, width):
@@ -940,6 +896,34 @@ class Project:
             return f" ↑↓  Enter {action}  Esc"
         return f"Enter {action}" if width >= len(action) + 6 else "↑↓ Enter Esc"
 
+    def action_lines(self, height, width):
+        ui = self.panel
+        local = self.neighbors
+        head = []
+        if height >= 6:
+            title = "  Project graph" + ("   /   Connections" if local else "")
+            work = ""
+            if ui.composer and ui.composer.caption:
+                work = (
+                    ("Working · " if ui.bridge.native else "Chat only · ")
+                    + ui.composer.caption
+                    + "  "
+                )
+            head.append(cell(ACCENT, pair(title, work, width), width))
+        room = max(0, height - len(head) - 1)
+        if local:
+            body = local.render(self, self.menu, room, width, len(head))
+            hint = local.hints(width)
+        else:
+            body = self.menu.render(room, width)
+            hint = self.hints(width, "↑↓ Choose", "Select", "Back")
+        footer = (
+            cell(REVIEW, "  " + ui.message, width)
+            if ui.message
+            else cell(ACCENT, hint, width)
+        )
+        return head + body + [footer]
+
     def render(self, height, width):
         ui = self.panel
         ui.caret = None
@@ -947,6 +931,8 @@ class Project:
         self.sync()
         if ui.dialog:
             return ui.dialog.render(ui, height, width)
+        if self.menu:
+            return self.action_lines(height, width)
         if self.reading:
             return self.read_all(height, width)
         graph = self.graph
@@ -975,29 +961,19 @@ class Project:
         )
         status = (summary + "    " if width >= 85 else "") + state + "  "
         line(ACCENT, pair(heading, status, width))
-        if height >= 17 and size and not overview and not (self.menu and width < 76):
-            if self.timeline:
-                line(
-                    DIM,
-                    pair(
-                        "  PATH   │ Dependency    ┊ Reference",
-                        "Oldest → newest  ",
-                        width,
+        if height >= 17 and size and not overview:
+            line(
+                DIM,
+                pair(
+                    (
+                        "  Oldest to newest"
+                        if self.timeline
+                        else "  ★ Key    + Material    ↳ Discussion"
                     ),
-                )
-            else:
-                line(
-                    DIM,
-                    pair(
-                        (
-                            "  ★ Key    ━▶ Dependency    ╌▷ Derived from    ┄┄ Related    + Material    ↳ Discussion"
-                            if width >= 92
-                            else "  ★ Key   ━▶ Dependency   ╌▷ Derived from   ┄┄ Related"
-                        ),
-                        "○ Open   ✓ Processed  ",
-                        width,
-                    ),
-                )
+                    "○ Open   ✓ Processed  ",
+                    width,
+                ),
+            )
         line(RULE, "─" * width)
         footer = []
         if self.clear_seq is not None:
@@ -1014,8 +990,6 @@ class Project:
                 ),
                 (ACCENT, self.hints(width, "↑↓ Choose", "Select", "Cancel")),
             ]
-        elif self.menu:
-            footer.append((ACCENT, self.hints(width, "↑↓ Choose", "Select", "Back")))
         elif ui.editing:
             editor, cursor = ui.editor_lines(max(3, height - 3), width - 4)
             footer = [(style, "  " + s) for style, s in editor]
@@ -1033,11 +1007,13 @@ class Project:
                 ui.caret = (height - len(footer) + cursor[0], cursor[1] + 2)
             affected = ui.affected(ui.editing["id"]) if ui.action == "Edit" else ()
             if ui.edit_tip is not None and height >= 10:
+                paths = "paths" if ui.edit_also else "path"
+                names = " + ".join(map(tag, (ui.edit_tip, *ui.edit_also)))
                 footer.insert(
                     0,
                     (
                         REVIEW,
-                        f"  Edit {tag(ui.target)}   Review path to {tag(ui.edit_tip)}",
+                        f"  Edit {tag(ui.target)}   Review {paths} to {names}",
                     ),
                 )
             elif affected and height >= 10:
@@ -1111,7 +1087,6 @@ class Project:
         if (
             ui.board.organize
             and size
-            and not self.menu
             and height >= 13
             and not ui.editing
             and self.clear_seq is None
@@ -1128,7 +1103,7 @@ class Project:
                     + ui.composer.caption,
                 ),
             )
-        if self.picks and height >= 13 and not ui.editing and not self.menu:
+        if self.picks and height >= 13 and not ui.editing:
             selected = "  ".join(label(n) for n in self.picks)
             footer.insert(
                 0,
@@ -1144,11 +1119,7 @@ class Project:
             and ui.composer
             and self.board.enabled
             and not (
-                self.menu
-                or self.inspect
-                or self.help
-                or ui.editing
-                or self.clear_seq is not None
+                self.inspect or self.help or ui.editing or self.clear_seq is not None
             )
         )
         available = height - len(out) - len(footer) - 1
@@ -1157,7 +1128,6 @@ class Project:
         browsing = size and not (
             self.timeline
             or self.inspect
-            or self.menu
             or self.help
             or ui.editing
             or self.clear_seq is not None
@@ -1188,53 +1158,33 @@ class Project:
             out = []
             footer = footer[-height:]
         room = height - len(out) - len(footer) - 1
-        if not self.menu and not self.inspect and not self.help:
+        if not self.inspect and not self.help:
             self.visible_rows = max(
                 1, room // (2 if self.timeline else 3 if self.canvas.compact else 5)
             )
         if overview and room > 0:
             out.extend(self.context_preview.overview(self, room, width, len(out)))
-        elif self.menu and room > 0:
-            if width < 76:
-                out.extend(self.menu.render(room, width))
-            else:
-                right = min(53, max(44, width * 2 // 5))
-                left = width - right - 3
-                drawing = (
-                    self.path(room, left)
-                    if self.timeline
-                    else self.menu.canvas.arrange(self, room, left)
-                )
-                choices = self.menu.render(room, right)
-                for i, entry in enumerate(choices):
-                    strip = drawing[i] if i < len(drawing) else " " * left
-                    out.append(strip + RULE + "  │" + RESET + entry)
         elif self.help and room > 0:
             for entry in (
                 "PROJECT GRAPH",
-                "Arrow keys move between cards. Enter opens actions. Esc goes back.",
-                "Choose Zoom out for symbols. Hover to read, click to select.",
-                "Drag the bar below a wide map or scroll horizontally to pan.",
+                "Arrows move. Enter opens actions and connections. Esc goes back.",
+                "Use ← and → to choose a side. Press again for the next group.",
+                "Choose a card with ↑ or ↓. Enter centers it. Esc returns to the map.",
+                "Zoom out shows one symbol per card. Hover to read, click to select.",
                 (
-                    "Work from here sets chat and /goal context. Ask once keeps it unchanged."
+                    "Work from here sets the context for chat and /goal."
                     if ui.bridge and ui.bridge.native
-                    else "Work from here adds context to chat. Ask once keeps the selection unchanged."
+                    else "Work from here adds context to chat."
                 ),
-                "Inputs sit left, results right. A join follows its deepest input.",
-                "Solid arrows add context. Dashed arrows show origins.",
-                "Related links appear automatically. Remove one under More actions.",
                 (
                     "Select a card, press Esc, then type in Codex. Sending the prompt commits the preview."
                     if ui.workspace
                     else "Preview follows the cursor. Only Work from here changes the working position."
                 ),
-                "History counts estimate indexed replies. User input and tools stay.",
                 "Edit decision sends a correction. Accept locally sends nothing.",
-                "More actions adds notes, selects cards and changes key marks.",
-                "Explore project changes views and follows links.",
-                "",
+                "More actions includes Ask once, notes and multi-selection.",
+                "Explore project opens details, other views and previous cards.",
                 "Ctrl+T opens the project transcript. Scroll with ↑↓ or PgUp/PgDn.",
-                "Branches share the current conversation and working directory.",
                 "Press any key to return.",
             )[:room]:
                 line(TEAL if entry.isupper() else TEXT, "  " + entry)

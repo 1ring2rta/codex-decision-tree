@@ -77,6 +77,161 @@ class Focused(ReviewProject):
         path = self.board.edit_path(before, tip)
         return launch(self, path, "Use a weekly schedule")
 
+    def pair(self):
+        # D04 and D08 share D02. D05 uses the same edit but is deferred.
+        self.add_choice("Choose an interval", 2)
+        self.add_choice("Publish intervals", 7)
+        return self.board.edit_path(self.board.impact(self.board.rows[1]), 4, also=(8,))
+
+    def test_shared_edit_has_one_receipt_and_one_copy_of_every_shared_input(self):
+        path = self.pair()
+        self.assertEqual(path.nodes, (4, 8, 2, 7))
+        self.assertEqual(path.outside, 1)
+        self.seed(
+            dict(quote="Show both intervals.", nodes=[4, 5, 8]),
+            dict(quote="Private delivery rule.", nodes=[5]),
+        )
+        self.save("both.py", "both", (4, 8))
+        self.save("mixed.py", "mixed", (4, 5))
+        self.c.use((6,))
+        event, continuity, plan = launch(self, path, "Use a daily schedule.")
+        self.assertEqual(event["review_targets"], [4, 8])
+        self.assertNotIn("review_path", event)
+        self.assertNotIn("read_only_targets", event)
+        self.assertEqual(plan["work"], ["D04", "D08", "D01"])
+        self.assertEqual([r["id"] for r in event["review"]], list(path.nodes))
+        self.assertEqual((event["review_count"], event["outside_count"]), (4, 1))
+        self.assertEqual(sum(r["id"] == "D02" for r in plan["choices"]), 1)
+        self.assertEqual(plan["user_intent"][0]["nodes"], ["D04", "D08"])
+        self.assertEqual(continuity["user_intent"], plan["user_intent"])
+        records = self.call(review_id=event["review_id"])
+        self.assertEqual([r["id"] for r in records["records"]], [1, 2, 4, 7, 8])
+        files = self.call(patch_cursor=records["patch_cursor"])
+        quotes = self.call(intent_cursor=records["intent_cursor"])
+        data = str((plan, event, continuity, files, quotes, records))
+        self.assertIn("both.py", data)
+        for other in ("mixed.py", "Private", "Independent work"):
+            self.assertNotIn(other, data)
+        seq = self.board.seq
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(4), self.keep(8), self.keep(5))
+        self.assertEqual(seq, self.board.seq)
+        self.call(
+            dict(id=1, revision=2, decision="Use a daily schedule."), self.keep(2)
+        )
+        self.call(self.keep(4), self.keep(7), self.keep(8))
+        self.assertFalse(self.call(review_cursor="current")["open_reviews"])
+        self.finish()
+        self.assertEqual(self.board.reviews.sources, {5: 1})
+        self.assertEqual(self.c.work, (6,))
+
+    def test_joined_review_recomputes_each_live_branch_after_compaction(self):
+        self.portable()
+        path = self.pair()
+        self.seed(
+            dict(quote="Explain the score.", nodes=[2]),
+            dict(quote="Label intervals.", nodes=[7]),
+        )
+        self.save("interval.py", "first", (7,))
+        self.c.use((6,))
+        event, _, _ = launch(self, path, "New input")
+        receipt = event["review_id"]
+        first = self.call(review_id=receipt)
+        # Leaving D08 connected only to D02 removes D07 from this turn.
+        self.call(self.keep(8, depends_on=[2]))
+        self.c.observed_compaction()
+        current = self.call(review_cursor="current")
+        (item,) = current["open_reviews"]
+        self.assertEqual(item["review_targets"], [4, 8])
+        self.assertEqual(item["read_only_targets"], [8])
+        self.assertEqual(item["review_count"], 3)
+        self.assertEqual(current["decision_context"]["work"], ["D04", "D08", "D01"])
+        self.assertNotIn("Label intervals", str(current))
+        self.assertIn("Explain the score", str(current))
+        page = self.call(review_id=receipt)
+        self.assertEqual([r["id"] for r in page["records"]], [1, 2, 4])
+        self.assertNotIn("patch_cursor", page)
+        with self.assertRaises(ValueError):
+            self.call(patch_cursor=first["patch_cursor"])
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(7))
+        self.call(dict(id=1, revision=2, decision="New input"), self.keep(2))
+        self.call(self.keep(4))
+        self.finish()
+        self.assertEqual(self.board.reviews.sources, {5: 1, 7: 1})
+        self.assertEqual(self.c.work, (6,))
+
+    def test_review_one_change_across_a_pending_and_a_read_only_result(self):
+        self.pair()
+        self.board.record(
+            dict(decisions=[dict(choice("Export only"), id=3, revision=1)]),
+            turn="other",
+        )
+        self.board.correct(self.board.rows[1], "Change split")
+        (path,) = self.board.path_reviews(4, also=(8,))
+        self.assertEqual(path.nodes, (8, 2, 7, 1))
+        self.assertEqual(path.references, (4,))
+        self.assertEqual(path.outside, 1)
+        first = self.board.rows[4].copy()
+        event, _, context = launch(self, path)
+        self.assertEqual(event["read_only_targets"], [4])
+        self.assertEqual(context["work"], ["D04", "D08", "D01"])
+        self.assertNotIn("Compare", str(context))
+        self.assertEqual(
+            [r["id"] for r in self.call(review_id=path.receipt)["records"]],
+            [1, 2, 7, 8],
+        )
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(4))
+        with self.assertRaises(ValueError):
+            self.call(review_id=self.board.rows[3]["review_span"][0])
+        self.call(dict(id=1, revision=2, decision="Change split"), self.keep(2))
+        self.call(self.keep(7), self.keep(8))
+        self.finish()
+        self.assertEqual(self.board.rows[4], first)
+        self.assertEqual(self.board.reviews.sources, {4: 3, 5: 1})
+
+    def test_stale_secondary_result_and_unrelated_cards_cannot_widen_the_edit(self):
+        path = self.pair()
+        board = self.board
+        for also in [(4,), (6,), (7, 99), (-1,)]:
+            self.assertFalse(list(board.editable_inputs(4, also=also)))
+        self.assertEqual(list(board.editable_inputs(4, also=(8,))), [2, 1])
+        with self.assertRaisesRegex(ValueError, "Inputs changed"):
+            board.edit_path(board.impact(board.rows[3]), 4, also=(8,))
+        board.record(dict(decisions=[dict(id=8, revision=1, depends_on=[])]))
+        with self.assertRaisesRegex(ValueError, "Inputs changed"):
+            self.b.correct(board.rows[1], "Fail", path=path)
+        self.assertFalse(board.rows[1].get("correction"))
+        self.assertFalse(self.b.writer.write.called)
+
+    def test_joint_answers_need_both_paths_for_recall_and_expire_together(self):
+        path = self.pair()
+        launch(self, path, "New split")
+        self.call(dict(id=1, revision=2, decision="New split"), self.keep(2))
+        self.call(self.keep(4), self.keep(7), self.keep(8))
+        self.c.project("review", 128000)
+        self.c.reply = "Report and intervals checked."
+        self.finish()
+        for nodes in [(1,), (5,), (4,), (8,), (8, 4)]:
+            view = Composer(self.board)
+            view.use(nodes)
+            recent = view.project("next", 128000, assistant_turns=["review"])
+            compact = view.project("next", 128000, 1)
+            self.assertEqual("review" in recent["omit"], nodes in ((1,), (5,)))
+            self.assertEqual(
+                "review" in compact.get("reply_nodes", {}), len(nodes) == 2
+            )
+        self.assertEqual(compact["reply_nodes"]["review"], ["D04", "D08"])
+        self.board.record(
+            dict(decisions=[dict(choice("Replace output"), id=8, revision=3)])
+        )
+        view = Composer(self.board)
+        view.use((4,))
+        self.assertIn(
+            "review", view.project("next", 128000, assistant_turns=["review"])["omit"]
+        )
+
     def test_scope_applies_to_the_first_edit_request(self):
         self.seed(
             dict(quote="Always include the date.", nodes=[2, 5]),

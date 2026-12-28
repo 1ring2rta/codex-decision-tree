@@ -1,56 +1,74 @@
 """Route unfinished reviews without changing decision edges or receipt history."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 
 from context_selector import dependency_order
 
 
 @dataclass(frozen=True, slots=True)
-class EditPath:
-    """A preview lists downstream checks only. The edit has no receipt yet."""
+class PathTargets:
+    """The current card and any results explicitly joined for this action."""
 
     source: int
     tip: int
     nodes: tuple[int, ...]
     outside: int
+    also: tuple[int, ...] = field(default=(), kw_only=True)
+
+    @property
+    def targets(self):
+        return (self.tip, *self.also)
+
+    @property
+    def references(self):
+        return tuple(n for n in self.targets if n not in self.nodes)
 
     @property
     def read_only_tip(self):
         return self.tip not in self.nodes
 
+
+@dataclass(frozen=True, slots=True)
+class EditPath(PathTargets):
+    """A preview lists downstream checks only. The edit has no receipt yet."""
+
     def matches(self, path):
         return (
             path is not None
             and self.source == path.source
-            and self.tip == path.tip
+            and self.targets == path.targets
             and self.nodes == tuple(n for n in path.nodes if n != self.source)
             and self.outside == path.outside
         )
 
 
 @dataclass(frozen=True, slots=True)
-class ReviewPath:
+class ReviewPath(PathTargets):
     """One turn's upper bound. The durable review keeps every branch."""
 
-    source: int
     receipt: int
-    tip: int
-    nodes: tuple[int, ...]
     depths: tuple[int, ...]
     revisions: tuple[int, ...]
-    outside: int
 
-    @property
-    def read_only_tip(self):
-        return self.tip != self.nodes[0]
+    def describe(self, pending):
+        """Keep the single-result wire format for the existing adapters."""
+        if self.also:
+            data = dict(review_targets=list(self.targets))
+            if refs := [n for n in self.targets if n not in pending]:
+                data["read_only_targets"] = refs
+        else:
+            data = dict(review_path=self.tip)
+            if self.tip not in pending:
+                data["read_only_tip"] = True
+        return data
 
     def distances(self):
         return dict(zip(self.nodes, self.depths))
 
     def members(self, parents):
         """Keep the original edit but drop inputs disconnected since preview."""
-        live = set(dependency_order(parents, (self.tip,)))
+        live = set(dependency_order(parents, self.targets))
         return (n for n in self.nodes if n == self.source or n in live)
 
     def pending(self, board, parents):

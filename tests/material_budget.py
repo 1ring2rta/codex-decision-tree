@@ -155,7 +155,7 @@ def material_budget():
     tui.start("resume", thread.name)
     tui.wait_for("Working · C25")
     focus_graph()
-    tui.choose("Ask once")
+    tui.choose("More actions", "Ask once")
     tui.wait_for("Ask · C25")
     request, first, cards, answer = check_pages(QUESTION, "C25")
     assert json.dumps(request["input"]).count(NOTES["C25"]) == 1

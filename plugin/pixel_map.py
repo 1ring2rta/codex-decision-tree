@@ -154,7 +154,7 @@ class PixelMap:
         """Keep the ordinary neighbors and trace only actual review dependencies."""
         focus = view.canvas.hover or view.node
         yield from self.edges.get(focus, ())
-        nodes = view.canvas.review_nodes
+        nodes = view.canvas.review_trace
         for n in sorted(nodes):
             if n == focus:
                 continue
@@ -173,16 +173,22 @@ class PixelMap:
         for _, _, path, _ in self.highlighted(view):
             for p in path:
                 points.extend(zip(p[::2], p[1::2]))
+        return self.box(points)
+
+    def box(self, points, step=1):
+        """Align horizontal cuts with the client's physical cell boundaries."""
         x, y = zip(*points)
         cw, ch = self.cell
         margin = 2.1 * self.radius + 2 * self.scale
-        left = max(0, floor((min(x) - margin) / cw))
+        left = max(0, floor((min(x) - margin) / (cw * step)) * step)
         top = max(0, floor((min(y) - margin) / ch))
-        end = min(round(self.size[0] / cw), ceil((max(x) + margin) / cw))
+        end = min(
+            round(self.size[0] / cw), ceil((max(x) + margin) / (cw * step)) * step
+        )
         bottom = min(round(self.size[1] / ch), ceil((max(y) + margin) / ch))
         return left, top, end - left, bottom - top
 
-    def render(self, view, *, layer="full", box=None):
+    def render(self, view, *, layer="full", box=None, background=None):
         focus = view.canvas.hover or view.node
         if layer == "base":
             focus = None
@@ -193,21 +199,21 @@ class PixelMap:
         else:
             left, top, cols, rows = box
             cw, ch = self.cell
-            surface = Surface(round(cols * cw), round(rows * ch))
+            surface = Surface(round(cols * cw), round(rows * ch), background)
         with surface as image:
             if box is not None:
                 image.c.translate(image.ctx, -left * cw, -top * ch)
             # A narrow dark border keeps the highlighted path visible at crossings.
-            paths = list(self.highlighted(view)) if focus is not None else ()
+            paths = list(self.highlighted(view)) if layer == "full" else ()
             for a, b, path, lineage in paths:
                 image.stroke(path, PAPER, 4.7 * s)
             for a, b, path, lineage in paths:
                 ink = ORIGIN if lineage else OUTGOING if a == focus else INCOMING
                 peer = a if b == focus else b
-                if not lineage or peer not in accents:
+                if focus in (a, b) and (not lineage or peer not in accents):
                     accents[peer] = ink
                 image.stroke(path, ink, 2.25 * s, self.dash(lineage))
-            if focus is not None:
+            if layer == "full":
                 accents.update(dict.fromkeys(view.canvas.review_nodes, INCOMING))
 
             # The dots cover any crossing wires. Cache them as a transparent

@@ -660,6 +660,8 @@ class ContextPreview:
                 summary = f"{now} to review · {path.outside} for later"
                 if len(summary) > width:
                     summary = f"{now} now · {path.outside} later"
+                if path.also and height > len(out) + 1:
+                    line(TEAL, f"{len(path.targets)} results · {label(path.source)}")
                 line(TEAL, summary)
             for style, name, ids in self.relations(view, width, n):
                 line(style, name, ids)

@@ -4,8 +4,8 @@ import re
 import unicodedata
 from board import clean, processed
 from bridge import ERRORS
-from graph import CARD, Graph, tag, is_key
-from compose import Composer
+from graph import Graph, card_address, tag, is_key
+from compose import MAX_WORK, Composer
 from components import Components, label as card_label
 
 from keys import (
@@ -138,6 +138,7 @@ class Panel:
         self.cache_key = None
         self.editing = None
         self.edit_tip = None
+        self.edit_also = ()
         self.options = None
         self.caret = None
         self.message = ""
@@ -181,7 +182,7 @@ class Panel:
         from project import Project
 
         self.parts.refresh()
-        rows = self.tree()
+        rows = self.tree() if self.focus or not self.graph_native else ()
         current = rows[self.index][0] if self.focus and rows else self.last_node
         if current is None and self.composer and self.composer.caption:
             current = self.composer.valid(self.composer.work)[0]
@@ -227,7 +228,7 @@ class Panel:
                     self.open_project()
                 if not arg:
                     self.focus = True
-                elif self.workspace and CARD.fullmatch(arg):
+                elif self.workspace and card_address(arg, MAX_WORK):
                     self.parts.refresh()
                     self.project.sync()
                     return self.project.open_address(arg, focus=True)
@@ -242,13 +243,10 @@ class Panel:
         except ERRORS:
             self.notice("Cannot open decisions")
 
-    def tree(self):
+    def sync_graph(self):
+        """The map and inspector share the graph without building sidebar rows."""
         version = (self.board.seq, self.parts.version if self.parts else None)
-        changed = self.graph_seq != version
-        previous = None
-        if changed:
-            if self.cache_key is not None and self.cached_rows:
-                previous = self.cached_rows[self.index][0]
+        if self.graph_seq != version:
             self.graph = Graph(
                 self.board.rows,
                 self.parts.items if self.parts else None,
@@ -264,13 +262,16 @@ class Panel:
                 and n not in self.held
             }
             self.review_count = sum(self.candidates.values())
+
+    def tree(self):
+        self.sync_graph()
         self.in_graph = (
             (self.in_graph or self.graph.linked)
             if self.graph_mode is None
             else self.graph_mode
         )
         key = (
-            self.board.seq,
+            self.graph_seq,
             self.in_graph,
             self.history,
             frozenset(self.opened),
@@ -278,6 +279,13 @@ class Panel:
         )
         if self.cache_key != key:
             if self.in_graph:
+                previous = None
+                if (
+                    self.cache_key
+                    and self.cache_key[0] != self.graph_seq
+                    and self.cached_rows
+                ):
+                    previous = self.cached_rows[self.index][0]
                 self.cached_rows = list(self.graph_rows())
                 self.positions = {n: i for i, (n, _) in enumerate(self.cached_rows)}
                 self.count = len(self.graph.parents)
@@ -442,13 +450,14 @@ class Panel:
             parts.append(f"{quotes} constraint{'s' if quotes > 1 else ''} to review")
         return "   ".join(parts)
 
-    def begin(self, row, action="Edit", node=None, *, edit_tip=None):
+    def begin(self, row, action="Edit", node=None, *, edit_tip=None, edit_also=()):
         if not self.board.enabled:
             raise ValueError("Use /decisions on to edit this thread")
         if action in ("Edit", "Trial"):
             self.board.check_review_workspace(row["id"])
         self.editing = row
         self.edit_tip = edit_tip
+        self.edit_also = edit_also
         self.target = node or row["id"]
         self.also = []
         if action == "Ask" and self.project:
@@ -467,6 +476,7 @@ class Panel:
         self.message = "Edit sent"
         self.editing = self.dialog = None
         self.edit_tip = None
+        self.edit_also = ()
         self.text = ""
 
     def confirm_edit(self):
@@ -484,6 +494,7 @@ class Panel:
                 self.dialog = Alternatives(self, self.editing)
             self.editing = self.options = None
             self.edit_tip = None
+            self.edit_also = ()
             self.text = ""
         elif self.options:
             choice = self.options.choose(key)
@@ -510,9 +521,11 @@ class Panel:
                 text = clean(self.text, 1200)
                 self.board.refresh()
                 before = self.board.impact(self.editing)
-                self.tree()
+                self.sync_graph()
                 if self.edit_tip is not None:
-                    path = self.board.edit_path(before, self.edit_tip)
+                    path = self.board.edit_path(
+                        before, self.edit_tip, also=self.edit_also
+                    )
                     self.dialog = Impact(self, before, text, path=path)
                 elif self.confirm_edit():
                     self.dialog = Impact(self, before, text)

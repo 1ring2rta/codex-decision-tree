@@ -29,6 +29,15 @@ def card_ids(text, limit):
     return tuple(int(ref[1:]) * (1 if ref[0] == "D" else -1) for ref in refs)
 
 
+def card_address(text, limit):
+    """Match the same complete address in the chat editor and the launcher."""
+    try:
+        card_ids(text, limit)
+    except ValueError:
+        return False
+    return True
+
+
 def tag(number):
     return f"D{number:02}"
 
@@ -298,8 +307,6 @@ class Graph:
         self.review_sources = reviews.sources if reviews else unfinished_reviews(rows)
         self.parents = {}
         self.children = {}
-        self.branches = {None: []}
-        self.primary = {}
         self.references = {}
         self.backlinks = {}
         self.origins = {}
@@ -327,11 +334,6 @@ class Graph:
                 if p in rows and not rows[p].get("retired")
             ]
             self.parents[number] = parents
-            # The compact sidebar uses a forest. Back edges remain links
-            # and participate in impact analysis, never recursive nesting.
-            root = next((p for p in parents if p < number), None)
-            self.primary[number] = root
-            self.branches.setdefault(root, []).append(number)
             refs = [
                 p
                 for p in related_links(rows, row)
@@ -354,6 +356,21 @@ class Graph:
             self.path_parents[n] = list(dict.fromkeys([*deps, *work]))
             for p in self.path_parents[n]:
                 self.path_children.setdefault(p, []).append(n)
+
+    @cached_property
+    def primary(self):
+        """Keep back edges out of the compact sidebar's nesting."""
+        return {
+            n: next((p for p in parents if p < n), None)
+            for n, parents in self.parents.items()
+        }
+
+    @cached_property
+    def branches(self):
+        branches = {None: []}
+        for n, parent in self.primary.items():
+            branches.setdefault(parent, []).append(n)
+        return branches
 
     def affected(self, number):
         """Breadth-first, counting each decision only once across diamonds."""

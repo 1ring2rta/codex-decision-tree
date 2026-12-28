@@ -58,7 +58,7 @@ def ask(other, question, *keys):
     else:
         tui.key("Home", "Up", "Up", "Up")
     tui.wait_for("┏◇ D02")
-    tui.choose("Ask once")
+    tui.choose("More actions", "Ask once")
     tui.wait_for(f"Ask · D02 + {other}")
     reply = f"Local response {len(tui.requests)+1}"
     tui.send(question)

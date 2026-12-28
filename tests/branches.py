@@ -101,7 +101,7 @@ def run():
     assert "decision_context" not in page and RULE not in str(page)
     assert saved(thread) == [1]
     focus_graph("Home")
-    tui.choose("Branches from here", "D05")
+    tui.hop("D05", "Right", "Right")
     tui.wait_for("┏★ D05")
     back_to_chat()
     tui.wait_for("Next input · D05")

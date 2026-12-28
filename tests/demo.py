@@ -19,7 +19,7 @@ import terminal as tui
 from terminal import key, screen, send, tmux, wait_for
 
 
-def walkthrough(root, *, large, targeted=False):
+def walkthrough(root, *, large, targeted=False, joined=False):
     binary = Path(__file__).resolve().parents[1] / "bin/codex-decision-tree"
     project = root / "original"
     project.mkdir()
@@ -68,7 +68,9 @@ def walkthrough(root, *, large, targeted=False):
                 for i, p in db.execute("SELECT id, payload FROM events ORDER BY seq")
             }
 
-    if targeted:
+    if joined:
+        joined_tour(records)
+    elif targeted:
         input_tour(records, thread)
     elif large:
         map_tour(records)
@@ -209,7 +211,7 @@ def input_tour(records, thread):
     send("/decision D52")
     wait_for("↑↓←→ Move")
     tui.choose("Zoom out")
-    wait_for("Text map")
+    wait_for("Nodes only")
     tui.choose("Pixel map")
     wait_for("Esc back")
     assert "Save PNG" not in screen()
@@ -238,6 +240,32 @@ def input_tour(records, thread):
         if n != 1 and after[n] != before[n] and not after[n].get("needs_review")
     } == {41, *range(43, 53)}
     assert sum(bool(r.get("needs_review")) for r in after.values()) == 98
+
+
+def joined_tour(records):
+    before = records()
+    send("/decision D52+D42")
+    wait_for("↑↓←→ Move")
+    tui.choose("Edit a shared input", "D01", "Split by person")
+    wait_for("Enter review impact")
+    key("Enter")
+    wait_for("12 to review · 97 left for later")
+    assert "D52 + D42" in screen() and records() == before
+    key("Enter")
+    wait_for("97 decisions still need review", 16)
+    assert "93.85% (6,900/7,352)" in screen()
+    assert "21/21 → 0/21" in screen()
+    after = records()
+    assert (
+        not after[1].get("correction")
+        and after[1]["value"]["decision"] == "Split by person"
+    )
+    assert {
+        n
+        for n in after
+        if n != 1 and before[n] != after[n] and not after[n].get("needs_review")
+    } == set(range(41, 53))
+    assert sum(bool(row.get("needs_review")) for row in after.values()) == 97
 
 
 def map_tour(records):
@@ -378,11 +406,16 @@ def map_tour(records):
 
 
 if __name__ == "__main__":
-    for large, targeted in ((False, False), (True, False), (True, True)):
+    for mode in ("small", "map", "targeted", "joined"):
         with TemporaryDirectory(dir="/tmp") as temp:
             tui.root = Path(temp)
             try:
-                walkthrough(tui.root, large=large, targeted=targeted)
+                walkthrough(
+                    tui.root,
+                    large=mode != "small",
+                    targeted=mode == "targeted",
+                    joined=mode == "joined",
+                )
             except BaseException:
                 print(screen())
                 raise

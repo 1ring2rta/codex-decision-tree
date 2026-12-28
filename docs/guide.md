@@ -6,7 +6,7 @@
 
 Start a new project with `bin/codex-decision-tree` or enter `/decisions on` in the regular adapter. Describe the project in the Codex prompt below the graph. Use **↑ / ↓** to recall inputs and **PgUp / PgDn** to scroll the conversation.
 
-Run `/decision` to focus the graph. Use the four arrow keys to preview cards. **Enter** opens actions. **Esc** returns to chat with the preview still visible above the prompt. Sending an ordinary instruction commits your selection. A Codex approval or question takes priority over the graph until you answer.
+Run `/decision` to focus the graph. Use the four arrow keys to preview cards. **Enter** opens the card’s [connections](#connections) and actions. **Esc** returns to chat with the preview still visible above the prompt. Sending an ordinary instruction commits your selection. A Codex approval or question takes priority over the graph until you answer.
 
 For a large project, choose **Enter → Zoom out**. Read one decision at a time on the right. **Enter → Zoom in** brings back the cards. If you know the number, type `/decision D52` in chat to go straight there.
 
@@ -20,16 +20,14 @@ The main agent records a decision only when you left a choice open and another r
     2. Edit decision
     3. Accept locally
     4. Zoom out
-    5. View details
-    6. Ask once
-    7. More actions ›
-    8. Explore project ›
+    5. More actions ›
+    6. Explore project ›
   ─────────────────────────────────────────────
   Chat and /goal will use D01, then follow new decisions.
 ```
 
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
-- **Ask once** saves a question and reply under the card without changing the working position.
+- **More actions → Ask once** saves a question and reply under the card without changing the working position.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
 - **Edit an input** starts from a result. Pick one of its prerequisites and check just the path to that result.
 - **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
@@ -48,11 +46,9 @@ Choosing an option fills the editor. Revise the draft and press **Enter**. A key
 
 ### Find a saved branch
 
-Suppose you stop Codex after it records a chart and a table. When you resume, **Working** still shows the starting card. Run `/decision`, go to that card and choose **Enter → Branches from here**. This option appears when the selection has direct branches.
+After an interruption, **Working** still shows the starting card. Press **Enter** there. The right side includes decisions that came from this card under **Derived**. If a result also depends on this card, it appears once under **Downstream**. Earlier turns can share the same starting point.
 
-The list includes earlier work from the same cards. A shared starting point cannot tell you which decisions came from the interrupted turn. For a joint selection the menu names the cards. All of them must match, including any notes.
-
-Pick the chart to preview its own prerequisites and user constraints. Press **Esc** and send an instruction to use that preview. **Explore project → Return from branch** restores your previous selection. To change the working position immediately, choose **Work from here** on the chart.
+For a joint starting point, choose **Branches from D01 + D02** with your own card numbers. The list matches the whole selection, including notes. **Explore project → Return from branch** restores the previous selection.
 
 ### Open a card from the shell
 
@@ -121,15 +117,15 @@ Use `/decisions on` to enable tracking for this thread. When the graph is empty,
 
 You can start midway through a project. For example, you might have asked for equal weight per participant long before enabling the graph. During the first setup, Main can attach that exact instruction to the scoring decision. The adapter checks it against a completed user message in this thread and stores the quote with its original turn. See [how verification works](context-selector.md#user-intent). Clearing the map and turning tracking on again leaves the old quotes out. Use `/decisions undo` to restore a cleared map.
 
-The heavier outline follows your selection. **★** marks a decision that steers the project or constrains many later choices. Cards share screen space for their text. Key cards show the impact when there is room. Select **View details** for the full choice, reasoning and consequences.
+The heavier outline follows your selection. **★** marks a decision that steers the project or constrains many later choices. Cards share screen space for their text. Key cards show the impact when there is room. Select **Explore project → View details** for the full choice, reasoning and consequences.
 
-If an early choice keeps getting left out of a long request, open its actions and choose **Mark as key**. Return to the branch you want to work on and check **Context**. A star gives the choice priority when the branch depends on it. **Remove key mark** clears the star. **Let Main mark key decisions** restores automatic marking.
+If an early choice keeps getting left out of a long request, open its actions and choose **More actions → Mark as key**. Return to the branch you want to work on and check **Context**. A star gives the choice priority when the branch depends on it. **Remove key mark** clears the star. **Let Main mark key decisions** restores automatic marking.
 
 ### Zoom and navigation
 
-With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to trace its direct inputs in teal and downstream decisions in orange. Dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
+With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisions. Circles mark ordinary decisions. Select a node to see direct inputs in teal and downstream decisions in orange. On a **Pixel map**, dashed blue lines show where work started. Read the choice and the matching card numbers on the right. Choose **Enter → Zoom in** to return to the cards. Each view remembers its scroll position while the map is open.
 
-The header says **Pixel map** or **Text map**. Choose **Enter → [Pixel map](#terminal-images)** to check support or enable live images in a VS Code terminal running tmux.
+**Nodes only** keeps the node positions, colors and inspector when the terminal cannot confirm image support. Cards and **Nodes only** leave out connecting lines. Choose **Enter → [Pixel map](#terminal-images)** to check support or enable live images in a VS Code terminal running tmux.
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
@@ -145,26 +141,24 @@ Wide maps without a saved working position open at the right edge with no fixed 
 
 Use **← →** to follow a path and **↑ ↓** to switch branches. At a shortcut, the arrows favor the intervening steps. You can drag the thumb below the map, click the track or scroll horizontally. A regular wheel also works over the track. The preview follows the visible selection while the saved working position stays unchanged.
 
-```text
-  ╭★ D01 Runtime ─── ✓╮     ╭★ D02 Framework ─ ✓╮      ┏◇ D03 Server ━━━━━ ○┓
-  │ Use Python.       │━━━━▶│ Use FastAPI.      │━━━━━▶┃ Use Uvicorn.       ┃
-  ╰───────────────────╯     ╰─ From D01 ────────╯╌╮    ┗━ From D02 ━━━━━━━━━┛
-                                                  ╎    ╭◇ D04 Docs ─────── ○╮
-                                                  ╰╌╌╌▷│ Publish examples.  │
-                                                       ╰─ Derived from D02 ─╯
-```
+### Connections
 
-| Connection | Meaning | Effect on Main |
+Press **Enter** on a card or a symbol. The numbered actions stay in the center. On a narrow screen, move left or right to open one side at a time.
+
+| On the left | On the right | What the connection means |
 | --- | --- | --- |
-| **━▶ Dependency** | A prerequisite points to the choice it affects. | Includes the prerequisite in context and propagates review downstream. |
-| **╌▷ Derived from** | A work card led to a new decision. | Extends the path on the map. The source alone adds no context or review. |
-| **┄┄ Related** | A navigation link connects choices worth comparing. | Leaves the path, context and review unchanged. |
+| Inputs | Downstream | A result needs this input. Main includes it in context. An edit can trigger review downstream. |
+| Derived from | Derived | Work started here. The origin extends the map without adding a prerequisite. |
+| Attached to | Attached | A note or discussion belongs to this card. |
+| | Related | A link for browsing in either direction. It leaves context and review unchanged. |
 
-**Derived from** records the cards behind the request that created a decision, including combined cards and one-time questions. Moving the cursor, changing the next working position, editing a decision or saving a duplicate leaves its origin intact. Full conversation mode has no implicit origin. Notes and discussions share their owner's column. Older entries without recorded origins remain unconnected unless their sources are known. The **Led to** row shows the reverse direction. Use **Explore project → Follow link** to visit a connection.
+Use **← / →** to move between a side and the actions. Press the same outward arrow again to skip to the next group. Use **↑ / ↓** or hover to preview. Press **Enter** on a neighbor or click it to make it the center. The next set of connections opens immediately.
+
+**Esc** returns to the map at the last card you opened. Another **Esc** returns to chat. Both views keep the working position and any cards you selected to combine. **Explore project → Return from link** takes you back one hop.
 
 ### Related decisions
 
-When two choices share a rule or tradeoff, Main can link them in one step. The link is ready to follow from either card under **Enter → Explore project**. It opens no review and changes no dependencies.
+When two choices share a rule or tradeoff, Main can link them in one step. Open either card and find **Related** on the right.
 
 To remove an unwanted connection, open either card and choose **More actions → Remove link to Dxx**. This stays local. Main can suggest the same connection again if either decision or its prerequisites change. The adapter respects earlier dismissals.
 
@@ -206,15 +200,15 @@ While Codex is working, **Enter** sends a follow-up with the current preview. If
 
 On an empty map, the first successful turn with recorded choices establishes a working position. Each successful turn follows new decisions from there. If D03 leads to parallel decisions D05 and D06, the heading changes to **Working · D05 + D06**. A new D07 that depends on both advances the selection to **D07**. If D07 depends only on D05, D06 stays selected alongside D07. The next request uses the updated position, including after resume.
 
-An interrupted turn, **Ask once**, an edit or a review cannot advance you to a new card. If a review retires a working card, you stay on the remaining ones. If all retire, the graph returns to their nearest live prerequisites, even when a restart splits the review across turns. An explicit selection made during a turn wins. Choose **Use full conversation** to leave the selection empty.
+An interrupted turn, **Ask once**, an edit or a review cannot advance you to a new card. If a review retires a working card, you stay on the remaining ones. If all retire, the graph returns to their nearest live prerequisites, even when a restart splits the review across turns. An explicit selection made during a turn wins. Choose **More actions → Use full conversation** to leave the selection empty.
 
 Separate reviews can [join later](context-selector.md#when-reviews-join). If a change to the split also retires a metric under review, a sampling rule from the metric’s branch can reappear in the next request. Choosing your working cards again ends that link.
 
 Ordinary turns can grow the selection to eight cards. If retiring a join restores more than eight branches, you can still advance those branches or combine them. The adapter reports any attempt to grow an oversized selection and keeps the previous position.
 
-For example, selecting D03 in the diagram includes D02 and D01. Selecting D04 alone leaves out D02. Combining D03 and D04 includes both choices and one copy of each prerequisite of D03. The preview in the actions menu shows the context IDs. Cycles terminate. Only solid dependency edges add prerequisites. Dotted references remain available for navigation.
+In the [four-card demo](workspace.svg), D03 depends on D01. D04 started from D01 and has no prerequisites. Selecting D04 alone leaves D01 out. Combining D03 and D04 includes both choices and one copy of D01.
 
-**More actions → Add a note** saves text locally. A file path stays plain text. **Ask once** saves one question and its reply without moving your work. Notes and discussions have C IDs. Decisions have D IDs.
+**More actions → Add a note** saves text locally. A file path stays plain text. **More actions → Ask once** saves one question and its reply without moving your work. Notes and discussions have C IDs. Decisions have D IDs.
 
 Select a C card to include its decision and the notes or questions leading to it. A shared note appears once. **Material 2 in · 5 on request** means Main gets two complete cards and can [read the other five](context-selector.md#notes-and-discussions) in pages. Selecting the decision alone leaves those cards out of the selection.
 
@@ -234,7 +228,7 @@ All cards share one Codex thread, goal and working directory. With a compatible 
 | Work from here | Choose the starting cards for future inputs. A running tool keeps its original selection. |
 | Type in chat | The original user message stays intact. A separate untrusted data item carries current decisions, revisions and prerequisites. |
 | Edit decision | The correction replaces the previous choice. A pending card shows its status and the ID of the edit when both cards are in scope. |
-| Use full conversation | Stop projecting the input. Codex uses its current native history, including any native compaction. |
+| More actions → Use full conversation | Stop projecting the input. Codex uses its current native history, including any native compaction. |
 | Native thread goal | Automatic continuations and `/goal resume` use the saved **Working** cards. A **Next input** preview waits for your next ordinary message. Codex owns the objective, budget, status and command parsing. |
 | Manual or automatic compaction | The next native request rebuilds the selection. Up to three short excerpts return automatically. Main can [compare specific cards or carry results across pages](context-selector.md#comparing-results-across-pages). |
 | `/side` | Codex can carry earlier history into the side conversation. The decision tool and pending selection stay with the main chat. Close the side conversation to use graph commands again. |
@@ -260,7 +254,13 @@ To change an earlier choice from the result you need, select the result and choo
 
 The change applies to the shared decision. All affected branches are flagged, including those outside the preview. For this turn, Main can resolve only the correction and the listed checks. If another edit already owns the result, it stays read-only. Your saved working position stays put. To check every affected branch together, choose **Edit decision** directly on the earlier card.
 
-Editing D01 in the example highlights D02 and D03 for review. **Review impact** shows the previous and proposed choices, direct and indirect dependents, and cards outside this review. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Pending corrections keep their own review. **Esc** returns to the draft. **Enter → Apply & continue** checks the revisions again and sends the edit to Main.
+For two reports, type `/decision D52+D42`. You can also choose **More actions → Select to combine** on one report and move to the other. Choose **Edit a shared input** to see choices that feed every selected result. The preview counts a shared check once. Press **Esc** to return to your draft, or **Enter** to send the edit. **Edit an input** still targets the current card alone.
+
+Already made the change? Choose **Review selected paths**. If several edits affect all the selected results, choose one. A result you already checked stays visible as a reference. Other pending branches keep their place in the original review. A selection can contain up to eight cards. The shared review actions appear only for decisions with a common input or review.
+
+Try this in a fresh `bin/codex-decision-tree --demo map` session. Run `/decision D52+D42` and choose **Edit a shared input → D01 → Split by person**. Press **Enter** to preview 12 checks and **Enter** again to apply. The two reports share D41. The demo leaves 97 other decisions pending.
+
+In the [four-card demo](workspace.svg), editing D01 highlights D02 and D03 for review. **Review impact** shows the previous and proposed choices, direct and indirect dependents, and cards outside this review. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Pending corrections keep their own review. **Esc** returns to the draft. **Enter → Apply & continue** checks the revisions again and sends the edit to Main.
 
 Main receives the previous choice and review IDs, checks the affected implementation and tests within the requested scope, and can keep, revise or retire each flagged decision. **Review changes** on the edited card shows the current result against the previous version, including after resume. Select **Continue review** for unresolved choices or user constraints. Check chat for implementation results and blockers.
 
@@ -363,6 +363,7 @@ Enter commands in an empty chat composer. The ordinary `bin/codex` launcher leav
 | `/decisions on` | Enable tracking and show the graph above the native composer. |
 | `/decision` | Focus the graph and keep chat visible. **Esc** returns focus to chat. |
 | `/decision D52` | Jump to a decision in the enabled upper graph. Use `/decision C01` for a note or discussion. A missing ID leaves the preview intact. |
+| `/decision D52+D42` | Preview both cards with D52 under the cursor. Use up to eight distinct card IDs joined by `+`. An unavailable card leaves the whole preview intact. |
 | `/decisions` | Alias for `/decision`. With tracking dormant, either command opens the read-only map. |
 | `/decisions off` | Return this conversation to the official CLI. Other conversations keep their own settings. |
 | `/decisions clear` | Clear decisions, requirements and withdrawal notices in this thread, even before the first card. Select **Clear this chat’s map** and press **Enter** to confirm. **Esc** cancels. |
@@ -386,7 +387,7 @@ If you edited an earlier prompt in stock Codex, the graph [checks which turns re
 
 With the graph above chat, **↑ / ↓** recall inputs in the Codex editor. **PgUp / PgDn** scroll the conversation. On a Mac keyboard, use **Fn+↑ / Fn+↓**. When Codex shows **Back to bottom**, press **Esc** to return to the latest reply. With `--no-alt-screen`, use **Ctrl+T** to open the Codex transcript, then page through it. Press **Ctrl+T** again to close it.
 
-Chat keeps its native keys even on an empty prompt. Run `/decision` to move focus to the graph. The text cursor disappears and the graph shows **Esc Chat**. Use **↑ ↓ ← →** to move, **Home / End** to jump to the earliest or latest decision and **Enter** to open actions. **Ctrl+T** opens or closes the list of decisions, notes and replies. **?** shows help. In the timeline, **↑ / ↓** follow time and **← / →** move between key decisions.
+Chat keeps its native keys even on an empty prompt. Run `/decision` to move focus to the graph. The text cursor disappears and the graph shows **Esc Chat**. Use **↑ ↓ ← →** to move, **Home / End** to jump to the earliest or latest decision and **Enter** to open [connections](#connections) and actions. **Ctrl+T** opens or closes the list of decisions, notes and replies. **?** shows help. In the timeline, **↑ / ↓** follow time and **← / →** move between key decisions.
 
 In a menu, use **↑ / ↓** to highlight an item, **Enter** to choose it and **Esc** to return. A number opens the matching item directly. For acceptance or a key override, the number highlights the item and **Enter** confirms. Under **More actions**, set the key mark manually or return control to Main. A manual mark takes precedence across revisions and resume.
 
@@ -421,13 +422,13 @@ Use a local interactive session. Piped commands, `exec`, `agents`, explicit remo
 
 ### Terminal images
 
-Open `/decision` and choose **Enter → Zoom out**. Look for **Pixel map** at the top. The graph follows the arrows and pointer in the terminal. The inspector and chat use the terminal font. The map reuses its layout, combines rapid movements and stops drawing when the view is still.
+Open `/decision` and choose **Enter → Zoom out**. Look for **Pixel map** at the top. The graph follows the arrows and pointer in the terminal. The inspector and chat use the terminal font. On a large map through tmux, rapid movements update the markers first. The highlighted paths return as soon as you pause. A stationary map sends no frames.
 
-**VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Text map**, choose **Enter → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
+**VS Code with tmux**. Turn on [terminal.integrated.enableImages](https://code.visualstudio.com/docs/terminal/advanced#_image-support). Attach from one VS Code terminal, with a single pane and the status line at the bottom or off. If the header says **Nodes only**, choose **Enter → Pixel map → Allow live map**. If VS Code does not respond, detach and reattach from a new terminal, then choose **Try live map**.
 
-This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Pixel map → Use text** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
+This option temporarily enables [tmux passthrough](https://man.openbsd.org/tmux.1#allow-passthrough) for the focused map. Any program in the pane can use passthrough during that time. The adapter checks for a reply from the attached terminal before sending images. Opening a menu, pressing **Esc** to return to chat, a failed check or a normal exit restores the previous pane setting. **Enter → Pixel map → Nodes only** turns off the option. To opt in for a single launch, use `CODEX_DECISIONS_TMUX_IMAGES=1 bin/codex-decision-tree`.
 
-The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Pixel map** shows the active protocol or explains why the map uses text.
+The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`, packaged as `libcairo2` on Debian and Ubuntu). **Enter → Pixel map** shows the active protocol or explains why only the nodes are visible.
 
 | Connection | How the overview is drawn |
 | --- | --- |
@@ -436,7 +437,7 @@ The Linux host running the CLI needs the optional Cairo runtime (`libcairo.so.2`
 | iTerm2 or WezTerm | The adapter sends [inline PNGs](https://iterm2.com/documentation-images.html) in bands so an arrow key can update only the bands that changed. |
 | A terminal advertising SIXEL | The map uses SIXEL when the host also supplies cell dimensions. |
 | tmux | Native SIXEL needs one compatible client and whole-cell pixel dimensions. It leaves passthrough unchanged. The VS Code option above also works when tmux reports a cell size of 0×0 or fractional pixel widths. |
-| Other terminals, missing Cairo or oversized images | A text map keeps the same navigation, colors and inspector. **◉** marks your selection. **○** marks a note or discussion. |
+| Other terminals, missing Cairo or oversized images | **Nodes only** keeps the same navigation, colors and inspector. **◉** marks your selection. **○** marks a note or discussion. |
 
 To compare the two views in VS Code, try `bin/codex-decision-tree --demo map` outside tmux. Then run `CODEX_DECISIONS_GRAPHICS=text bin/codex-decision-tree --demo map` to force text for that run. In each demo, open `/decision D52` and choose **Enter → Zoom out**. Both demos use temporary projects.
 

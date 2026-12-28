@@ -224,7 +224,7 @@ def score(directory):
     ).strip()
 
 
-def start_project():
+def start_project(*, work="D04"):
     folder = "case_" + uuid4().hex[:8]
     shutil.copyfile(DATA, tui.repo / "predictions.csv")
     Provider.folder = folder
@@ -232,7 +232,7 @@ def start_project():
     tui.send("/decisions on")
     graph()
     send(SEED, 2)
-    tui.wait_for("Working · D04")
+    tui.wait_for("Working · " + work)
     return tui.repo / folder
 
 

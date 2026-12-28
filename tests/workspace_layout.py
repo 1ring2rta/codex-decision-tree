@@ -11,7 +11,6 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
-from canvas import Paper
 from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
@@ -353,6 +352,109 @@ class WorkspaceLayout(unittest.TestCase):
         ui.key(ENTER)
         self.assertNotIn("Edit an input", [name for _, name, _ in v.menu.picker.rows])
 
+    def test_review_multiple_results_needs_explicit_picks_and_respects_cancel(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        v.sync()
+        ui.focus = True
+        v.select(3)
+        ui.key(ENTER)
+        self.assertNotIn("Edit a shared input", [r[1] for r in v.menu.picker.rows])
+        ui.key(ESC)
+        ui.command("D03+D04")
+        self.assertEqual(v.prompt_selection(), (3, 4))
+        ui.command("D03+D99")
+        self.assertEqual(v.prompt_selection(), (3, 4))
+        self.assertIn("D99 unavailable", ui.message)
+        ui.command("D03+D04")
+        before = v.prompt_selection(), self.composer.work, b.seq
+        ui.key(ENTER)
+        self.choose_action("Edit a shared input")
+        self.assertEqual(v.menu.picker.rows.nodes, [1, 2])
+        self.assertIn("D03 + D04", v.menu.title)
+        ui.key(ENTER)
+        self.assertEqual((ui.target, ui.edit_tip, ui.edit_also), (1, 3, (4,)))
+        self.assertIn("Review paths to D03 + D04", "".join(v.render(20, 80)))
+        ui.key("Change the split")
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.path.nodes, (3, 4, 2))
+        self.assertIn("3 to review", "".join(v.render(20, 80)))
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Change the split")
+        ui.key(ESC)
+        self.assertEqual(before, (v.prompt_selection(), self.composer.work, b.seq))
+        self.assertFalse(ui.bridge.writer)
+        b.correct(b.rows[1], "New split")
+        v.sync()
+        v.act("scale")
+        before = v.prompt_selection(), self.composer.work, b.seq
+        text = self.screen(15, 80)
+        self.assertIn("2 results · D01", text)
+        self.assertIn("4 to review", text)
+        self.assertEqual(v.canvas.review_nodes, {1, 2, 3, 4})
+        ui.key(ENTER)
+        self.choose_action("Review selected paths")
+        self.assertEqual(ui.dialog.path, v.canvas.review)
+        self.assertIn("Enter Review selected paths", "".join(v.render(20, 80)))
+        ui.key(ESC)
+        self.assertEqual(before, (v.prompt_selection(), self.composer.work, b.seq))
+        v.act("unpick_all")
+        self.assertNotIn("2 results", self.screen(15, 80))
+        self.assertEqual(v.canvas.review_nodes, {1, 2, 3})
+        self.assertFalse(ui.bridge.writer)
+
+    def test_two_common_changes_still_require_an_explicit_source(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(decisions=[dict(id=n, revision=1, depends_on=[2, 5]) for n in (3, 4)])
+        )
+        b.correct(b.rows[1], "First change")
+        b.correct(b.rows[5], "Second change")
+        v.sync()
+        ui.focus = True
+        ui.command("D03+D04")
+        v.act("scale")
+        before = b.seq, v.prompt_selection(), self.composer.work
+        self.assertNotIn("to review ·", self.screen(15, 80))
+        self.assertFalse(v.canvas.review_nodes)
+        self.assertFalse(v.canvas.review_trace)
+        ui.key(ENTER)
+        self.choose_action("Review selected paths")
+        self.assertEqual({r[0].source for r in v.menu.picker.rows}, {1, 5})
+        self.choose_action("D05")
+        self.assertEqual(ui.dialog.path.targets, (3, 4))
+        self.assertEqual(ui.dialog.path.nodes, (5,))
+        self.assertEqual(ui.dialog.path.references, (3, 4))
+        lines = "".join(v.render(16, 44))
+        self.assertIn("Review 2 paths", lines)
+        self.assertIn("D03 + D04", lines)
+        self.assertIn("1 to review", lines)
+        ui.key(ESC)
+        self.assertEqual(before, (b.seq, v.prompt_selection(), self.composer.work))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_joined_actions_require_all_cards_and_the_exact_preview(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        ui.focus = True
+        v.sync()
+        v.select(3)
+        note = ui.parts.add(2, b.rows[2], "A note")
+        for extra in [(4, 5), (4, note), (3,)]:
+            v.picks = dict.fromkeys(extra)
+            ui.key(ENTER)
+            self.assertNotIn("Edit a shared input", [r[1] for r in v.menu.picker.rows])
+            ui.key(ESC)
+        v.picks = {4: None}
+        ui.key(ENTER)
+        self.choose_action("Edit a shared input")
+        v.picks.clear()
+        ui.key(ENTER)
+        self.assertIn("Inputs changed", ui.message)
+        self.assertFalse(ui.editing)
+        self.assertFalse(ui.bridge.writer)
+
     def test_zoom_and_hover_never_consume_an_input(self):
         self.fork()
         b, ui, v, c = self.board, self.ui, self.view, self.composer
@@ -394,6 +496,96 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(b.seq, initial[-1])
         self.assertFalse(ui.bridge.writer)
 
+    def test_connections_preview_then_recenter_without_moving_work_or_picks(self):
+        self.fork()
+        v, ui = self.view, self.ui
+        ui.focus = True
+        v.sync()
+        v.select(2)
+        v.picks = {4: None}
+        v.act("scale")
+        overview = self.screen(20, 124)
+        frame = v.canvas
+        before = frame.viewport, frame.cards.copy()
+        version = v.preview_revision, self.board.seq
+        self.assertNotRegex(overview, r"[\u2800-\u28ff▶▷╌]")
+        self.assertNotIn("spans", vars(frame.layout))
+        self.assertNotIn("branches", vars(v.graph))
+        self.assertIsNone(ui.cache_key)
+        ui.key(ENTER)
+        menu = self.screen(20, 124)
+        for name in ("Inputs", "D02   Actions", "Downstream", "Related"):
+            self.assertIn(name, menu)
+        for name in (
+            "Follow link",
+            "Use full conversation",
+            "Ask once",
+            "View details",
+        ):
+            self.assertNotIn(name, menu)
+        ui.key(RIGHT)
+        self.assertIn("› D03", self.screen(20, 124))
+        ui.key(RIGHT)
+        self.assertIn("› D05", self.screen(20, 124))
+        self.assertEqual((v.preview_revision, self.board.seq), version)
+        self.assertEqual(v.prompt_selection(), (2, 4))
+        ui.key(ENTER)
+        self.assertIn("D05   Actions", self.screen(20, 124))
+        self.assertEqual(v.prompt_selection(), (5, 4))
+        # The incoming link is reachable by mouse too. Hover leaves a
+        # pending keyboard selection and the next prompt untouched.
+        x, y = next(
+            (x, y)
+            for y, cells in v.neighbors.hits.items()
+            for x, _, (_, _, node) in cells
+            if node == 2
+        )
+        v.mouse(35, x, y, False)
+        self.assertIn("› D02", self.screen(20, 124))
+        self.assertEqual(v.prompt_selection(), (5, 4))
+        v.mouse(0, x, y, False)
+        self.assertEqual(v.node, 2)
+        ui.key(ESC)
+        self.assertEqual(self.screen(20, 124), overview)
+        self.assertEqual((frame.viewport, frame.cards), before)
+        self.assertEqual(self.composer.work, (3, 4))
+        self.assertEqual(version[1], self.board.seq)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_connections_in_short_or_narrow_views_keep_related_reachable(self):
+        self.fork()
+        v, ui = self.view, self.ui
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="\u7d50\u679c " + str(i),
+                        reason="Why",
+                        impact="Chart",
+                        depends_on=[2],
+                    )
+                    for i in range(16)
+                ]
+            )
+        )
+        ui.focus = True
+        v.select(2)
+        ui.key(ENTER)
+        self.assertIn("D05", self.screen(12, 79))
+        self.assertIn("Related", self.screen(23, 55))
+        ui.key(RIGHT)
+        ui.key(RIGHT)
+        for rows, cols in ((12, 79), (16, 40), (8, 28), (14, 66), (20, 124)):
+            self.assertIn("› D05", self.screen(rows, cols))
+        ui.key(LEFT)
+        self.assertIn("› 1. Work", self.screen(16, 40))
+        ui.key(LEFT)
+        self.assertIn("› D01", self.screen(16, 40))
+        ui.key(ESC)
+        self.assertEqual(v.node, 2)
+        self.assertFalse(v.menu)
+        self.assertFalse(ui.bridge.writer)
+
     def test_overview_previews_only_the_single_actionable_path(self):
         self.fork()
         b, v = self.board, self.view
@@ -403,7 +595,6 @@ class WorkspaceLayout(unittest.TestCase):
         v.act("scale")
         self.screen(19, 148)
         points = v.canvas.cards.copy()
-        wires = v.canvas.lines.copy()
         self.assertFalse(v.canvas.review_nodes)
         b.record(
             dict(
@@ -423,7 +614,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("2 to review · 1 for later", self.screen(19, 148))
         self.assertEqual(v.canvas.review, b.path_review(1, 3))
         self.assertEqual(v.canvas.review_nodes, {1, 2, 3})
-        self.assertEqual((points, wires), (v.canvas.cards, v.canvas.lines))
+        self.assertEqual(points, v.canvas.cards)
         x, y = v.canvas.cards[4]
         v.mouse(35, x, v.canvas.offset + y, False)
         self.assertNotIn("for later", self.screen(19, 148))
@@ -460,45 +651,32 @@ class WorkspaceLayout(unittest.TestCase):
         )
         self.ui.parts.add(2, b.rows[2], "Question about training")
         self.ui.focus = True
-        render = Paper.render
-        wires = []
-
-        def sample(paper):
-            wires.append(
-                ({p: mask for p, (mask, _) in paper.strokes.items()}, paper.marks)
-            )
-            return render(paper)
-
-        with patch.object(Paper, "render", sample):
-            for overview in (False, True):
-                v.canvas.overview = overview
-                v.select(2)
-                self.screen(38, 267)
-                layout = v.canvas.layout
-                self.assertEqual(set(layout.pos), set(v.canvas.cards))
-                original = (layout.pos.copy(), v.canvas.viewport, v.canvas.cards.copy())
-                strokes, marks = wires[-1]
+        for overview in (False, True):
+            v.canvas.overview = overview
+            v.select(2)
+            self.screen(38, 267)
+            layout = v.canvas.layout
+            self.assertEqual(set(layout.pos), set(v.canvas.cards))
+            original = (layout.pos.copy(), v.canvas.viewport, v.canvas.cards.copy())
+            for n in layout.pos:
+                v.select(n)
+                text = self.screen(38, 267)
+                self.assertIs(layout, v.canvas.layout)
+                self.assertEqual(
+                    original, (layout.pos, v.canvas.viewport, v.canvas.cards)
+                )
+                self.assertNotRegex(text, r"[▶▷◀◁╎╌\u2800-\u28ff]")
                 if overview:
-                    self.assertTrue(marks)
-                else:
-                    self.assertTrue(strokes)
-                    self.assertTrue(marks)
-                for n in layout.pos:
-                    v.select(n)
-                    s = self.screen(38, 267)
-                    self.assertIs(layout, v.canvas.layout)
-                    self.assertEqual(
-                        original, (layout.pos, v.canvas.viewport, v.canvas.cards)
+                    diagram = "".join(
+                        x.split(" │ ")[0] for x in text.splitlines()[2:-1]
                     )
-                    if overview:
-                        self.assertEqual(marks, wires[-1][1])
-                        diagram = "".join(
-                            x.split(" │ ")[0] for x in s.splitlines()[2:-1]
-                        )
-                        self.assertFalse(any(ch.isalnum() for ch in diagram))
-                        self.assertIn(v.canvas.body(v, n), s)
-                    else:
-                        self.assertEqual((strokes, marks), wires[-1])
+                    self.assertFalse(any(ch.isalnum() for ch in diagram))
+                    self.assertIn(v.canvas.body(v, n), text)
+                    self.assertEqual(diagram.count("◉"), 1)
+                    v.canvas.pixels = True
+                    self.screen(38, 267)
+                    self.assertEqual(original[2], v.canvas.cards)
+                    v.canvas.pixels = False
 
     def test_editor_and_zoom_roundtrip_do_not_pan_the_map(self):
         v, ui = self.view, self.ui
@@ -555,7 +733,7 @@ class WorkspaceLayout(unittest.TestCase):
             )
         )
         self.ui.focus = True
-        self.screen(16, 99)
+        self.screen(16, 71)
         v.act("scale")
         for h, w in [(3, 1), (5, 12), (9, 32), (12, 79), (20, 148)]:
             for n in (1, 16, 30):
@@ -566,13 +744,13 @@ class WorkspaceLayout(unittest.TestCase):
         for overview in (False, True):
             v.canvas.overview = overview
             v.select(1)
-            self.screen(16, 99)
+            self.screen(16, 71)
             columns = v.canvas.viewport[2]
             self.assertLess(columns, 30)
             self.assertGreaterEqual(columns, 2)
             for n in range(1, 31):
                 v.select(n)
-                self.screen(16, 99)
+                self.screen(16, 71)
                 self.assertEqual(v.canvas.origin[0], max(0, n - columns))
                 self.assertIn(n, v.canvas.cards)
 
@@ -590,45 +768,31 @@ class WorkspaceLayout(unittest.TestCase):
         decisions[-1]["depends_on"].append(1)
         b.record(dict(decisions=decisions))
         self.ui.focus = True
-        render = Paper.render
-        wires = []
-
-        def sample(paper):
-            cells = {p: mask for p, (mask, _) in paper.strokes.items() if mask}
-            cells.update(paper.marks)
-            wires.append((paper.cols, cells))
-            return render(paper)
-
-        with patch.object(Paper, "render", sample):
-            for overview in (False, True):
-                frame = v.canvas
-                frame.overview = overview
-                v.select(1)
-                self.screen(19, 82)
-                cols = frame.viewport[2]
-                self.assertGreaterEqual(cols, 2)
-                self.assertLess(cols + 1, 24)
-                old = frame.cards.copy()
-                if not overview:
-                    bands = frame.bands.copy()
-                v.select(cols + 1)
-                self.screen(19, 82)
-                self.assertNotIn(1, frame.cards)
-                self.assertNotIn(24, frame.cards)
-                self.assertEqual(frame.origin, (1, 0))
-                if overview:
-                    shifts = {old[n][0] - frame.cards[n][0] for n in range(2, cols + 1)}
-                    self.assertEqual(shifts, {3})
-                    pitch = shifts.pop()
-                else:
-                    self.assertEqual(frame.bands, bands)
-                    pitch = (82 + 6) // cols
-                (width, before), (_, after) = wires[-2:]
-                self.assertTrue(after)
+        for overview in (False, True):
+            frame = v.canvas
+            frame.overview = overview
+            v.select(1)
+            self.screen(19, 62)
+            cols = frame.viewport[2]
+            self.assertGreaterEqual(cols, 2)
+            self.assertLess(cols + 1, 24)
+            old = frame.cards.copy()
+            if not overview:
+                bands = frame.bands.copy()
+            v.select(cols + 1)
+            self.screen(19, 62)
+            self.assertNotIn(1, frame.cards)
+            self.assertNotIn(24, frame.cards)
+            self.assertEqual(frame.origin, (1, 0))
+            if overview:
                 self.assertEqual(
-                    {(x - pitch, y): c for (x, y), c in before.items() if x >= pitch},
-                    {p: c for p, c in after.items() if p[0] < width - pitch},
+                    {old[n][0] - frame.cards[n][0] for n in range(2, cols + 1)}, {2}
                 )
+            else:
+                self.assertEqual(frame.bands, bands)
+            layout = frame.layout
+            visible = layout.visible_routes(frame.cards, frame.viewport)
+            self.assertIn((1, 24, "dependency"), [layout.edges[i] for i in visible])
 
     def test_branch_preview_restores_the_whole_join_and_never_commits_it(self):
         self.fork()
@@ -681,18 +845,19 @@ class WorkspaceLayout(unittest.TestCase):
         ui.focus = True
         v.select(2)
         ui.key(ENTER)
-        self.choose_action("Branches from here")
-        self.assertEqual(len(v.menu.picker.rows), 28)
+        ui.key(RIGHT)
+        self.assertEqual(v.neighbors.current[0], "Downstream")
+        ui.key(RIGHT)
+        self.assertEqual(v.neighbors.current[0], "Derived")
         for _ in range(20):
             ui.key(DOWN)
-        for height in (2, 5, 12, 31, 48):
-            output = v.menu.render(height, 55)
-            self.assertEqual(len(output), height)
-            self.assertIn("D13", " ".join(output))
+        self.assertEqual(v.neighbors.current[2], 26)
+        for height in (9, 12, 31, 48):
+            self.assertIn("D26", " ".join(v.render(height, 55)))
         other = Board(b.home, b.thread)
-        other.correct(other.rows[13], "Replace the chart")
+        other.correct(other.rows[26], "Replace the chart")
         ui.key(ENTER)
-        self.assertIn("Branches changed", ui.message)
+        self.assertIn("Connections changed", ui.message)
         self.assertEqual(v.prompt_selection(), (2,))
         self.assertFalse(v.trail)
 

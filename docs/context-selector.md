@@ -455,6 +455,17 @@ Portable Codex can retain the original user item and discard a later tool result
 
 In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
 
+#### Review selected paths
+
+In the [two-report test](../tests/selected_paths.py), D04 and D06 share D02, which depends on D01. D07 depends on D01 too. The user is working on D07 when they open `/decision D04+D06` and edit D01.
+
+* **Edit a shared input** lists the intersection of the two sets of prerequisites. The results themselves stay out of the list, even in a cycle.
+* The edit flags all downstream work. The request combines the paths to D04 and D06. It includes each pending choice once, with the nearest result first. D07 and its private rule stay out of the request.
+* The request carries `review_targets: [4, 6]`. After Main confirms D04 and the session restarts, **Review selected paths** continues the same edit. The review now carries `read_only_targets: [4]`. Main sees both results and can resolve only the remaining checks on these paths.
+* When a dependency changes, the next read follows the current inputs of both reports. A pending choice stays eligible only if it was in the preview, still belongs to this edit and still feeds a selected result. An unconfirmed correction stays available at its source.
+
+Each review belongs to one edit. If the reports have no edit in common, open either report’s individual review. The working position stays at D07. The normal [joint reply rules](#whose-score-was-083) apply to the two results.
+
 ### Inputs from another branch
 
 In the [activity report](validation/README.md#how-much-detail-goes-in-the-report), D04 depends on a score and a reporting policy. Editing the split changes the score. Main needs the current policy to decide whether the short report still fits.

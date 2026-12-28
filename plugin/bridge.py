@@ -1379,7 +1379,7 @@ class Bridge:
         ):
             raise ValueError("Busy. Please retry shortly.")
 
-    def envelope(self, action, node, text, *, tip=None):
+    def envelope(self, action, node, text, *, path=None):
         params = dict(
             threadId=self.board.thread,
             input=[
@@ -1392,11 +1392,18 @@ class Bridge:
         )
         if self.context(params) and action in ("Edit", "Review"):
             params["additionalContext"][CONTEXT]["value"] += "\n" + REPAIR
-            if tip is not None:
+            if path:
+                targets = " + ".join(map(label, path.targets))
+                scope = "paths" if path.also else "path"
+                reference = (
+                    "Cards in read_only_targets are reference only."
+                    if path.also
+                    else "A read_only_tip is reference only."
+                )
                 params["additionalContext"][CONTEXT]["value"] += (
                     f"\nApply the correction to {label(node)}. Review only the listed "
-                    f"choices on the path to {label(tip)}. Leave other branches and "
-                    "detached rules pending. A read_only_tip is reference only."
+                    f"choices on the {scope} to {targets}. Leave other branches and "
+                    f"detached rules pending. {reference}"
                 )
         return params
 
@@ -1513,10 +1520,8 @@ class Bridge:
         merge_roots = merge_inputs(source, self.board.rows)
         nodes = (number,)
         if path:
-            nodes = (path.tip, number)
-            event.update(review_path=path.tip, outside_count=path.outside)
-            if path.read_only_tip:
-                event["read_only_tip"] = True
+            nodes = (*path.targets, number)
+            event.update(path.describe(path.nodes), outside_count=path.outside)
         elif merge_roots:
             event["trial_inputs"] = merge_roots
             if c:
@@ -1530,8 +1535,8 @@ class Bridge:
             # Working on a different report does not make its rules apply
             # to this edit. Keep that position as a reference in continuity.
             roots = (number, *merge_roots, *(row["id"] for row in pending))
-            if path and path.read_only_tip:
-                roots = (path.tip, *roots)
+            if path:
+                roots = (*path.references, *roots)
             intent, pages, scope = c.review_intents(roots)
         if opened_from is not None:
             node, revision = opened_from
@@ -1643,16 +1648,20 @@ class Bridge:
         if path:
             if (
                 opened_from is not None
-                or self.board.path_review(number, path.tip) != path
+                or self.board.path_review(number, path.tip, also=path.also) != path
             ):
                 raise ValueError("Review changed. Open the card again.")
             pending = [self.board.rows[n] for n in path.nodes]
+            scope = "paths" if path.also else "path"
+            targets = " + ".join(map(label, path.targets))
             message = (
-                f"Review only the path to D{path.tip:02}. Read the pending list with review_id. "
+                f"Review only the {scope} to {targets}. Read the pending list with review_id. "
                 "Check the affected implementation. Leave other branches and detached rules for the full review."
             )
-            if path.read_only_tip:
-                message += f" D{path.tip:02} is read-only. Resolve only the listed inputs from D{number:02}."
+            if refs := path.references:
+                names = " + ".join(map(label, refs))
+                verb = "is" if len(refs) == 1 else "are"
+                message += f" {names} {verb} read-only. Resolve only the listed inputs from D{number:02}."
             if not self.native:
                 message += ' After compaction, refresh this path with decisions=[] and review_cursor="current".'
         elif source.get("merge_repo"):
@@ -1676,7 +1685,7 @@ class Bridge:
         self.ready()
         text = clean(text, 1200)
         number = row["id"]
-        params = self.envelope("Edit", number, text, tip=path.tip if path else None)
+        params = self.envelope("Edit", number, text, path=path)
         before = self.board.correct(row, text, expected=expected, path=path)
         try:
             source = self.board.rows[number]
@@ -1685,7 +1694,9 @@ class Bridge:
             if path:
                 # Bind to the durable receipt, including the user's outstanding
                 # correction. The event lists the downstream checks separately.
-                bound = self.board.path_review(number, path.tip, include_full=True)
+                bound = self.board.path_review(
+                    number, path.tip, also=path.also, include_full=True
+                )
                 if (
                     source["revision"] != before[0]["revision"] + 1
                     or source.get("correction") != text

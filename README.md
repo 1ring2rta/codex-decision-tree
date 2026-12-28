@@ -23,7 +23,7 @@ bin/codex-decision-tree --demo map
 
 1. Type `/decision D01` and choose **Enter → Zoom out** to see all 190 decisions.
 2. Choose **Enter → Edit decision**. Select the first suggestion and confirm the impact.
-3. Type `/decision D52`. The teal path shows what needs checking for this report. Choose **Enter → Review this path** to see the list before confirming.
+3. Type `/decision D52`. The teal nodes show what needs checking for this report. Choose **Enter → Review this path** to see the list before confirming.
 
 The demo runs the official CLI with scripted local replies. It needs no API key. **Ctrl+D** exits and removes the temporary project. For a smaller [four-card tour](docs/workspace.svg), run `bin/codex-decision-tree --demo`.
 
@@ -37,13 +37,14 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | In chat, press PgUp or PgDn | Scroll the conversation. On a Mac keyboard, use Fn+↑ or Fn+↓. |
 | Run `/decision` | Focus the upper graph. Use ← → to follow a path and ↑ ↓ to switch branches. |
 | Run `/decision D52` | Preview D52 in the current graph. A running goal keeps its working position. |
-| Choose **Enter → Zoom out** | Trace inputs in teal and downstream decisions in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
-| In the graph, press Enter | Edit a choice, ask a question or combine cards. |
+| Run `/decision D52+D42` | Open two results together. Choose **Edit a shared input** to change a choice behind both. |
+| In the graph, press Enter | See [connections](docs/guide.md#connections) around the actions. Move left for inputs or right for results and related cards. Press Enter on a card to center it. Esc returns to the map. |
+| Choose **Enter → Zoom out** | See inputs in teal and results in orange. Hover to inspect, click to select. **Zoom in** restores cards. |
 | Press Esc in the graph | Return to the Codex prompt. The preview stays visible above it. |
 | Send an instruction | Work from the previewed card. The next turn follows new decisions, including parallel branches. |
 | Type `/decisions off` | Hand this thread back to the official CLI. Other sessions keep their settings. |
 
-The map updates in place as you move. If you see **Text map** in VS Code with tmux, choose **Enter → [Pixel map](docs/guide.md#terminal-images) → Allow live map** to try inline images in this pane.
+The map updates in place. **Nodes only** keeps the same positions and inspector. In VS Code with tmux, choose **Enter → [Pixel map](docs/guide.md#terminal-images) → Allow live map** to try inline connections.
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 
@@ -54,9 +55,9 @@ Your next prompt uses the selected decisions, their prerequisites and the instru
 
 When Codex records a new branch, it can use that branch’s prerequisites [before writing the first patch](docs/validation/README.md#before-the-first-patch). **Context** shows those inputs. **Working** moves when the turn finishes successfully.
 
-Interrupted a turn? Return to the starting card and choose **Enter → [Branches from here](docs/guide.md#find-a-saved-branch)**. Pick a saved choice, press **Esc** and send your next instruction.
+Interrupted a turn? Press **Enter** on the starting card to [find a saved branch](docs/guide.md#find-a-saved-branch) on the right. Choose the card, return to chat and send your next instruction.
 
-Need the report before the export? On the report, choose **Enter → [Edit an input](docs/guide.md#edit-and-review)**. Pick the decision to change and preview the checks for this report. The export can wait. If you already made the edit, choose **Review this path**.
+Need two reports before the export? Open them together, choose **Enter → [Edit a shared input](docs/guide.md#edit-and-review)** and preview the checks for both. They share a single review. If you already made the edit, choose **Review selected paths**. The export can wait.
 
 The portable launcher adds the selection to chat and returns updates through the decision tool. On a goal continuation, Main can [look up the current path](docs/context-selector.md#switching-between-portable-and-native-mode). An [optional private server](docs/guide.md#optional-native-composition) applies the selection on every model request. It can omit outdated assistant replies and [bring selected reports together](docs/context-selector.md#comparing-results-across-pages) after compaction. Both modes keep the graph and short [user quotations](docs/context-selector.md#user-intent) locally.
 

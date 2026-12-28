@@ -173,14 +173,14 @@ class Impact(Page):
             else None
         )
         self.back = back
-        super().__init__(
-            f"{tag(self.number)}   "
-            + (
-                f"Review path to {tag(path.tip)}"
-                if path
-                else "Review changes" if proposed is None else "Review impact"
+        title = "Review changes" if proposed is None else "Review impact"
+        if path:
+            title = (
+                f"Review {len(path.targets)} paths"
+                if path.also
+                else f"Review path to {tag(path.tip)}"
             )
-        )
+        super().__init__(f"{tag(self.number)}   {title}")
         self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
         scope = {row["id"] for row in before}
         self.outside = [n for n in self.graph.timeline if n not in scope]
@@ -264,16 +264,18 @@ class Impact(Page):
         preview = self.proposed is not None
         if self.path:
             path = self.path
-            if path.read_only_tip:
-                yield BOLD, f"{tag(path.tip)}   Read-only"
-                if owner := ui.board.reviews.sources.get(path.tip):
-                    yield REVIEW, f"Pending under {tag(owner)}"
-                else:
-                    yield DIM, reference_text(rows.get(path.tip), short=True)
+            if path.also:
+                yield DIM, "Selected   " + " + ".join(map(tag, path.targets))
             summary = f"{len(path.nodes)} to review"
             if path.outside:
                 summary += f" · {path.outside} left for later"
             yield REVIEW, summary
+            for target in path.references:
+                yield BOLD, f"{tag(target)}   Read-only"
+                if owner := ui.board.reviews.sources.get(target):
+                    yield REVIEW, f"Pending under {tag(owner)}"
+                else:
+                    yield DIM, reference_text(rows.get(target), short=True)
             yield "", ""
         change = top.get("review_input_change") if not preview else None
         if not preview and (lost := ui.board.review_losses.get(self.number)):
@@ -416,7 +418,8 @@ class Impact(Page):
                 if n in rows and (n in nearby or len(ids) <= 4):
                     yield DIM, f"{tag(n)}   " + reference_text(rows[n], short=True)
         if preview and self.path:
-            yield DIM, "Main will check this path. Other affected branches stay pending."
+            scope = "the selected paths" if self.path.also else "this path"
+            yield DIM, f"Main will check {scope}. Other affected branches stay pending."
         elif preview:
             yield DIM, "Main will check the implementation and review only dependent choices."
         elif self.held_only(ui, pending := self.pending(ui)):
@@ -440,6 +443,8 @@ class Impact(Page):
             ):
                 return "↑↓ Scroll   Esc back"
             action = "Review this path" if self.path else "Continue review"
+            if self.path and self.path.also:
+                action = "Review selected paths"
         else:
             action = "Apply & continue" if cols >= 35 else "Apply"
         return f"Enter {action}   Esc back" + ("    ↑↓ Scroll" if cols >= 46 else "")

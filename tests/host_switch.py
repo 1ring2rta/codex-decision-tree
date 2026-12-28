@@ -80,7 +80,7 @@ def switch():
     assert "Local response 3" in messages(first, "assistant")
     assert any(i.get("name") == "decision_context" for i in first["input"])
     focus_graph()
-    tui.choose("Ask once")
+    tui.choose("More actions", "Ask once")
     tui.wait_for("Ask · D01")
     tui.send(ASK)
     tui.wait_for("Local response 5")

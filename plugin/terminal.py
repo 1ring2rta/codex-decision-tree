@@ -12,7 +12,8 @@ import tty
 
 from bridge import ERRORS
 from completion import Completion, FOCUS, NAME
-from graph import CARD
+from compose import MAX_WORK
+from graph import card_address
 from graphics import Graphics
 from keys import UP, DOWN
 from panel import Panel, LEFT, RIGHT, HOME, END, ENTER, ESC, DELETE, RESET, fit
@@ -26,8 +27,9 @@ COMMANDS = (
     "/decisions clear",
     "/decisions undo",
 )
-MASK_OTHER = re.compile("[^DC0-9" + re.escape("".join(COMMANDS)) + "]")
-COMMAND_LIMIT = 32
+MASK_OTHER = re.compile("[^DC+0-9" + re.escape("".join(COMMANDS)) + "]")
+# A prefix, eight 19-digit card numbers with labels, separators and padding.
+COMMAND_LIMIT = 32 + (MAX_WORK - 1) * 21
 WORD_MASK = bytes(32 if i in b" \t\r\n" else 63 for i in range(256))
 PASTE, PASTE_END = "\033[200~", "\033[201~"
 # Terminals can answer color and capability queries while the user types.
@@ -119,19 +121,31 @@ class Terminal:
         self.lines = []
         self.hint = ""
         self.pending_draw = False
+        self.delayed_draw = None
         self.next_image = 0.0
         self.panel = Panel(self.repaint, graph_native=graph_native)
         self.handoff = None
         self.handoff_timer = None
 
     def repaint(self):
+        if self.delayed_draw and (self.panel.fullscreen or not self.panel.captured):
+            # Enter and Esc leave the inline bitmap. Don't queue the new
+            # controls behind a pending cursor frame.
+            self.delayed_draw.cancel()
+            self.delayed_draw = None
+            self.pending_draw = False
         if self.master is not None and not self.pending_draw:
             self.pending_draw = True
             # Consume every key, but coalesce rapid motion into the last
             # selection. No timer runs when the image is stationary.
             delay = self.next_image - self.loop.time()
-            if self.graphics.rect and delay > 0:
-                self.loop.call_later(delay, self.draw)
+            if (
+                self.graphics.rect
+                and delay > 0
+                and self.panel.captured
+                and not self.panel.fullscreen
+            ):
+                self.delayed_draw = self.loop.call_later(delay, self.draw)
             else:
                 self.loop.call_soon(self.draw)
 
@@ -182,6 +196,7 @@ class Terminal:
 
     def draw(self):
         self.pending_draw = False
+        self.delayed_draw = None
         if self.master is None or self.released:
             return
         if self.kitty_keys:
@@ -203,8 +218,21 @@ class Terminal:
                 emit(1, self.mouse_mode(False))
             return
         if self.panel.fullscreen:
-            self.draw_project(height, width)
-            return
+            # Keep the numbered actions in the existing graph area when
+            # they fit. No alternate screen, pending chat buffer or resize.
+            view = self.panel.project
+            inline_menu = (
+                self.panel.workspace
+                and view.menu
+                and not self.panel.dialog
+                and not self.project_size
+                and width >= 67
+                and height >= 23  # A 24-row terminal with a tmux status line.
+                and self.viewport.top >= 12
+            )
+            if not inline_menu:
+                self.draw_project(height, width)
+                return
         if self.project_size:
             self.close_project()
         if self.panel.workspace:
@@ -287,7 +315,7 @@ class Terminal:
             # Leave CPU time for Codex and the outer terminal on dense maps.
             # A slow PTY write does not count against the CPU budget.
             cost = time.thread_time() - start
-            self.next_image = self.loop.time() + min(0.12, max(0.04, 8 * cost))
+            self.next_image = self.loop.time() + min(0.06, max(0.022, 7 * cost))
         return lines, pixels
 
     def draw_workspace(self, height, width):
@@ -338,9 +366,11 @@ class Terminal:
         ) + self.graph_cursor(focused)
         menu = self.menu_frame()
         if changed or mode or menu or pixels:
-            self.present(
-                mode + pixels + (self.frame(changed) if changed else b"") + menu, b""
-            )
+            text = self.frame(changed) if changed else b""
+            # Decode the new inspector before transferring image data on
+            # a slow link. Erasures must still precede a return to text.
+            update = text + pixels if self.graphics.rect else pixels + text
+            self.present(mode + update + menu, b"")
 
     def graph_cursor(self, focused):
         if focused == self.graph_cursor_hidden:
@@ -867,7 +897,11 @@ class Terminal:
             if name in COMMANDS:
                 self.submit_command(arg)
                 return
-            if head == FOCUS and self.panel.workspace and CARD.fullmatch(arg.upper()):
+            if (
+                head == FOCUS
+                and self.panel.workspace
+                and card_address(arg.upper(), MAX_WORK)
+            ):
                 self.submit_command(arg.upper())
                 return
         if self.panel.workspace and not self.native_cursor and not self.mask:

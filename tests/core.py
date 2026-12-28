@@ -530,6 +530,10 @@ class TestBoard(unittest.TestCase):
 
 
 class TestGraph(unittest.TestCase):
+    def hop(self, *arrows):
+        for key in (ENTER, *arrows, ENTER, ESC):
+            self.ui.key(key)
+
     def choose(self, action):
         ui = self.ui
         ui.key(ENTER)
@@ -756,7 +760,7 @@ class TestGraph(unittest.TestCase):
         self.assertTrue(is_key(self.board.rows[3]))
         ui.key(RIGHT)
         self.assertEqual(view.number, 7)
-        self.choose("link")
+        self.hop(RIGHT)
         self.assertEqual(view.number, 1)
         self.choose("return")
         self.assertEqual(view.number, 7)
@@ -793,7 +797,7 @@ class TestGraph(unittest.TestCase):
         display = "".join(view.render(36, 136))
         self.assertIn("Output", display)
         self.assertNotIn(CHOICE["reason"], display)
-        self.assertIn("▶", display)
+        self.assertNotIn("▶", display)
         self.assertIn("┏", display)
         self.assertEqual(len(set(view.canvas.layout.pos.values())), 7)
         prev = view.canvas.layout
@@ -935,7 +939,7 @@ class TestGraph(unittest.TestCase):
             ui.key(title)
             ui.key(ENTER)
             self.assertLess(view.node, 0)
-            self.choose("link")
+            self.hop(LEFT)
             self.assertEqual(view.node, 1)
         self.choose("return")
         self.assertEqual(view.node, -2)
@@ -1086,10 +1090,10 @@ class TestGraph(unittest.TestCase):
         self.assertIn((-2, -3, "component"), v.canvas.layout.edges)
         self.assertEqual(self.board.seq, 7)
         self.assertEqual(list(v.graph.affected(1)), [3, 4, 5, 6])
-        self.choose("link")
+        self.hop(LEFT)
         self.assertEqual(v.node, -2)
         self.choose("return")
-        self.choose("link")
+        self.hop(LEFT, DOWN)
         self.assertEqual(v.node, -1)
         self.choose("pick")
         self.choose("unpick_all")
@@ -1441,7 +1445,7 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(term.released)
             self.assertTrue(emit.call_args.args[1].endswith(term.paint))
 
-    async def test_scroll_mouse_capture_is_local_to_wide_maps(self):
+    async def test_mouse_capture_follows_map_and_neighbor_controls(self):
         with TemporaryDirectory() as tmp, patch("terminal.emit") as emit:
             term = Terminal()
             term.send = Mock()
@@ -1480,8 +1484,20 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(b"\033[?1002h", emit.call_args.args[1])
             term.handle(ENTER)
             term.draw_project(28, 74)
-            self.assertIn(b"\033[?1002l\033[?1006l\033[?1000h", emit.call_args.args[1])
-            self.assertFalse(term.project_mouse)
+            self.assertIn(
+                b"\033[?1002l\033[?1006l\033[?1006h\033[?1003h", emit.call_args.args[1]
+            )
+            self.assertEqual(term.project_mouse, b"1003")
+            local = view.neighbors
+            y = min(local.hits)
+            x, _, entry = local.hits[y][0]
+            term.handle(f"\033[<35;{x+1};{y+1}M")
+            self.assertEqual(local.hover, entry)
+            self.assertNotEqual(view.node, entry[2])
+            term.handle(f"\033[<0;{x+1};{y+1}M")
+            self.assertEqual(view.node, entry[2])
+            self.assertTrue(view.menu)
+            term.send.assert_not_called()
             term.handle(ESC)
             term.draw_project(28, 74)
             self.assertTrue(term.project_mouse)
@@ -1612,7 +1628,17 @@ class TestPaint(unittest.IsolatedAsyncioTestCase):
             ("/decisions D52", None),
             ("/decision D00", None),
             ("/decision D52 summary", None),
-            ("/decision D52+D03", None),
+            ("/decision D52+D03", "D52+D03"),
+            ("/decision c45+d17", "C45+D17"),
+            ("/decision D52+D03\x7f5", "D52+D05"),
+            ("/decision D52+D03+", None),
+            ("/decision D52+d52", None),
+            ("/decision D52+D03 continue", None),
+            ("/decision D01+D02+D03+D04+D05+D06+D07+D08+D09", None),
+            (
+                "/decision D01+D02+D03+D04+D05+D06+D07+D08",
+                "D01+D02+D03+D04+D05+D06+D07+D08",
+            ),
             ("draft /decision D52", None),
             ("/decision D9223372036854775807", "D9223372036854775807"),
         ]:

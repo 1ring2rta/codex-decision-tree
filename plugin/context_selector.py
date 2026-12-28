@@ -395,22 +395,41 @@ def split_work(
     return tuple(ready), blocked
 
 
+def shared_prerequisites(
+    parents: Mapping[Ref, Sequence[Ref]], tips: Iterable[Ref]
+) -> tuple[Ref, ...]:
+    """Only inputs of every selected result, excluding results even in a loop."""
+    targets = tuple(dict.fromkeys(tips))
+    if not targets or any(n not in parents for n in targets):
+        return ()
+    ordered = tuple(dependency_order(parents, targets[:1]))
+    common = set(ordered).difference(targets)
+    for n in targets[1:]:
+        if not common:
+            return ()
+        common.intersection_update(dependency_order(parents, (n,)))
+    return tuple(n for n in ordered if n in common)
+
+
 def pending_by_edit(
     parents: Mapping[Ref, Sequence[Ref]],
     tip: Ref,
     owners: Mapping[Ref, Ref],
+    *,
+    also: Sequence[Ref] = (),
 ) -> dict[Ref, dict[Ref, int]]:
-    """Group pending inputs of a report by edit in one breadth-first walk.
+    """Group pending inputs by edit, nearest selected results first.
 
     The report need not be pending. A retired input can hand its review
     to an edit outside the dependency graph. Include that edit only when
     it owns a reachable choice and still needs confirmation itself.
     """
-    if not owners or tip not in parents:
+    targets = dict.fromkeys((tip, *also), 0)
+    if not owners or any(n not in parents for n in targets):
         return {}
     groups = {}
-    distance = {tip: 0}
-    queue = deque([tip])
+    distance = targets.copy()
+    queue = deque(targets)
     while queue:
         n = queue.popleft()
         if n in owners:
@@ -419,6 +438,22 @@ def pending_by_edit(
             if parent in parents and parent not in distance:
                 distance[parent] = distance[n] + 1
                 queue.append(parent)
+    if len(targets) > 1:
+        # Every selected result must reach this edit or one of its
+        # outstanding choices. A fully checked result can stay as context.
+        # Never union the receipts of two independent edits.
+        shared = set(groups)
+        for target in targets:
+            linked = set()
+            for n in dependency_order(parents, (target,)):
+                if n in shared:
+                    linked.add(n)
+                if n in owners:
+                    linked.add(owners[n])
+            shared.intersection_update(linked)
+            if not shared:
+                return {}
+        groups = {n: batch for n, batch in groups.items() if n in shared}
     for source, pending in groups.items():
         if (
             owners.get(source) == source

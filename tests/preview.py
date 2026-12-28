@@ -417,7 +417,7 @@ class GraphPreview(unittest.TestCase):
         self.assertEqual(v.canvas.column_ids, (0, 1))
         self.assertEqual(set(v.canvas.cards), {7, 2, 6, 1})
         drawing = "".join(v.canvas.arrange(v, 12, 74))
-        self.assertIn("▶", drawing)
+        self.assertNotIn("▶", drawing)
         self.assertIn("From D07", drawing)
         self.assertNotIn("From D03", drawing)
         for compact in (True, False):
@@ -453,7 +453,7 @@ class GraphPreview(unittest.TestCase):
         v.select(7)
         text = self.screen(32, 158)
         self.assertIn("Derived from D04", text)
-        self.assertIn("▷", text)
+        self.assertNotIn("▷", text)
         self.assertNotIn("⚑", text)
         self.assertEqual(v.context_preview.summary.order, (7,))
         self.assertEqual(v.graph.frontier, {5, 8})
@@ -495,10 +495,12 @@ class GraphPreview(unittest.TestCase):
         v.select(7)
         self.screen()
         self.assertEqual(v.canvas.layout.pos[8][0], 4)
-        v.act("link")
+        for key in (ENTER, RIGHT, ENTER, ESC):
+            v.key(key)
         self.assertEqual(v.node, 8)
         v.act("return")
-        v.act("link")
+        for key in (ENTER, LEFT, ENTER, ESC):
+            v.key(key)
         self.assertEqual(v.node, 4)
 
     def test_dependency_depth_condenses_loops_and_ignores_links(self):
@@ -1112,7 +1114,9 @@ class GraphPreview(unittest.TestCase):
         self.assertTrue(display.splitlines()[bar.row].endswith("━━"))
         self.assertEqual(v.node, 10006)
         self.assertEqual(v.canvas.origin[0], bar.limit)
-        self.assertLess(len(v.canvas.routes), 12)
+        self.assertLess(
+            len(layout.visible_routes(v.canvas.cards, v.canvas.viewport)), 12
+        )
         v.mouse(0, bar.width - 1, bar.row, False)
         v.mouse(32, 0, bar.row - 1, False)
         self.assertTrue(self.screen(25, 80).splitlines()[bar.row].startswith("━━"))

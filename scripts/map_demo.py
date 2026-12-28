@@ -32,6 +32,14 @@ class MapTour:
         spec = json.loads(path.read_text())
         self.cards = [spec["groups"][row["group"][0]] | row for row in spec["choices"]]
         self.window, self.person = window, person
+
+        def overlap(split):
+            folds = {}
+            for row in rows:
+                folds.setdefault(row["participant"], set()).add(row[split + "_fold"])
+            return f"{sum(len(ids) > 1 for ids in folds.values())}/{len(folds)}"
+
+        self.overlap = f"{overlap('window')} → {overlap('person')}"
         walks = [r for r in rows if r["participant"] == "14" and r["actual"] == "1"]
 
         def predictions(key):
@@ -112,6 +120,8 @@ class MapTour:
             ),
             {},
         )
+        targets = event.get("review_targets", [])
+        joined = sorted(targets) == [42, 52]
         if (
             self.stage == 1
             and prompt == "Edit D01\n" + PERSON
@@ -121,9 +131,10 @@ class MapTour:
                 event.get("id") != 1
                 or event.get("previous") != self.cards[0]["decision"]
                 or event.get("review_path") not in (None, 52)
+                or (targets and not joined)
             ):
                 return STOP
-            if event.get("review_path") == 52:
+            if event.get("review_path") == 52 or joined:
                 # Inspect the live path before acknowledging the edit. Changing
                 # D01 alone would invalidate this request's comparison cursor.
                 self.affected = event["review_count"] + event["outside_count"]
@@ -148,7 +159,7 @@ class MapTour:
             and event.get("action") == "review"
             and event.get("id") == 1
             and event.get("review_id") == self.receipt
-            and event.get("review_path") == 52
+            and (event.get("review_path") == 52 or joined)
         ):
             return (yield from self.review(context(items), event))
         return (
@@ -191,6 +202,9 @@ class MapTour:
         elif event.get("decision") != PERSON:
             return STOP
         expected = {41, *range(43, 53)}
+        joined = bool(event.get("review_targets"))
+        if joined:
+            expected.add(42)
         if (
             previous != self.cards[0]["decision"]
             or event["review_count"] != len(expected)
@@ -212,6 +226,13 @@ class MapTour:
         if not saved(result, (r["id"] for r in changes)):
             return STOP
         self.stage = 3
+        if joined:
+            return (
+                f"D52 · Validation accuracy   {self.window} → {self.person}\n\n"
+                f"D42 · People in multiple folds   {self.overlap}\n\n"
+                f"Reviewed {len(keep)} decisions together. Both reports use D41. "
+                f"{event['outside_count']} decisions still need review. Press Ctrl+D to exit."
+            )
         return (
             f"D52 · {previous} → {PERSON}. Recorded accuracy fell from {self.window} to {self.person}.\n\n"
             f"{self.walk}\n\n"

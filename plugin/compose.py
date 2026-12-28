@@ -1373,8 +1373,8 @@ class Composer:
                 epoch = UNKNOWN_WINDOW
             if self.review_path and success:
                 # The shared edit and any revised inputs are evidence for
-                # the answer. Only the selected endpoint owns that answer.
-                tip = self.review_path.tip
+                # the answer. Only the selected results own that answer.
+                tips = self.review_path.targets
                 if not owners and self.reply:
                     # An unfinished review still has known provenance. Keep
                     # its pending version out of other branches and never
@@ -1383,9 +1383,14 @@ class Composer:
                     owners = basis.paths if basis else {}
                     if epoch is None:
                         epoch = UNKNOWN_WINDOW
-                evidence = {n: version for n, version in owners.items() if n != tip}
-                targets = dict(nodes={tip: tip}, evidence={tip: evidence})
-                owners = {tip: owners[tip]} if tip in owners else {}
+                evidence = {
+                    n: version for n, version in owners.items() if n not in tips
+                }
+                owners = {n: owners[n] for n in tips if n in owners}
+                targets = dict(
+                    nodes={n: n for n in owners},
+                    evidence=dict.fromkeys(owners, evidence),
+                )
             advance = success and self.created
             save_paths = self.patches.finish(success)
             if (
@@ -1663,7 +1668,7 @@ class Composer:
             if n in versions and active(self.board.selection_rows[n])
         }
         if self.review_path and (
-            self.review_path.tip not in sources
+            any(n in nodes and n not in sources for n in self.review_path.targets)
             or self.review_path.source not in sources
         ):
             # A pending branch must not lend its answer to the common source.
@@ -2180,7 +2185,7 @@ class Composer:
                 if self.review_path:
                     # Confirming the tip does not remove it or its live inputs
                     # from the next model request in the same review.
-                    roots = (source, self.review_path.tip)
+                    roots = (source, *self.review_path.targets)
                 else:
                     extra = merge_inputs(board.rows[source], board.rows)
                     roots = (source, *extra, *board.local_pending(source))
@@ -2277,7 +2282,7 @@ class Composer:
                     if self.review_path:
                         order = tuple(
                             dependency_order(
-                                index.parents, (self.review_path.tip, source)
+                                index.parents, (*self.review_path.targets, source)
                             )
                         )
                     elif not chat and (

@@ -32,13 +32,13 @@ class MapView(Page):
             yield ACCENT, "Live map in VS Code"
             yield DIM, "Enable terminal.integrated.enableImages. Use one terminal and one tmux pane."
             yield DIM, "While the map has focus, all programs in this pane can use passthrough."
-            yield DIM, "If the map stays in text, reattach from a new VS Code terminal."
+            yield DIM, "If you still see only nodes, reattach from a new VS Code terminal."
         elif os.environ.get("TERM_PROGRAM") == "vscode":
             yield DIM, "Enable terminal graphics acceleration and open a new terminal."
 
     def footer(self, ui, cols):
         if self.transient:
-            return "Enter Use text   Esc back"
+            return "Enter Nodes only   Esc back"
         if self.tmux and not self.active:
             return (
                 "Enter Try live map   Esc back"

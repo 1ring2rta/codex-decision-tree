@@ -132,7 +132,7 @@ def capabilities(env, reported, cell, *, tmux_reply=False, demo=None):
     return option, cw, ch
 
 
-TMUX_TEXT = "Text map in tmux."
+TMUX_TEXT = "Nodes only in tmux."
 
 
 def explain_display(display):
@@ -170,7 +170,7 @@ def display_status(env, device, attributes):
         return "Pixel map via " + protocol[device[0]] + "."
     option = env.get("CODEX_DECISIONS_GRAPHICS", "auto").lower()
     if option == "text":
-        return "CODEX_DECISIONS_GRAPHICS=text selects the text map."
+        return "CODEX_DECISIONS_GRAPHICS=text shows nodes only."
     if option != "auto":
         return (
             "The requested protocol is unavailable. Try CODEX_DECISIONS_GRAPHICS=auto."
@@ -259,6 +259,36 @@ class Graphics:
         self.tiles = {}
         self.previous = None
         self.last_frame = 0.0
+        self.motion = None
+        self.cursor = None
+        self.last_move = 0.0
+
+    def cancel_motion(self):
+        if self.motion:
+            self.motion.cancel()
+            self.motion = None
+
+    def settle(self):
+        self.motion = None
+        self.repaint()
+
+    def moving(self, focus, changed):
+        """Only a sequence of moves on an expensive map needs a lighter frame."""
+        if changed:
+            self.cancel_motion()
+            self.last_move = 0.0
+        elif self.repaint and len(self.replay) > 32_768 and self.focus[:2] != focus[:2]:
+            now = time.monotonic()
+            self.cancel_motion()
+            if self.last_frame and 0 < now - self.last_move < 0.14:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    # Synchronous clients need the final image immediately.
+                    return False
+                self.motion = loop.call_later(0.11, self.settle)
+            self.last_move = now
+        return bool(self.motion)
 
     def demo_request(self, command, fmt):
         try:
@@ -370,6 +400,8 @@ class Graphics:
         )
 
     def clear(self, size=None, *, keep_connection=False):
+        self.cancel_motion()
+        self.cursor = None
         if not keep_connection:
             self.disconnect()
         if not self.rect:
@@ -482,15 +514,24 @@ class Graphics:
             frozenset(view.picks),
             frozenset(view.panel.held),
         )
-        focus = view.node, canvas.hover or view.node, canvas.review_nodes
-        if self.key == key and self.focus == focus:
+        focus = (
+            view.node,
+            canvas.hover or view.node,
+            canvas.review_nodes,
+            canvas.review_trace,
+        )
+        changed = key != self.key
+        # Long edges can touch nearly every image tile. Keep their geometry
+        # in the base layer and highlight them once when the cursor stops.
+        quick = protocol == "tmux" and self.moving(focus, changed)
+        focus += (quick,)
+        if not changed and self.focus == focus:
             return b""
         cleanup = b""
         if self.rect and (self.rect != (top, w, h) or self.key[0] != self.device):
             cleanup = self.clear(keep_connection=protocol == "tmux")
         if not self.rect:
             cleanup += saved(self.erase(top, w, h))
-        changed = key != self.key
         if changed:
             self.previous = None
             if self.layout is not canvas.layout:
@@ -504,7 +545,16 @@ class Graphics:
             self.scene = PixelMap(canvas, (w * cw, h * ch), canvas.geometry, self.lanes)
         self.rect = top, w, h
         scene = self.scene
-        if protocol == "kitty":
+        if self.cursor and not quick:
+            # Restore the small moving markers before applying a regular
+            # tile delta. A marker can sit outside all the changed tiles.
+            _, self.replay, restore = self.cursor
+            cleanup += saved(restore)
+            self.cursor = None
+            self.previous = None
+        if quick:
+            delta = self.move_cursor(view)
+        elif protocol == "kitty":
             if not self.ids:
                 n = int.from_bytes(os.urandom(3), "big") + 1
                 self.ids = n, n + 1
@@ -544,6 +594,38 @@ class Graphics:
                 return cleanup + self.replay
         return cleanup + saved(delta)
 
+    def move_cursor(self, view):
+        """Keep the graph on screen. Transfer only the old and new marker cells."""
+        if not self.cursor:
+            self.previous = None
+            base = self.scene.render(view, layer="base")
+            delta = self.image_tiles(base, "tmux")
+            neutral = self.replay
+        else:
+            base, neutral, delta = self.cursor
+        top, w, h = self.rect
+        cw, ch = base.width // w, base.height // h
+        client, _, pixels = self.confirmed
+        step = client[1] // gcd(client[1], pixels)
+        restore, ink = [], []
+        for n in dict.fromkeys((view.node, view.canvas.hover or view.node)):
+            box = self.scene.box([self.scene.points[n]], step)
+            x, y, cols, rows = box
+            at = position(x, y + top)
+            pw, ph = cols * cw, rows * ch
+            patch = Surface(pw, ph, base.region(x * cw, y * ch, pw, ph))
+            marker = self.scene.render(
+                view, layer="cursor", box=box, background=patch.pixels
+            )
+            for surface, packets in ((patch, restore), (marker, ink)):
+                packets.append(
+                    wrap(saved(at + iterm(surface.png(map_palette()), cols, rows)))
+                )
+        self.cursor = base, neutral, b"".join(restore)
+        overlay = b"".join(ink)
+        self.replay = neutral + saved(overlay)
+        return delta + overlay
+
     def image_tiles(self, image, protocol):
         top, w, h = self.rect
         cw, ch = image.width // w, image.height // h
@@ -572,15 +654,7 @@ class Graphics:
                 pw, ph = min(width, w - x) * cw, min(height, h - y) * ch
                 if protocol == "sixel":
                     ph -= ph % 6
-                start = 4 * (y * ch * image.width + x * cw)
-                pitch = 4 * image.width
-                if pw == image.width:
-                    raw = image.pixels[start : start + pitch * ph]
-                else:
-                    raw = b"".join(
-                        image.pixels[i : i + 4 * pw]
-                        for i in range(start, start + pitch * ph, pitch)
-                    )
+                raw = image.region(x * cw, y * ch, pw, ph)
                 old = self.tiles.get((x, y))
                 if old and old[0] == raw:
                     tiles[x, y] = old
