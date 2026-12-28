@@ -1120,7 +1120,10 @@ class Bridge:
         ):
             if not live or "decision_context" in self.foreign_context:
                 raise ValueError("Recover reviews only during an active turn")
-            return c.read_open_reviews(args)
+            result = c.read_open_reviews(args)
+            if path and portable_turn and c.portable and result["open_reviews"]:
+                self.refresh_review_path(result, budget=REPAIR_BYTES - 64)
+            return result
         if "branch_cursor" in args:
             if not live or "decision_context" in self.foreign_context:
                 raise ValueError("Branch browsing requires an active selection")
@@ -1275,6 +1278,8 @@ class Bridge:
         if before is not None:
             c.changed(before, result.get("saved", ()))
         changed = seq != self.board.seq or version != self.board.input_version
+        if path and changed and result.get("saved") and can_read_work and c.portable:
+            self.refresh_review_path(result)
         if work or (
             changed
             and "saved" in result
@@ -1300,6 +1305,15 @@ class Bridge:
         if changed:
             self.ui.notice("")
         return result
+
+    def refresh_review_path(self, result, **limits):
+        """Portable Codex keeps the original user item across compaction."""
+        try:
+            result.update(self.composer.temporary_selection(response=result, **limits))
+        except ERRORS as exc:
+            # A successful write stays committed even when a concurrent
+            # change prevents the updated selection from being read.
+            result["work_notice"] = str(exc)
 
     def stale_review(self, conflict):
         """Use the same scoped read as a manual retry after the write rolled back."""
@@ -1633,6 +1647,8 @@ class Bridge:
             )
             if path.read_only_tip:
                 message += f" D{path.tip:02} is read-only. Resolve only the listed inputs from D{number:02}."
+            if not self.native:
+                message += ' After compaction, refresh this path with decisions=[] and review_cursor="current".'
         elif source.get("merge_repo"):
             message = "Review the trial merged into the original checkout. Check the staged changes and affected decisions against the current constraints of the original project and selected trial inputs. Leave the changes uncommitted."
         params = self.envelope("Review", number, message)

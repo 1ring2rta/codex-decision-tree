@@ -272,6 +272,8 @@ For example, changing a validation split affects both a confidence interval and 
 
 Already confirmed the report? You can still choose **Review this path** while one of its inputs needs attention. If you [changed both the split and the reference cohort](../tests/confirmed_report.py), pick one edit. The preview marks the report **Read-only**. Main sees the report and its rules and can resolve just the listed inputs from that edit. Changing an input can put the report up for a fresh review.
 
+You can also confirm the report first and finish checking its inputs later in the same turn. If the report drops the legend, [the remaining review](../tests/review_refresh.py) drops the legend rule and keeps the axis labels. Main can recover that shorter list after Codex compacts the conversation. Your saved work stays where you left it.
+
 Open [the replay](validation/review.html) from a checkout. Step through the example with **Next** or watch it in 24 seconds. Expand **Inspect the request and tool results** to see how the adapter handles a call that tries to approve the export too.
 
 You can [review the validation report while working on the benchmark](validation/README.md#review-validation-while-working-on-the-benchmark). Main receives the validation rules for that review. Your next ordinary message picks up the benchmark and its own rules.
@@ -485,6 +487,7 @@ python3 tests/replacement_result.py bin/codex --portable --graph --match --inter
 python3 tests/review_path.py bin/codex
 python3 tests/focused_review.py bin/codex --compose --portable
 python3 tests/confirmed_report.py bin/codex --compose --portable
+python3 tests/review_refresh.py bin/codex --compose --portable
 python3 tests/constraint_route.py bin/codex
 python3 tests/recover_rule.py bin/codex
 python3 tests/shared_recovery.py bin/codex

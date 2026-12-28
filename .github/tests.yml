@@ -244,3 +244,5 @@ jobs:
           python3 tests/focused_review.py bin/codex --compose --portable --enable code_mode_only
           python3 tests/confirmed_report.py bin/codex --compose --portable
           python3 tests/confirmed_report.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/review_refresh.py bin/codex --compose --portable
+          python3 tests/review_refresh.py bin/codex --compose --portable --enable code_mode_only

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from review_rule_test import ReviewProject, choice
@@ -37,7 +38,12 @@ def launch(project, path):
         turnId="review",
         item=dict(type="userMessage", content=req["params"]["input"]),
     )
-    return event, context, project.c.project("review", 128000)["context"]
+    plan = (
+        project.c.project("review", 128000)["context"]
+        if b.native
+        else json.loads(data["decision_context"]["value"])
+    )
+    return event, context, plan
 
 
 class Focused(ReviewProject):
@@ -57,6 +63,181 @@ class Focused(ReviewProject):
         return dict(
             id=n, revision=self.board.rows[n]["revision"], review="keep", **fields
         )
+
+    def portable(self):
+        self.b.native = False
+        self.b.tool_config = {"command": "/adapter"}
+
+    def test_approval_changes_the_live_path_and_the_quote_owners(self):
+        self.seed(
+            dict(quote="Label each series.", nodes=[3, 4, 5]),
+            dict(quote="Export a table.", nodes=[3]),
+        )
+        path, _ = self.open_path()
+        initial = self.call(review_cursor="current")
+        self.assertNotIn("read_only_tip", initial["open_reviews"][0])
+        self.call(self.keep(4, depends_on=[2]))
+        current = self.call(review_cursor="current")
+        self.assertTrue(current["open_reviews"][0]["read_only_tip"])
+        self.assertNotIn("decision_context", current)
+        page = self.call(review_id=path.receipt)
+        (rule,) = self.call(intent_cursor=page["intent_cursor"])["intents"]
+        self.assertEqual(rule["nodes"], [4])
+        self.assertEqual(rule["other_node_count"], 2)
+        self.assertNotIn("Exporter", str(page))
+        self.assertEqual(self.c.work, (6,))
+
+    def test_confirmed_input_drops_disconnected_pages_in_portable_review(self):
+        self.portable()
+        self.seed(dict(quote="Check the score.", nodes=[2]))
+        self.save("score.py", "score", [2])
+        self.c.use((6,))
+        path, (_, _, start) = self.open_path()
+        page = self.call(review_id=path.receipt)
+        self.assertIn("score.py", str(self.call(patch_cursor=page["patch_cursor"])))
+        retained = self.call(review_cursor="current")
+        self.assertNotIn("work_cursor", retained)
+        self.assertEqual(retained["decision_context"], start)
+        self.assertIn(
+            "Check the score.", str(self.call(intent_cursor=page["intent_cursor"]))
+        )
+        saved = self.call(self.keep(4, depends_on=[3]))
+        fresh = self.call(review_cursor="current")
+        self.assertEqual(fresh["decision_context"], saved["decision_context"])
+        (opened,) = fresh["open_reviews"]
+        self.assertTrue(opened["read_only_tip"])
+        self.assertEqual(opened["review_count"], 1)
+        self.assertNotIn("score.py", str(fresh))
+        self.assertNotIn("Check the score.", str(fresh))
+        for field in ("intent_cursor", "patch_cursor", "review_cursor"):
+            cursor = start[field] if field == "review_cursor" else page[field]
+            with self.assertRaises(ValueError):
+                self.call(**{field: cursor})
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(self.keep(2))
+        self.assertEqual(self.c.work, (6,))
+
+    def test_portable_compaction_loses_the_first_write_but_not_the_open_review(self):
+        self.portable()
+        self.open_path()
+        self.c.observed_compaction()
+        # No path change yet. The original submission is still sufficient.
+        saved = self.call(self.keep(4, depends_on=[2]))
+        self.assertEqual(saved["saved"], [dict(id=4, revision=3)])
+        self.c.observed_compaction()
+        before = self.board.seq
+        pending = self.keep(2)
+        conflict = self.call(pending)
+        self.assertIn("Inputs changed", conflict["error"])
+        self.assertEqual(self.board.seq, before)
+        self.assertEqual(conflict["decision_context"], saved["decision_context"])
+        self.assertNotIn("work_cursor", conflict)
+        self.assertEqual(self.call(pending)["saved"], [dict(id=2, revision=3)])
+        self.assertEqual(self.c.work, (6,))
+
+    def test_portable_review_rejects_a_write_after_the_recovered_rule_changes(self):
+        self.portable()
+        first, _ = self.joined_report()
+        launch(self, first)
+        self.seed(dict(quote="Use seconds.", nodes=[4]))
+        current = self.call(review_cursor="current")
+        self.assertIn("Use seconds.", str(current["decision_context"]))
+        self.seed(dict(quote="Always give the sample count.", nodes=[4]))
+        before = self.board.seq
+        conflict = self.call(self.keep(2))
+        self.assertIn("Inputs changed", conflict["error"])
+        self.assertIn("sample count", str(conflict["decision_context"]))
+        self.assertNotIn("work_cursor", conflict)
+        self.assertEqual(self.board.seq, before)
+        self.seed(dict(quote="Do not upload raw scores.", nodes=[5]))
+        accepted = self.call(self.keep(2))
+        self.assertNotIn("raw scores", str(accepted))
+        self.assertEqual(accepted["saved"], [dict(id=2, revision=3)])
+        self.assertEqual(
+            self.call(review_cursor="current"), dict(open_reviews=[], review_total=0)
+        )
+        self.assertEqual(self.c.work, (6,))
+
+    def test_portable_review_refresh_failure_cannot_undo_a_commit(self):
+        self.portable()
+        self.open_path()
+        with patch.object(
+            self.c, "portable_selection", side_effect=ValueError("Changed")
+        ):
+            result = self.call(self.keep(4))
+        self.assertEqual(
+            result, dict(saved=[dict(id=4, revision=3)], work_notice="Changed")
+        )
+        self.assertFalse(self.board.rows[4]["needs_review"])
+        refreshed = self.call(review_cursor="current")["decision_context"]
+        self.assertEqual(refreshed["choices"][0]["revision"], 3)
+        self.assertEqual(self.c.work, (6,))
+
+    def test_compact_receipt_preserves_longer_pages_without_collecting_cursors(self):
+        self.portable()
+        tip = 2
+        for n in range(15):
+            tip = self.add_choice(str(n) + "界" * 232, tip)
+        self.seed(
+            *(dict(quote=f"Rule {i} " + "界" * 227, nodes=[tip]) for i in range(7))
+        )
+        self.board.correct(self.board.rows[1], "<" * 1200)
+        path = self.board.path_review(1, tip)
+        launch(self, path)
+        written = self.call(self.keep(tip))
+        current = self.call(review_cursor="current")
+        self.assertLessEqual(
+            max(projected_bytes(current), tool_bytes(current)) + 64, 4096
+        )
+        first, second = written["decision_context"], current["decision_context"]
+        self.assertGreater(len(first["choices"]), len(second["choices"]))
+        self.assertNotEqual(first["decision_cursor"], second["decision_cursor"])
+        for packet in (first, second):
+            for field in ("decision_cursor", "intent_cursor", "review_cursor"):
+                page = self.call(**{field: packet[field]})
+                self.assertLessEqual(tool_bytes(page), 8192)
+        count = len(self.c.input_pages)
+        for _ in range(4):
+            self.assertEqual(self.call(review_cursor="current"), current)
+            self.assertEqual(len(self.c.input_pages), count)
+        self.call(self.keep(2))
+        for packet in (first, second):
+            with self.assertRaises(ValueError):
+                self.call(decision_cursor=packet["decision_cursor"])
+
+    def test_portable_reply_follows_the_refreshed_report_after_compaction(self):
+        self.portable()
+        self.begin("edit", (6,), project=False)
+        self.change()
+        self.finish()
+        launch(self, self.board.path_review(1, 4))
+        self.call(self.keep(2), self.keep(4))
+        self.c.reply = "The interval report is ready."
+        self.finish()
+        self.c.observed_compaction()
+        for n in (1, 2, 4, 5):
+            view = Composer(self.board)
+            view.use([n])
+            plan = view.project("answer", 128000, 1)
+            if n == 4:
+                self.assertEqual(plan["reply_nodes"]["review"], ["D04"])
+            else:
+                self.assertIn("review", plan["omit"])
+
+    def test_portable_review_retires_the_tip_without_reverting_to_saved_work(self):
+        self.portable()
+        path, _ = self.open_path()
+        saved = self.call(dict(id=4, revision=2, review="retire"))
+        self.assertEqual(saved["decision_context"]["work"], ["D01"])
+        current = self.call(review_cursor="current")
+        self.assertEqual(current["decision_context"]["work"], ["D01"])
+        self.assertNotIn("Independent work", str(current))
+        self.assertTrue(current["open_reviews"][0]["read_only_tip"])
+        self.assertEqual(
+            [r["id"] for r in self.call(review_id=path.receipt)["records"]], [1]
+        )
+        self.finish()
+        self.assertEqual(Composer(self.board).work, (6,))
 
     def test_source_correction_and_shared_quotes_only_for_this_path(self):
         self.seed(

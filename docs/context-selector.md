@@ -445,6 +445,10 @@ Main can confirm D07 first. Its rules still name D07 and its current inputs. If 
 
 On a confirmed report, `pending_by_edit` walks the inputs once and groups pending choices by the edit that owns them. In the [two-edit example](../tests/confirmed_report.py), the user selects the cohort change D03 on D08. Main gets D08 and D03 as work cards, the wording of D08, its rule about units and a single pending choice D04. The edit and `review_cursor="current"` both identify D08 with `review_path: 8` and `read_only_tip: true`. A batch that includes D08 fails in full. The other edit's pending input stays marked. Its previous wording and pending files are unavailable through this review's cursors. Rewriting D04 can trigger a separate review of D08.
 
+When Main [confirms D07 and removes D04](../tests/review_refresh.py) during the review, the next native request follows the remaining dependencies. D07 becomes read-only and still owns its rule about axis labels. The legend rule on D04 leaves the selection. The list and its quote pages use the same scope.
+
+Portable Codex can retain the original user item and discard a later tool result during compaction. A successful path edit returns the updated `decision_context`. To recover an open path, Main calls `decisions=[]` with `review_cursor="current"`. The response includes the current selection alongside the review ID. After compaction, a write based on a superseded selection fails as a batch and returns the current inputs for reassessment. These temporary reads never issue a `work_cursor`.
+
 In native mode the reply belongs to D07. D01 can invalidate the reply when its inputs change, but opening D01 or D06 alone cannot bring back the report's answer. This holds for recent replies and excerpts read after compaction. In portable mode Codex still manages the transcript.
 
 ### Inputs from another branch

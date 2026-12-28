@@ -1306,6 +1306,14 @@ class Composer:
 
     def observed_compaction(self):
         """Mark portable replies as eligible only after an observed boundary."""
+        if self.review_path and self.portable:
+            # Codex can retain the submitted context and drop newer tool
+            # results. Check writes against that original selection until
+            # a fresh read actually delivers the current path again.
+            self.basis = self.portable.basis
+            self.sources = {}
+            self.targets = {}
+            self.epoch = None
         with closing(sqlite3.connect(self.board.db, timeout=0.25)) as db, db:
             if (
                 db.execute(
@@ -1888,8 +1896,11 @@ class Composer:
         allow_recovery=True,
         intent_scope=None,
         review_path=None,
+        window=None,
     ):
         """Use the same bounded selection for submitted chat and explicit lookup."""
+        if window is None:
+            window = PORTABLE_WINDOW
         selection = None
         distances = None
         if nodes:
@@ -1897,7 +1908,7 @@ class Composer:
                 self.parts.refresh(if_changed=True)
             selection, data, room = self.context(
                 nodes,
-                PORTABLE_WINDOW,
+                window,
                 allow_recovery=allow_recovery,
                 intent_scope=intent_scope,
             )
@@ -1905,7 +1916,7 @@ class Composer:
             distances = self.page_distances(nodes, selection)
             refs = selection.intents
         else:
-            data = self.project_only(PORTABLE_WINDOW)
+            data = self.project_only(window)
             if not data:
                 return {}, ()
             refs = self.decision_index().project_intents
@@ -2000,23 +2011,64 @@ class Composer:
         """Refresh exactly the scope of a portable request after a rejected write."""
         if self.follows_work() and self.focus:
             return self.read_work()
+        return self.temporary_selection()
+
+    def temporary_selection(self, *, response=None, budget=REVIEW_BYTES):
         # A temporary question or review has no right to read or advance
         # the saved working position. It can still see its own selection.
         if not self.portable or self.portable.nodes != self.focus:
             raise ValueError("Wait for the next selection before writing")
-        self.board.refresh()
+        # A write or open-review lookup has already loaded its own snapshot.
+        # A second refresh here could pair an old list with newer input.
+        if response is None:
+            self.board.refresh()
         if self.review:
             self.board.check_review(self.board.rows, self.review)
-        inputs = self.portable.inputs
-        if self.valid(inputs) != inputs:
+        inputs = self.valid(self.portable.inputs)
+        if inputs != self.portable.inputs and not (inputs and self.review_path):
             raise ValueError("The original selection is no longer available")
-        data, pages = self.portable_selection(
-            inputs,
-            allow_recovery=False,
-            intent_scope=self.review_owners(inputs),
-            review_path=self.review_path,
-        )
-        self.basis = self.input_basis(inputs, packet=data, pages=pages)
+        scope = self.review_owners(inputs)
+        # On a long review the same tool result may already contain a
+        # renewed receipt. Keep room for Code Mode's second JSON encoding.
+        for window in (PORTABLE_WINDOW, min(PORTABLE_WINDOW, 12288)):
+            data, pages = self.portable_selection(
+                inputs,
+                previous=self.input_pages,
+                allow_recovery=False,
+                intent_scope=scope,
+                review_path=self.review_path,
+                window=window,
+            )
+            if response is None:
+                break
+            combined = dict(response, decision_context=data)
+            if max(tool_bytes(combined), projected_bytes(combined)) <= budget:
+                break
+        else:
+            raise ValueError('Read the latest review with review_cursor="current".')
+        basis = self.input_basis(inputs, packet=data, pages=pages, previous=self.basis)
+        if self.review_path:
+            # Different envelopes can leave different amounts of space.
+            # Both starting cursors still serve this selection. Credit a
+            # result read from either one, separately from review-only reads.
+            keys = {page.key for page in pages}
+            snapshot = revision(self.board)
+            retained = []
+            for page in self.input_pages:
+                if page.key in keys:
+                    continue
+                if page.review_id is None:
+                    if page.revision != snapshot:
+                        continue
+                    if page.field == "decision_cursor":
+                        page = replace(page, read_results=basis.paged_results)
+                retained.append(page)
+            pages += tuple(retained)
+            # This tool response supplied new versions after the original
+            # portable submission. Only the report can own the final reply.
+            self.sources = basis.paths.copy()
+            self.epoch = UNKNOWN_WINDOW
+        self.basis = basis
         self.input_pages = pages
         return dict(decision_context=data)
 
@@ -2220,7 +2272,7 @@ class Composer:
                     # A graph merge can have explicit inputs outside the
                     # source's causal path. Re-read those same live owners.
                     order = (*roots, *inputs)
-                    if self.review_path and self.review_path.read_only_tip:
+                    if self.review_path:
                         order = tuple(
                             dependency_order(
                                 index.parents, (self.review_path.tip, source)

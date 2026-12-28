@@ -473,6 +473,36 @@ class ReviewReports(ReviewProject):
         self.assertEqual(self.board.reviews.pending(4), [last])
         self.assertEqual(self.board.reviews.pending(1), [2])
 
+    def test_long_and_short_packets_credit_only_results_main_actually_reads(self):
+        from focused_review_test import launch
+
+        self.b.native = False
+        self.b.tool_config = {"command": "/adapter"}
+        self.c.use((self.other,))
+        sources = [3] + [self.add_choice(f"Measurement {n}") for n in range(7)]
+        for n in sources:
+            self.accept(n, f"Result {n}" + '漢"\\' * 20)
+        score = self.add_choice("Calculate the median", 2, *sources)
+        report = self.add_choice("Summarize the median", score)
+        self.seed(
+            *(dict(quote=f"Rule {i} " + "界" * 227, nodes=[report]) for i in range(7))
+        )
+        self.board.correct(self.board.rows[1], "<" * 1200)
+        launch(self, self.board.path_review(1, report))
+        first = self.call(self.keep(report))["decision_context"]
+        # Leave less room beside the receipt than beside the single write.
+        with patch("bridge.REPAIR_BYTES", 3400):
+            short = self.call(review_cursor="current")["decision_context"]
+        self.assertNotEqual(first["decision_cursor"], short["decision_cursor"])
+        source = sources[-1]
+        update = self.replace(score, "Check the score", source)
+        with self.assertRaisesRegex(ValueError, "received"):
+            self.call(update)
+        page = self.call(decision_cursor=first["decision_cursor"])
+        self.assertIn(source, agent_results.received(page))
+        self.call(update)
+        self.assertEqual(agent_results.cited(self.board.rows[score]), [source])
+
     def test_replacing_the_source_report_renews_only_the_selected_path(self):
         from focused_review_test import launch
 

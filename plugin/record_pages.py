@@ -132,6 +132,10 @@ class OpenReviews:
             return
         records = board.record_pages.for_path(path)
         pending = records.review_ids(board.reviews)
+        if path:
+            # The user may have opened a pending report and Main may
+            # already have confirmed it before recovering this review.
+            self.read_only_tip = path.tip not in pending.get(path.receipt, ())
         for receipt, n in reversed(receipts.items()):
             try:
                 board.check_review(board.rows, (n, receipt))
@@ -173,7 +177,7 @@ class OpenReviews:
                 item["graph_edit"] = True
             if self.path:
                 item["review_path"] = self.path.tip
-                if self.path.read_only_tip:
+                if self.read_only_tip:
                     item["read_only_tip"] = True
             elif n in board.intent_reviews:
                 item["detached_quotes"] = True
