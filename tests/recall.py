@@ -33,6 +33,38 @@ def eligible(parents, roots, targets):
 
 
 class Excerpts(unittest.TestCase):
+
+    def test_a_shared_registration_checks_writes_without_joining_later_answers(self):
+        index = DecisionIndex(
+            parents={1: (), 2: (), 3: ()},
+            versions=dict.fromkeys((1, 2, 3), "v"),
+            path_versions={1: "split", 2: "score", 3: "other"},
+        )
+        owners = {1: "split", 2: "score"}
+        receipt = Reply("seed", owners, path_versioned=True, registration=True)
+        extra = Reply(
+            "rule",
+            owners,
+            path_versioned=True,
+            evidence={2: {3: "other"}},
+            registration=True,
+        )
+        joint = Reply("pair", owners, path_versioned=True)
+        for records, inherited in (
+            ([receipt], {}),
+            ([receipt, extra], {3: "other"}),
+            ([receipt, joint], {2: "score"}),
+            ([joint, receipt], {2: "score"}),
+        ):
+            plan = select_context(index, [1], records, visible=[r.ref for r in records])
+            self.assertEqual(plan.reply_inputs, {2: "score", **inherited})
+            self.assertEqual(plan.inherited_inputs, inherited)
+            self.assertFalse(plan.omit or plan.recall)
+        index.path_versions[2] = "new score"
+        stale = select_context(index, [1], [receipt], visible=["seed"])
+        self.assertEqual(stale.omit, {"seed": "superseded"})
+        self.assertFalse(stale.reply_inputs or stale.inherited_inputs)
+
     def test_present_turns_have_exact_sources_and_cannot_use_excerpt_slots(self):
         index = DecisionIndex({1: (), 2: (), 3: ()}, dict.fromkeys((1, 2, 3), "v"))
         parts = {-1: Material(1, 1), -2: Material(1, 1)}
@@ -256,6 +288,83 @@ class SavedTurns(unittest.TestCase):
     def compare(self, *refs, **extra):
         return self.composer.read_replies(
             dict(decisions=[], compare_replies=list(refs), **extra)
+        )
+
+    def test_only_a_whole_local_rule_is_a_shared_registration(self):
+        c = self.composer
+        c.use([1, 2])
+        rule = "Use all folds."
+        local = dict(quote=rule, nodes=[1])
+        for turn, text, intents in (
+            ("rule", rule, [local]),
+            ("part", rule + " Compare both reports.", [local]),
+            ("combined", rule, [local, dict(local, nodes=[2])]),
+            ("old", rule, [dict(local, source="history")]),
+            ("edit", rule, [dict(local, id=1, revision=1)]),
+            ("global", rule, [dict(quote=rule, project=True)]),
+            ("answer", rule, []),
+        ):
+            c.project(turn, 128000, 1)
+            c.remember_chat([text])
+            if intents:
+                c.saved_intents(intents)
+            c.reply = "Acknowledged"
+            c.finish(turn, True)
+        restored = Composer(Board(self.board.home, self.board.thread))
+        replies = restored.history(1).replies
+        self.assertEqual(len(replies), 7)
+        self.assertEqual([r.ref for r in replies if r.registration], ["rule"])
+        restored.use([2])
+        for r in replies:
+            packet = restored.project("next", 128000, 1, assistant_turns=[r.ref])
+            basis = restored.cache.delivered_basis(packet)
+            self.assertEqual(set(basis.paths), {1, 2})
+            self.assertEqual(
+                set(basis.inherited or {}), set() if r.registration else {1}
+            )
+
+    def test_only_a_delivered_page_can_pass_on_an_indirect_reply_source(self):
+        b, c = self.board, self.composer
+        c.use([1, 2])
+        c.project("joint", 128000, 1)
+        c.reply = "Averaged per fold"
+        c.finish("joint", True)
+        c.use([1])
+        p = c.project("follow", 128000, 1, assistant_turns=["joint"])
+        c.basis = c.cache.delivered_basis(p)
+        c.reply = "Name the column fold_mean"
+        c.finish("follow", True)
+        for i in range(5):
+            self.save(f"independent-{i}", 1)
+
+        for turn in ("staged", "sent", "replaced"):
+            plan = c.project(turn, 128000, 2)
+            c.basis = c.cache.delivered_basis(plan)
+            self.assertEqual(set(c.basis.paths), {1})
+            self.load(plan["context"]["reply_cursor"])
+            self.assertIn("follow", c.cache.packet["reply_nodes"])
+            if turn != "staged":
+                page = c.project(turn, 128000, 2)
+                c.basis = c.cache.delivered_basis(page)
+                self.assertEqual(set(c.basis.paths), {1, 2})
+                self.assertNotIn("D02", str(page))
+            if turn == "replaced":
+                self.compare("D01")
+                last = c.project(turn, 128000, 2)
+                self.assertNotIn("follow", last["reply_nodes"])
+                c.basis = c.cache.delivered_basis(last)
+                self.assertEqual(set(c.basis.paths), {1})
+            c.reply = "Answer to " + turn
+            c.finish(turn, True)
+        restored = Composer(Board(b.home, b.thread))
+        self.assertEqual(restored.work, (1,))
+        old = restored.project("before", 128000, 3)
+        self.assertEqual(set(old["reply_nodes"]), {"sent", "staged", "replaced"})
+        b.correct(b.rows[2], "Count each participant once")
+        now = restored.project("later", 128000, 3)
+        self.assertEqual(set(now["omit"]), {"joint", "follow", "sent"})
+        self.assertEqual(
+            set(now["reply_nodes"]), {"staged", "replaced", "independent-4"}
         )
 
     def test_direct_comparison_does_not_consume_or_duplicate_the_stream(self):

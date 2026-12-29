@@ -162,6 +162,8 @@ The shared reply is relevant to history. A host can keep it when present. Replay
 | `recoverable` | Each unplaced quote ID mapped to its eligible neighbors within the selection, nearest first. These IDs leave active rules and reply versions unchanged. |
 | `omit` | Candidates for omitting ordinary historical assistant replies, with local reasons. Never delete the originals. |
 | `recall` | Candidates for recovery. Recheck absence in the final input before including a bounded excerpt. |
+| `reply_inputs` | Versions contributed by visible replies to this request's write check. |
+| `inherited_inputs` | The subset that also affects the validity of the new answer. |
 | `recall_targets` | Each eligible reply ID mapped to its selected card IDs. Older records use their decision owners. |
 | `visible_targets` | Verified card IDs for replies the host reports as present. A visible answer consumes no excerpt slot. |
 
@@ -632,13 +634,21 @@ In the [terminal test](../tests/review_path.py), four of five affected choices l
 
 For a note C02 attached to C01 under D04, selecting C02 brings in C02, C01 and the decisions starting at D04. Selecting D04 alone brings in neither note. Pass an optional mapping of IDs to `Material(owner, parent, sources, turn)` as `material` to `select_context`. Traversal stops at an owner boundary. A decision under review contributes only its status.
 
-**Ask once** fills unused space with `codex_explanation` for the cards you asked about. Each entry contains the reason and impact Codex recorded. Explanations of prerequisites stay out unless you select those cards too. Main can read the selected cards with `decisions=[]` and `after_id=0`, then continue from `next_after_id`. The usual selection cursors cover prerequisites, notes and other active context. Pending choices expose their status.
+**Ask once** adds `codex_explanation` for the cards you asked about. Each entry contains the reason and impact Codex recorded. Explanations of prerequisites stay out unless you select those cards too. Selecting a card and its note includes the explanation once.
+
+The [question renderer](../plugin/questions.py) first fills spare space after the ordinary selection, including user instructions, file hints, excerpts and cursors. Remaining explanations share up to 512 extra bytes, capped at one eighth of the normal budget. The initial packet stays within 16 KiB. A long explanation can never displace an entry that already fit. The [long path test](../tests/ask_budget.py) checks the opening request at D60 after compaction and restart.
+
+Main can read the selected cards with `decisions=[]` and `after_id=0`, then continue from `next_after_id`. The usual selection cursors cover prerequisites, notes and other active context. Pending choices expose their status.
 
 During the [question](../tests/ask_once.py), the decision tool accepts only those reads. The adapter binds this limit to the graph action and the matching turn. Typing an Ask heading in chat leaves the tool in its ordinary mode. A queued follow-up takes over when Codex delivers the matching user message. The interrupted question cannot claim that reply. This limit leaves native history and file permissions unchanged.
 
 Each new question records the path and explanation version of each selected owner. A change to either marks the answer with `reply_status: "outdated"` in the next selection. Main still gets the question. You can read the original answer locally. Older path-only receipts keep their original checks. Answers without saved versions carry `unverified`. Trials check inherited answers against the trial's own decisions.
 
 A follow-up inherits the sources of current answers along its selected path. Suppose the report and scoring cards jointly led to a session score, then a follow-up proposed the column name `session_score`. Switching to participant scoring invalidates both answers. Checking the score's version adds no extra notes or decisions to the report. A question asked after the change sees the old answer's status and does not inherit its obsolete sources.
+
+This also works when the [joint answer is still in native chat](../tests/reply_inheritance.py). The adapter saves the extra source versions with the follow-up if the joint answer appeared in the final model request. A page staged for a later request or replaced before that request contributes nothing. These versions affect whether the answer is current. They add no owners, graph edges or review tasks. The check is conservative because the adapter can see which answers were supplied but cannot tell which ones the model relied on. A portable host supplies no index of visible replies, so the adapter records the sources it can verify from explicit selections.
+
+Creating several cards on an empty map gives their first reply several owners. The same can happen when the whole user message is saved as a single new local rule. A later prompt on one branch can still see that reply. The native adapter checks all of its visible sources before accepting a write. Only explicit additional evidence carries over to the new answer. In the [branch test](../tests/branch_recall.py), changing the split removes its audit and keeps the independent metric checks. Older receipts without this distinction keep the conservative behavior.
 
 In native mode, a completed one-off answer belongs to the discussion card. The host can keep the original turn when present and use the linked answer as a fallback. After compaction, the saved answer travels with the card. A turn that also changed a decision keeps its ordinary decision attribution. Portable mode leaves the host transcript intact.
 

@@ -2182,6 +2182,92 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.event("turn/completed", turn=dict(id="main", status="interrupted"))
         self.assertIn("error", await self.read_omitted(review))
 
+    async def test_last_visible_join_controls_answers_after_a_branch_edit(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.native = True
+        c.use([1, 2])
+        c.project("both", 128000, 7)
+        c.reply = "Use the full folds for each label."
+        c.finish("both", True)
+        c.use([1])
+        notes = {}
+        for kind in ("chat", "ask"):
+            for seen in (False, True):
+                turn = f"{kind}-{seen}"
+                if kind == "ask":
+                    node = b.ask(c.parts, 1, board.rows[1], "Which folds?")
+                    message = json.loads(b.writer.write.call_args.args[0])
+                    self.ack(turn, req=message["id"])
+                    self.deliver(message["params"]["input"][0]["text"], turn=turn)
+                    notes[turn] = node
+                else:
+                    self.event("turn/started", turn=dict(id=turn))
+                for visible in (not seen, seen):
+                    plan = await self.native_request(
+                        turn,
+                        assistant_turns=["both"] if visible else [],
+                        assistant_turns_complete=True,
+                    )
+                    self.assertEqual(plan["context"]["work"], ["D01"])
+                    self.assertNotIn("D02", str(plan))
+                    self.assertFalse(plan["recalled"])
+                    self.assertEqual(set(c.basis.paths), {1, 2} if visible else {1})
+                self.complete(turn, reply="Answer for " + turn)
+                self.assertEqual(c.work, (1,))
+        self.change_rule(2)
+        restored = Composer(Board(self.home, board.thread))
+        restored.use([1, *notes.values()])
+        visible = restored.project(
+            "check",
+            128000,
+            7,
+            assistant_turns=["both", "chat-True", "chat-False", *notes],
+        )
+        self.assertEqual(set(visible["omit"]), {"both", "chat-True", "ask-True"})
+        later = restored.project("compact", 128000, 8)
+        self.assertEqual(later["recalled"], [["chat-False", "Answer for chat-False"]])
+        current, outdated = later["context"]["material"]
+        self.assertEqual(current["reply"], "Answer for ask-False")
+        self.assertEqual(outdated["reply_status"], "outdated")
+        self.assertEqual(outdated["question"], "Which folds?")
+        self.assertNotIn("reply", outdated)
+        self.assertNotIn("D02", str(later))
+
+    async def test_selected_owner_and_its_note_share_one_explanation(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tool_config = {"command": "/adapter"}
+        row = board.rows[1]
+        note = c.parts.add(1, row, "Only the training labels")
+        c.parts.add(1, row, "Separate experiment")
+        for native in (False, True):
+            b.native = native
+            turn = f"ask-{native}"
+            node = b.ask(c.parts, 1, row, "Why?", [(note, row)])
+            request = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=request["id"])
+            self.deliver(request["params"]["input"][0]["text"], turn=turn)
+            if native:
+                context = (await self.native_request(turn))["context"]
+            else:
+                extra = request["params"]["additionalContext"]
+                context = json.loads(extra["decision_context"]["value"])
+            self.assertEqual(context["work"], ["D01", "C01"])
+            self.assertEqual(str(context).count("codex_explanation"), 1)
+            self.assertIn("Only the training labels", str(context))
+            self.assertNotIn("Separate experiment", str(context))
+            self.assertEqual((await self.tool_call(after_id=0))["total"], 1)
+            self.complete(turn, reply="No missing classes")
+            self.assertEqual(
+                c.parts.links[node].sources, {1: c.decision_index().answer_versions[1]}
+            )
+            self.assertEqual(c.work, (2,))
+
     async def test_follow_up_inherits_only_live_answer_inputs(self):
         self.fixture()
         b, c, board = self.b, self.ui.composer, self.ui.board

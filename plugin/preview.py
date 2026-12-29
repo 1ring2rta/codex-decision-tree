@@ -919,8 +919,11 @@ class ContextPreview:
             status = "Unavailable"
         elif n < 0:
             item = view.parts.items[n]
-            status = item["state"].capitalize() + " · " + label(item["parent"])
-            ink = SKY
+            notice = view.answer_notice(n)
+            status = notice or item["state"].capitalize() + " · " + label(
+                item["parent"]
+            )
+            ink = REVIEW if notice else SKY
         else:
             title = row["value"].get("title", "")
             if row.get("needs_review"):

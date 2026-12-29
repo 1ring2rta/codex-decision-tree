@@ -283,9 +283,9 @@ Suppose you see a threshold of 0.7. Ask “Why 0.7?” and Main can read the rea
 
 Select a C card to include its decision and the notes or questions leading to it. A shared note appears once. **Material 2 in · 5 on request** means Main gets two complete cards and can [read the other five](context-selector.md#notes-and-discussions) in pages. Selecting the decision alone leaves those cards out of the selection.
 
-An answer can go stale even when the threshold stays at 0.7. For instance, Codex may revise the reason after the review team's capacity changes. **Outdated replies** marks these cards. You can still read the original answer on the map. Main gets the question and its status.
+Press **Enter** on a discussion to read the question and answer together. An answer can go stale even when the threshold stays at 0.7. For instance, the review team may change its capacity and Codex may update the reason for the threshold. **Outdated · D02 context changed** identifies a source whose inputs changed. The card returns to the question. Open **Explore project → View details** to read the **Earlier answer**. Main gets the question and its status in the selection.
 
-In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. For replies shared between notes, the graph [checks every source before restoring an excerpt](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.
+In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. If a follow-up received an answer from a joint discussion, the graph [checks the other sources too](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.
 
 ### What Main sees
 

@@ -74,6 +74,8 @@ class Reply:
     targets: Mapping[Ref, Ref] = field(default_factory=dict)
     # An answer on this path can have extra inputs from a previous join.
     evidence: Mapping[Ref, Mapping[Ref, str]] = field(default_factory=dict)
+    # A batch can share a receipt without answering a combined question.
+    registration: bool = False
 
 
 class ReplyIndex:
@@ -147,6 +149,8 @@ class Selection:
     # Unique, attributable turns in a complete host window. A partial suffix
     # can label recent messages but cannot establish a total.
     window_count: int | None = None
+    # The subset of visible reply inputs that can invalidate a later answer.
+    inherited_inputs: Mapping[Ref, str] = field(default_factory=dict)
 
     @property
     def multiple_stale_results(self) -> bool:
@@ -169,21 +173,27 @@ def material_order(material, tips, owners):
         queue.append((item.parent, owner))
 
 
-def source_status(index, sources):
-    """Missing versions prevent recall without proving a joint reply obsolete."""
-    status = "current"
+def source_issue(index, sources):
+    """Name the first known changed source, or the first one we cannot check."""
+    unknown = None
     for ref, expected in sources.items():
         if not expected:
-            status = "unknown"
+            unknown = unknown or ("unknown", ref)
         elif ref in index.review or (
             ref in index.versions and ref not in index.parents
         ):
-            return "superseded"
+            return "superseded", ref
         elif ref not in index.path_versions:
-            status = "unknown"
+            unknown = unknown or ("unknown", ref)
         elif not index.matches_source(ref, expected):
-            return "superseded"
-    return status
+            return "superseded", ref
+    return unknown
+
+
+def source_status(index, sources):
+    """Missing versions prevent recall without proving a joint reply obsolete."""
+    issue = source_issue(index, sources)
+    return issue[0] if issue else "current"
 
 
 def sources_changed(index, sources):
@@ -1395,6 +1405,7 @@ def select_context(
     recall = {}
     present = {}
     reply_inputs = {}
+    registration_inputs = {}
     recall_inputs = {}
     counted = set() if complete_window else None
     if isinstance(replies, ReplyIndex):
@@ -1484,8 +1495,20 @@ def select_context(
             and reply.path_versioned
             and reply.ref in visible
         ):
-            for sources in (reply.owners, *reply.evidence.values()):
+            # Keep every visible source in the write check. A shared
+            # registration alone does not make answers on one branch
+            # depend on the others. Explicit evidence always carries over.
+            index.include_sources(
+                registration_inputs if reply.registration else reply_inputs,
+                reply.owners,
+                selected,
+            )
+            for sources in reply.evidence.values():
                 index.include_sources(reply_inputs, sources, selected)
+    inherited_inputs = reply_inputs
+    if registration_inputs:
+        reply_inputs = reply_inputs.copy()
+        index.include_sources(reply_inputs, registration_inputs)
     status = {
         n: state
         for n, state in index.result_status.items()
@@ -1513,6 +1536,7 @@ def select_context(
         status,
         reply_inputs,
         recall_inputs=recall_inputs,
+        inherited_inputs=inherited_inputs,
         window_count=len(counted) if counted is not None else None,
         refresh_first=refresh_first(index.parents, groups, status, review),
     )

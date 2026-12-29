@@ -5,7 +5,13 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from context_pages import packed, projected_bytes, reply_cost, tool_bytes
+from context_pages import (
+    MAX_CONTEXT_BYTES,
+    packed,
+    projected_bytes,
+    reply_cost,
+    tool_bytes,
+)
 from graph import label
 from record_pages import BODY_BYTES
 from wording import mark_wording
@@ -23,8 +29,14 @@ class Question:
     store: "Components"
     node: int
     targets: tuple[int, ...]
+    sources: dict[int, str] | None
     answer: str = ""
     interrupted: bool = False
+    inherited: dict[int, str] | None = None
+
+    def answer_sources(self):
+        if self.sources and self.inherited:
+            return with_inherited(self.sources, self.inherited)
 
     def matches(self, composer, turn):
         return (
@@ -95,14 +107,28 @@ class AnswerVersions(Mapping):
         return self.cache[n]
 
 
+def with_inherited(sources, extra):
+    """Combine delivery snapshots without looking versions up again at completion."""
+    merged = dict(sources)
+    for n, version in extra.items():
+        if n not in merged or (
+            AnswerVersions.covers_explanation(version)
+            and not AnswerVersions.covers_explanation(merged[n])
+        ):
+            merged[n] = version
+    return merged
+
+
 def attach(rows, owners, packet, budget, *, recalled=(), reply_nodes=None):
-    """Use leftover bytes only after context, file hints, excerpts and cursors."""
+    """Fill spare space first, then share a small allowance across the question."""
     room = budget - projected_bytes(packet)
     if recalled:
         room -= len(',"prior_replies":[]') + sum(
             reply_cost(turn, reply_nodes[turn], text) for turn, text in recalled
         )
     shown = {item["id"]: item for item in packet.get("choices", ())}
+    pending = []
+    allowance = min(512, budget // 8, MAX_CONTEXT_BYTES - budget)
     for n in dict.fromkeys(owners):
         item = shown.get(label(n))
         if not item or "decision" not in item:
@@ -113,6 +139,15 @@ def attach(rows, owners, packet, budget, *, recalled=(), reply_nodes=None):
             if cost <= room:
                 item.update(extra)
                 room -= cost
+            elif cost <= room + allowance:
+                pending.append((item, extra, cost))
+    # A long first choice must never displace a shorter explanation that
+    # already fit. Keep the dependency list and all other context unchanged.
+    room += allowance
+    for item, extra, cost in pending:
+        if cost <= room:
+            item.update(extra)
+            room -= cost
 
 
 def records(board, owners, after):

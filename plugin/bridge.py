@@ -1002,6 +1002,7 @@ class Bridge:
                         "done" if done else "interrupted",
                         "" if question.interrupted else question.answer,
                         turn=token[1],
+                        sources=question.answer_sources() if done else None,
                     )
                     if done and question.answer:
                         discussion = question.node
@@ -1159,7 +1160,10 @@ class Bridge:
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
                 # and cache invalidations do not replace a delivered basis.
-                self.composer.basis = request.delivered_basis(plan)
+                basis = request.delivered_basis(plan)
+                self.composer.basis = basis
+                if question:
+                    question.inherited = basis.inherited if basis else None
             await writer.drain()
         except (TimeoutError, ConnectionError):
             pass
@@ -1438,6 +1442,8 @@ class Bridge:
             if patch_input is not None and result.get("saved"):
                 c.patches.bind(args["patched_paths"], c.patch_scope())
         changed = seq != self.board.seq or version != self.board.input_version
+        if live and self.native and changed and result.get("saved_intents"):
+            c.saved_intents(args.get("intents", ()))
         if path and changed and result.get("saved") and can_read_work and c.portable:
             self.refresh_review_path(result)
         if work or (
@@ -1601,7 +1607,7 @@ class Bridge:
                 index.include_sources(sources, answer_inputs(index, store.links, n))
         req = "component-" + str(uuid4())
         node = store.add(parent, row, text, "sent", also, sources=sources)
-        question = questions.Question(store, node, targets)
+        question = questions.Question(store, node, targets, sources)
         self.questions[req] = question, packet.pages if packet else ()
         if self.composer:
             self.inputs.add(

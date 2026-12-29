@@ -28,6 +28,7 @@ CURSORS = frozenset(
         "recovery_cursor",
     )
 )
+MAX_CONTEXT_BYTES = 16 * 1024
 REPAIR_BYTES = 4096
 RECORD_LIMIT = 12
 # Reserve the MCP text envelope when Code Mode quotes the entire result.

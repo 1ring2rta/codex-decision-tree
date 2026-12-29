@@ -15,7 +15,7 @@ sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
 from board import Board
 from compose import Composer, context_budget, projected_bytes
 from components import Components
-from context_pages import tool_bytes
+from context_pages import reply_cost, tool_bytes
 import questions
 
 
@@ -132,6 +132,109 @@ class MaterialTests(unittest.TestCase):
         for r in records:
             self.assertNotIn("links", r)
             self.assertEqual(r["codex_explanation"]["impact"], large[0]["impact"])
+
+    def test_question_shares_one_allowance_after_shorter_explanations(self):
+        def explanation(n, cost):
+            value = dict(reason="🧮<>", impact="Review")
+            size = projected_bytes(dict(codex_explanation=value)) - 1
+            self.assertGreaterEqual(cost, size)
+            value["reason"] += "a" * (cost - size)
+            return dict(id=n, value=value)
+
+        def shown(budget, *costs, free=0):
+            rows = {i: explanation(i, k) for i, k in enumerate(costs, 1)}
+            data = dict(
+                choices=[dict(id=f"D{n:02}", decision="Split") for n in rows],
+                note="",
+            )
+            reply = ["earlier", "Use <fold> labels."]
+            labels = ["D01"]
+            reserved = len(',"prior_replies":[]') + reply_cost(
+                reply[0], labels, reply[1]
+            )
+            data["note"] = "x" * (budget - free - projected_bytes(data) - reserved)
+            questions.attach(
+                rows,
+                [1, *rows],
+                data,
+                budget,
+                recalled=[reply],
+                reply_nodes={reply[0]: labels},
+            )
+            self.assertLessEqual(
+                projected_bytes(data) + reserved,
+                min(16384, budget + min(512, budget // 8)),
+            )
+            return [r["id"] for r in data["choices"] if "codex_explanation" in r]
+
+        self.assertEqual(shown(1024, 128), ["D01"])
+        self.assertEqual(shown(1024, 129), [])
+        self.assertEqual(shown(2666, 333), ["D01"])
+        self.assertEqual(shown(2666, 334), [])
+        self.assertEqual(shown(10666, 320, 192, 100), ["D01", "D02"])
+        self.assertEqual(shown(10666, 320, 193, 100), ["D01", "D03"])
+        self.assertEqual(shown(2666, 416, 100, free=100), ["D02"])
+        self.assertEqual(shown(16200, 184), ["D01"])
+        self.assertEqual(shown(16384, 80), [])
+        self.assertEqual(shown(16384, 80, free=80), ["D01"])
+
+    def test_busy_question_keeps_the_same_choices_intents_and_next_page(self):
+        b, c = self.board, self.c
+        rule = "Report every fold."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=rule, nodes=[1])]),
+            texts=(rule,),
+            turn="request",
+        )
+        for start in range(4, 64, 12):
+            b.record(
+                dict(
+                    decisions=[
+                        choice(
+                            f"Policy {i}. " + "Check the patient count. " * 8,
+                            i - 1 if i > 4 else 2,
+                        )
+                        for i in range(start, start + 12)
+                    ]
+                )
+            )
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        choice("Use a separate fold", 63),
+                        reason="Calibration. " * 17,
+                        impact="Fewer training records. " * 4,
+                    )
+                ]
+            )
+        )
+        c.start("question", (64,))
+        for window in (32000, 128000):
+            base = c.project("question", window)["context"]
+            self.assertIn("decision_cursor", base)
+            request = c.project("question", window, asking=True)["context"]
+            self.assertEqual(request["user_intent"][0]["quote"], rule)
+            self.assertEqual(request["work"], ["D64"])
+            self.assertEqual(request["decision_cursor"], base["decision_cursor"])
+            clone = json.loads(json.dumps(request))
+            self.assertEqual(
+                clone["choices"][0].pop("codex_explanation"),
+                questions.explanation(b.rows[64]),
+            )
+            self.assertEqual(clone, base)
+            self.assertGreater(projected_bytes(request), context_budget(window))
+            self.assertLessEqual(
+                projected_bytes(request),
+                context_budget(window) + min(512, context_budget(window) // 8),
+            )
+            self.assertEqual(c.project("question", window)["context"], base)
+            page = b.record(
+                dict(decisions=[], decision_cursor=base["decision_cursor"]),
+                context_pages=c.native_pages,
+            )
+            self.assertTrue(page["choices"])
+            self.assertNotIn("codex_explanation", str(page))
 
     def test_questions_never_revive_withheld_explanations(self):
         b = self.board

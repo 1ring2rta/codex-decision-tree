@@ -16,6 +16,7 @@ from branch_pages import BranchPages
 from components import Components, label
 from context_pages import (
     INLINE_INPUTS,
+    MAX_CONTEXT_BYTES,
     REPAIR_BYTES,
     Remainder,
     ResultRef,
@@ -120,6 +121,9 @@ class InputBasis:
     project: str = ""
     inline_results: dict[int, str] = field(default_factory=dict)
     paged_results: dict[int, str] = field(default_factory=dict)
+    # Only reply evidence carried by the final native request. It can
+    # invalidate a later answer without making its sources working cards.
+    inherited: dict[int, str] | None = None
 
     @property
     def results(self):
@@ -228,32 +232,35 @@ class NativeRequest:
         )
 
     def delivered_basis(self, plan):
-        """Include off-path evidence only for excerpts actually sent this time."""
+        """Bind the visible replies and only the excerpts sent in this request."""
         if not self.basis or not self.projection:
             return self.basis
-        recall_inputs = self.projection.selection.recall_inputs
-        if not recall_inputs:
+        selection = self.projection.selection
+        inherited = selection.inherited_inputs
+        if not inherited and not selection.recall_inputs:
             return self.basis
-        paths = self.basis.paths.copy()
         for turn, _ in plan.get("recalled", ()):
-            for n, version in recall_inputs.get(turn, {}).items():
-                if n not in paths or questions.AnswerVersions.covers_explanation(
-                    version
-                ):
-                    paths[n] = version
-        return replace(self.basis, paths=paths)
+            if extra := selection.recall_inputs.get(turn):
+                inherited = questions.with_inherited(inherited, extra)
+        if not inherited:
+            return self.basis
+        return replace(
+            self.basis,
+            paths=questions.with_inherited(self.basis.paths, inherited),
+            inherited=inherited,
+        )
 
 
 def reply_targets(scope):
     if not scope:
-        return {}, {}
+        return {}, {}, False
     data = json.loads(scope)
     targets = {int(n): root for n, root in data.get("nodes", data).items()}
     evidence = {
         int(n): {int(owner): version for owner, version in sources.items()}
         for n, sources in data.get("evidence", {}).items()
     }
-    return targets, evidence
+    return targets, evidence, data.get("registration") is True
 
 
 def decision_targets(sources, tips):
@@ -261,6 +268,17 @@ def decision_targets(sources, tips):
     nodes = {n: n for n in tips if n in sources}
     evidence = {n: v for n, v in sources.items() if n not in nodes}
     return dict(nodes=nodes, evidence=dict.fromkeys(nodes, evidence))
+
+
+def inherit_reply_inputs(owners, targets, inherited):
+    """A verified change to any input invalidates the entire joint reply."""
+    nodes = targets.get("nodes") or {n: n for n in owners}
+    evidence = dict(targets.get("evidence", {}))
+    # Store the shared inputs once, in the existing per-card format. Even on
+    # a partial selection reply_matches checks every card for stale evidence.
+    first = next(iter(nodes))
+    evidence[first] = questions.with_inherited(evidence.get(first, {}), inherited)
+    return dict(nodes=nodes, evidence=evidence)
 
 
 def recent_sources(selection, assistant_turns, space):
@@ -614,7 +632,7 @@ def frame_bytes(count):
 
 
 def context_budget(window):
-    return max(1024, min(16384, (window or 128000) // 12))
+    return max(1024, min(MAX_CONTEXT_BYTES, (window or 128000) // 12))
 
 
 def packet(
@@ -960,6 +978,7 @@ class Composer:
         self.branch_pages = None
         self.user_texts = deque(maxlen=8)
         self.latest_chat = ()
+        self.intent_only = None
         self.patches = TurnPatches()
         if board.enabled:
             self.restore_work()
@@ -1203,6 +1222,29 @@ class Composer:
     def forget_quotes(self):
         self.latest_chat = ()
         self.user_texts.clear()
+        self.intent_only = None
+
+    def saved_intents(self, items):
+        """Recognize one new local rule that accounts for the entire message."""
+        self.intent_only = (
+            self.intent_only is None
+            and len(items) == 1
+            and set(items[0]) == {"quote", "nodes"}
+            and bool(items[0]["nodes"])
+            and self.latest_chat == (items[0]["quote"],)
+        )
+
+    def shared_registration(self):
+        """Separate a shared receipt from a request to reason across branches."""
+        if self.first_work():
+            return len(self.created) > 1 and self.created.keys() == self.owned.keys()
+        return (
+            self.intent_only is True
+            and not self.owned
+            and not self.repair
+            and len(self.user_texts) == 1
+            and bool(self.latest_chat)
+        )
 
     def drop_focus(self):
         """Separate the next reply from work finished before an input arrived."""
@@ -1567,6 +1609,11 @@ class Composer:
                 targets = decision_targets(owners, tips)
             if owners and targets:
                 owners = {n: owners[n] for n in targets["nodes"].values()}
+            if owners and not discussion and self.basis and self.basis.inherited:
+                targets = inherit_reply_inputs(owners, targets, self.basis.inherited)
+            if len(owners) > 1 and not discussion and self.shared_registration():
+                targets = targets or dict(nodes={n: n for n in owners})
+                targets = dict(targets, registration=True)
             advance = success and self.created
             save_paths = self.patches.finish(success)
             if (
@@ -1678,7 +1725,7 @@ class Composer:
                 (epoch,),
             ):
                 refs = {int(n): digest for n, digest in json.loads(sources).items()}
-                cards, evidence = reply_targets(scope)
+                cards, evidence, registration = reply_targets(scope)
                 if excerpt:
                     excerpts[owner] = excerpt
                 replies.append(
@@ -1692,6 +1739,7 @@ class Composer:
                         discussion=card,
                         targets=cards,
                         evidence=evidence,
+                        registration=registration,
                     )
                 )
         return History(tuple(replies), excerpts)

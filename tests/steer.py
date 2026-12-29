@@ -32,20 +32,26 @@ def check_saved(thread, number, origin, *work, independent=False):
                 "SELECT owners,targets FROM turn_sources ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
             actual = set(map(int, json.loads(owners)))
+            (first,) = db.execute(
+                "SELECT owners FROM turn_sources ORDER BY rowid LIMIT 1"
+            ).fetchone()
+            basis = {"1": json.loads(first)["1"]}
             if independent:
                 # The consumed steer started on D01. It supplied a version
                 # for validation, but only D08 received the new answer.
                 assert actual == set(work), owners
-                (first,) = db.execute(
-                    "SELECT owners FROM turn_sources ORDER BY rowid LIMIT 1"
-                ).fetchone()
-                basis = {str(origin): json.loads(first)[str(origin)]}
                 assert json.loads(targets) == dict(
                     nodes={str(n): n for n in work},
                     evidence={str(n): basis for n in work},
                 )
             else:
-                assert actual == {origin, *work} and targets is None, (owners, targets)
+                # The queued follow-up received D08's earlier answer. Its
+                # D01 input follows the answer without becoming an owner.
+                assert actual == {origin, *work}, owners
+                assert json.loads(targets) == dict(
+                    nodes={str(n): n for n in (origin, *work)},
+                    evidence={str(origin): basis},
+                )
 
 
 def steer():

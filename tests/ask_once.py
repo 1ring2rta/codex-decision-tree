@@ -110,6 +110,12 @@ def run():
     assert "reply" not in material[0] and "reply_turn" not in material[0]
     assert context(current)["choices"][0]["revision"] == 2
     assert answer not in json.dumps(context(current))
+    focus_graph(command="/decision C01")
+    tui.key("Enter")
+    tui.wait_for("Outdated · D02 context changed")
+    tui.wait_for(ASK)
+    tui.key("Escape")
+    back_to_chat()
     history = {item["id"]: item for item in current["input"] if item.get("id")}
     tui.send("/decisions off")
     check_stock_turn(thread, history, "Continue with the stock CLI.")

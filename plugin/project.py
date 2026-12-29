@@ -43,6 +43,7 @@ from panel import (
 from canvas import Canvas, Scrollbar, TEAL, GOLD, PURPLE, TEXT, BG, SELECTED, SKY
 from components import label
 from compose import MAX_WORK
+from context_selector import source_issue
 from neighbors import card_summary
 from preview import ContextPreview, column_pair, joined_names
 
@@ -134,6 +135,8 @@ class Project:
         self.picks = {}
         self.review_key = self.review_action = None
         self.seen = None
+        self.answer_key = None
+        self.answer_notices = {}
         self.refresh_alternatives()
         self.sync()
 
@@ -150,6 +153,30 @@ class Project:
         return node in self.graph.position or (
             node in self.parts.items and self.parts.root(node) in self.graph.position
         )
+
+    def answer_notice(self, node):
+        """Use the same version check as Main, only for visible discussions."""
+        link = self.parts.links.get(node)
+        if not link or not link.sources:
+            return ""
+        composer = self.panel.composer
+        if not composer:
+            return "Unverified"
+        key = self.board.seq, self.board.input_version, self.parts.version
+        if key != self.answer_key:
+            self.answer_key = key
+            self.answer_notices.clear()
+        if node not in self.answer_notices:
+            issue = source_issue(composer.decision_index(), link.sources)
+            note = ""
+            if issue:
+                state, source = issue
+                if state == "superseded":
+                    note = f"Outdated · {label(source)} context changed"
+                else:
+                    note = f"Unverified · {label(source)} unavailable"
+            self.answer_notices[node] = note
+        return self.answer_notices[node]
 
     def sync(self):
         if not self.inspect:
@@ -1091,10 +1118,12 @@ class Project:
 
     def material(self, width):
         item = self.parts.items[self.node]
+        notice = self.answer_notice(self.node)
+        status = notice or item["state"].upper()
         lines = [
             (
-                SKY,
-                f"{label(self.node)}   {item['state'].upper()}    ← {label(item['parent'])}",
+                REVIEW if notice else SKY,
+                f"{label(self.node)}   {status}    ← {label(item['parent'])}",
             ),
             ("", ""),
         ]
@@ -1102,7 +1131,8 @@ class Project:
         if derived := self.graph.derived.get(self.node):
             lines.append((SKY, "LED TO  " + ids(derived)))
         if item["answer"]:
-            lines.extend([("", ""), (TEAL, "MAIN")])
+            heading = (REVIEW, "Earlier answer") if notice else (TEAL, "MAIN")
+            lines.extend([("", ""), heading])
             for line in item["answer"].splitlines():
                 lines.extend((TEXT, s) for s in prose(line, width))
         return lines
@@ -1260,6 +1290,8 @@ class Project:
                     caption = "← " + label(item["parent"])
                     paragraphs = [item["text"]]
                     if item["answer"]:
+                        if notice := self.answer_notice(node):
+                            paragraphs.append(notice + " · Earlier answer")
                         paragraphs.extend(item["answer"].splitlines())
                 prefix = fit(f"{mark} {label(node)}", min(margin, tag_cols))
                 if title_cols:
@@ -1274,7 +1306,7 @@ class Project:
 
     def read_all(self, height, width):
         self.read_page = max(1, height - 3)
-        key = self.seen, self.parts.version, width
+        key = self.seen, self.parts.version, self.board.input_version, width
         if self.reader_key != key:
             self.reader_key = key
             self.reader = self.reading_lines(width)
@@ -1497,8 +1529,9 @@ class Project:
             if size and height >= 10 and not overview:
                 if self.node < 0:
                     item = self.parts.items[self.node]
-                    lead = f"{label(self.node)}   {item['state'].upper()} · {label(item['parent'])}"
-                    text = item["answer"].replace("\n", " ") or item["text"]
+                    status = self.answer_notice(self.node) or item["state"].upper()
+                    lead = f"{label(self.node)}   {status} · {label(item['parent'])}"
+                    text = self.canvas.body(self, self.node).replace("\n", " ")
                     footer.append((SKY, f"  {lead}    {text}"))
                 else:
                     row = self.board.rows[self.number]

@@ -429,13 +429,15 @@ class Canvas:
     def body(view, node):
         if node < 0:
             item = view.parts.items[node]
+            if view.answer_notice(node):
+                return item["text"]
             return item["answer"] or item["text"]
         return view.panel.card_text(node)
 
     def measure(self, view, viewport, h, card, limit=5):
         """Share spare height among the longest rows, never just the active card."""
         _, oy, columns, rows = viewport
-        shape = self.token, h, card, limit, columns, rows
+        shape = self.token, h, card, limit, columns, rows, view.board.input_version
         key = shape, viewport
         if key == self.measure_key:
             return
@@ -678,8 +680,9 @@ class Canvas:
         # Only use one-line bodies when the whole graph fits that width.
         extra = min(layout.height, (h + 1) // 4)
         if extra > rows:
-            if self.short_width != card:
-                self.short_width = card
+            key = card, view.board.input_version
+            if self.short_width != key:
+                self.short_width = key
                 self.short = all(
                     len(text := self.body(view, node)) <= card - 4
                     and cell_width(text) <= card - 4
@@ -717,7 +720,8 @@ class Canvas:
             key = node in view.graph.keys
             if node < 0:
                 item = view.parts.items[node]
-                caption = item["text"] if item["answer"] else ""
+                notice = view.answer_notice(node)
+                caption = notice or (item["text"] if item["answer"] else "")
                 symbol = "+" if item["state"] == "local" else "↳"
                 status = {
                     "failed": "!",
@@ -726,7 +730,9 @@ class Canvas:
                     "interrupted": "!",
                     "reverted": "↶",
                 }.get(item["state"], "")
-                shade = SKY
+                if notice:
+                    status = "!"
+                shade = REVIEW if notice else SKY
             else:
                 row = view.board.rows[node]
                 value = row["value"]

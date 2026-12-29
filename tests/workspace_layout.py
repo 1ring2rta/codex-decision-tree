@@ -659,6 +659,75 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.graph.parents[6], [3])
         self.assertEqual(self.composer.work, (3, 4))
 
+    def test_open_discussion_updates_after_a_rule_changes_on_another_path(self):
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        b.record(
+            dict(
+                decisions=[
+                    dict(decision=text, reason="Independent runs", impact="New table")
+                    for text in ("Report accuracy by fold.", "Split by recording.")
+                ]
+            )
+        )
+        index = c.decision_index()
+        question = "What does a row represent?"
+        answer = "One row per recording."
+        node = c.parts.add(
+            1,
+            b.rows[1],
+            question,
+            "sent",
+            sources={1: index.answer_versions[1], 2: index.path_versions[2]},
+        )
+        c.parts.finish(node, "done", answer)
+        c.use([node])
+        ui.focus = True
+        v.sync()
+        v.select(node)
+        self.assertIn(answer, self.screen(12, 79))
+        layout = v.canvas.layout
+        v.key(ENTER)
+        for height, width in ((12, 79), (25, 125)):
+            text = self.screen(height, width)
+            self.assertIn(question, text)
+            self.assertIn(answer, text)
+            self.assertNotIn("Outdated", text)
+        seq = b.seq
+        quote = "Keep a session in a single fold."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=quote, nodes=[2])]),
+            texts=(quote,),
+            turn="edit",
+        )
+        self.assertEqual(b.seq, seq)
+        notice = "Outdated · D02 context changed"
+        for height, width in ((12, 79), (25, 125)):
+            text = self.screen(height, width)
+            self.assertIn(question, text)
+            self.assertIn(notice, text)
+            self.assertNotIn(answer, text)
+        v.key(ESC)
+        text = self.screen(12, 79)
+        self.assertIn(notice, text)
+        self.assertNotIn(answer, text)
+        self.assertIs(layout, v.canvas.layout)
+        self.assertNotIn(answer, str(v.context_preview.summary))
+        v.canvas.overview = True
+        hover = str(v.context_preview.inspect_node(v, 12, 48))
+        self.assertIn("Outdated", hover)
+        self.assertNotIn(answer, hover)
+        v.act("details")
+        detail = self.screen(25, 125)
+        self.assertIn(notice, detail)
+        self.assertLess(detail.index("Earlier answer"), detail.index(answer))
+        self.assertNotIn(quote, detail)
+        self.assertEqual(c.work, (node,))
+        self.assertEqual(b.rows[2]["revision"], 1)
+        self.assertFalse(ui.review_count)
+        lines = " ".join(v.reading_lines(120))
+        self.assertIn(notice, lines)
+        self.assertLess(lines.index("Earlier answer"), lines.index(answer))
+
     def test_shared_notes_keep_insertion_order_before_and_after_redraw(self):
         self.fork()
         ui, v, b = self.ui, self.view, self.board

@@ -146,7 +146,7 @@ class Components:
         self.version += 1
         return -i
 
-    def finish(self, node, state, answer="", *, turn=None):
+    def finish(self, node, state, answer="", *, turn=None, sources=None):
         with closing(sqlite3.connect(self.board.db, timeout=0.35)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             create_table(db)
@@ -160,6 +160,8 @@ class Components:
             meta = json.loads(saved[0])
             if turn:
                 meta["turn"] = turn
+            if state == "done" and answer and sources:
+                meta["sources"] = {str(n): v for n, v in sources.items()}
             if len(answer) > 16000:
                 meta["truncated"] = True
             answer = plain(answer)

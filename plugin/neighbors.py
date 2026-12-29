@@ -90,7 +90,14 @@ def card_summary(view, node, body, cols, height, *, heading="", color=TEAL, work
     title = label(node) if heading else ""
     fields = [("Decision", body)]
     if node < 0:
-        fields = [("Material", body)]
+        item = view.parts.items[node]
+        notice = view.answer_notice(node)
+        if notice:
+            fields = [("Question", item["text"]), ("Status", notice)]
+        elif item["answer"]:
+            fields = [("Question", item["text"]), ("Answer", item["answer"])]
+        else:
+            fields = [("Material", item["text"])]
     elif node in view.panel.held:
         fields = [("Status", body)]
     else:
@@ -276,7 +283,7 @@ class Neighborhood:
             available -= int(separate)
             # The center card fixes the hit targets for the life of the
             # menu. Don't rewrap it for every move between neighbors.
-            key = available, cols, work, menu.text
+            key = available, cols, work, menu.text, view.board.input_version
             if key != self.summary_key:
                 self.summary = card_summary(
                     view,
