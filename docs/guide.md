@@ -64,6 +64,8 @@ Open **Context** or **View details** and look beside the decision text.
 
 Suppose you pick “Group by person” and add “Keep all labels.” Both sentences change the decision. Only “Keep all labels.” is eligible for [User intent](context-selector.md#user-intent). To write the whole edit yourself, choose **Other** or clear the suggested text and type your replacement.
 
+If you [recall that edit in chat](context-selector.md#editing-a-previous-prompt) and resend it with the `Edit D01` heading, Main still gets your message. Chat has lost the distinction between picked and typed words. To add or drop a lasting rule, send it separately or type it in the graph editor.
+
 Each label covers one version of the text. A later rewrite clears the earlier label. An unlabeled choice has no verified attribution here. **Processed** tracks what you’ve handled. The star marks importance.
 
 ### Find a saved branch

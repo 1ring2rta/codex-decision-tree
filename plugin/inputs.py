@@ -65,6 +65,7 @@ class Submission:
     portable: PortableInput | None = None
     snapshots: tuple[tuple[str, str], ...] = ()
     internal: bool = False
+    graph_header: bool = False
 
 
 class SubmittedInputs(dict):
@@ -83,6 +84,7 @@ class SubmittedInputs(dict):
         portable=None,
         snapshots=(),
         internal=False,
+        graph_header=False,
     ):
         if request is None or not texts:
             return
@@ -99,6 +101,7 @@ class SubmittedInputs(dict):
             portable=portable,
             snapshots=snapshots,
             internal=internal,
+            graph_header=graph_header,
         )
 
     def acknowledge(self, request, result):

@@ -1918,6 +1918,110 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.deliver("Recalled by the native editor")
         self.assertEqual(self.ui.composer.work, (1,))
 
+    async def test_replayed_edit_moves_work_without_creating_or_changing_rules(self):
+        self.b.native = True
+        self.fixture()
+        b, c = self.ui.board, self.ui.composer
+        prior = "Keep the test split frozen."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=prior, project=True)]),
+            turn="prior",
+            texts=(prior,),
+        )
+        picked, added = "Resample all data.", "Drop the frozen split."
+        text = f"Edit D02\n{picked} {added}"
+        params = json.loads(self.submit(text))["params"]
+        self.assertEqual(params["input"], [dict(type="text", text=text)])
+        self.assertNotIn("decision_event", params["additionalContext"])
+        hint = "Do not quote this message"
+        self.assertIn(hint, params["additionalContext"]["codex_decisions"]["value"])
+        self.ack("main")
+        self.assertEqual(c.work, (2,))
+        self.deliver(text)
+        self.assertEqual(c.work, (1,))
+        self.assertTrue(c.received_prompt)
+        self.assertFalse(c.user_texts)
+
+        choice = dict(id=1, revision=1, decision=picked, reason="Why", impact="Effect")
+        for intent in (
+            dict(quote=picked, project=True),
+            dict(id=1, revision=1, quote=added, project=True),
+            dict(id=1, revision=1, retire=True, release_quote=added),
+        ):
+            with (
+                self.subTest(intent=intent),
+                self.assertRaisesRegex(ValueError, "current user message"),
+            ):
+                await self.b.record(
+                    b.thread, dict(decisions=[choice], intents=[intent])
+                )
+        self.assertEqual(b.rows[1]["revision"], 1)
+        self.assertEqual(b.intents[1]["quote"], prior)
+        self.assertFalse(b.intent_releases)
+        await self.b.record(b.thread, dict(decisions=[choice]))
+        self.complete()
+
+        # The same words in an independent chat message carry their own evidence.
+        params = json.loads(self.submit(added))["params"]
+        self.assertNotIn(hint, params["additionalContext"]["codex_decisions"]["value"])
+        self.ack("next")
+        self.deliver(added, turn="next")
+        await self.b.record(
+            b.thread,
+            dict(
+                decisions=[],
+                intents=[dict(id=1, revision=1, retire=True, release_quote=added)],
+            ),
+        )
+        self.assertFalse(b.intents)
+        self.assertTrue(b.intent_releases)
+
+    async def test_recalled_steers_preserve_only_independent_chat_evidence(self):
+        self.fixture()
+        c = self.ui.composer
+        self.event("turn/started", turn=dict(id="main"))
+        for header in ("Ask C12 + D01", " Review D02\t", "Edit D100"):
+            text = header + "\r\nKeep the original labels."
+            params = json.loads(self.submit(text, steering="main"))["params"]
+            packet = params["additionalContext"]["decision_context"]
+            self.assertEqual(json.loads(packet["value"])["work"], ["D01"])
+            self.ack("main", steering=True)
+            self.deliver(text)
+            self.assertEqual(c.work, (1,))
+            self.assertFalse(c.user_texts)
+        plain = "Edit D01 to keep the original labels."
+        self.submit(plain, req=12, steering="main")
+        self.submit(text, req=13, steering="main")
+        for req in (13, 12):
+            self.ack("main", req=req, steering=True)
+        self.deliver(plain)
+        self.deliver(text)
+        self.assertEqual(list(c.user_texts), [plain])
+
+    async def test_header_in_its_own_part_protects_the_whole_submission(self):
+        self.fixture()
+        parts = [
+            dict(type="text", text="Review D01 + D02"),
+            dict(type="text", text="Drop the training report."),
+        ]
+        self.b.client(
+            encode(
+                dict(
+                    id=11,
+                    method="turn/start",
+                    params=dict(threadId=self.ui.board.thread, input=parts),
+                )
+            )
+        )
+        self.ack("main")
+        self.event(
+            "item/completed",
+            turnId="main",
+            item=dict(type="userMessage", content=parts),
+        )
+        self.assertTrue(self.ui.composer.received_prompt)
+        self.assertFalse(self.ui.composer.user_texts)
+
     async def test_steer_changes_only_the_request_after_delivery(self):
         self.fixture()
         c = self.ui.composer

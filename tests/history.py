@@ -80,6 +80,9 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
                     "Ask D01 + C02\n",
                     "Edit D01\n",
                     "Review D02\n",
+                    "  Ask C01+D02\r\n",
+                    "\tEdit D100  \r\n",
+                    "\nReview D02 + D01\t\n",
                 )
             ],
         ]
@@ -112,6 +115,7 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
                     message(key="other"),
                     dict(message(), type="agentMessage"),
                     message("/goal " + QUOTE),
+                    message(" Edit D01\r\n" + QUOTE),
                 )
             ],
         ):
@@ -210,6 +214,15 @@ class Activation(unittest.IsolatedAsyncioTestCase):
         self.ack()
         self.deliver()
         self.assertTrue(self.b.opening)
+
+    async def test_recalled_graph_messages_stay_out_of_compacted_user_quotes(self):
+        self.start()
+        for header in ("Edit D01", " Ask C05 + D02", "Review D02\t"):
+            self.deliver(header + "\r\n" + QUOTE)
+        instruction = "Review D02 before launch.\n" + LOCAL
+        self.deliver(instruction)
+        self.event("item/completed", turnId="now", item=dict(type="contextCompaction"))
+        self.assertEqual(self.ui.composer.compacted, (CURRENT, instruction))
 
     async def record(self, *intents, thread=None):
         reader = asyncio.StreamReader()

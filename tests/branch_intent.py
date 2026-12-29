@@ -20,6 +20,8 @@ RELEASE = "Drop the intervals on the validation report."
 SUGGESTION = "Show validation highlights only."
 EDIT = SUGGESTION + " " + RELEASE
 UPDATED = "Show validation highlights"
+APPEND = " Check both reports again."
+REPLAY = "Edit D01\n" + EDIT + APPEND
 RESPONSES = {
     SETUP: dict(
         decisions=[
@@ -48,6 +50,8 @@ RESPONSES = {
             dict(id=3, revision=1, retire=True, nodes=[1], release_quote=RELEASE),
         ],
     ),
+    REPLAY: dict(decisions=[], intents=[dict(quote=SUGGESTION, project=True)]),
+    SUGGESTION: dict(decisions=[], intents=[dict(quote=SUGGESTION, project=True)]),
 }
 
 
@@ -55,6 +59,8 @@ class Provider(IntentProvider):
     def arguments(self, request):
         last = request["input"][-1]
         if last.get("type") in ("function_call_output", "custom_tool_call_output"):
+            if messages(request, "user")[-1] == REPLAY:
+                return None
             error = tui.record_result(request).get("error", "")
             edit = RESPONSES["Edit D01\n" + EDIT]
             if "exact consecutive" in error:
@@ -81,6 +87,31 @@ def scopes(req, expected):
     items = context(req)["user_intent"]
     actual = {item["quote"]: item.get("nodes") for item in items}
     assert actual == {PRIVATE: None, **expected} and len(items) == len(actual), items
+
+
+def replay_edit():
+    # Recall the graph edit into the native composer and append a note.
+    tui.wait_for("Ask Codex to do anything")
+    tui.key("Escape")
+    tui.key("Escape")
+    tui.wait_for("Browsing transcript")
+    tui.key("Left", "Left", "Enter")
+    tui.wait_for("Conversation reverted to this point", 20)
+    tui.wait_for("› Edit D01")
+    count = len(tui.requests)
+    tui.key("C-e")
+    tui.send(APPEND)
+    tui.wait_for(f"Local response {count + 2}")
+    assert messages(tui.requests[count], "user")[-1] == REPLAY
+    assert "exact consecutive" in tui.record_result()["error"]
+
+    # The withdrawal was rewound. Neither the old choice nor the new note
+    # gives the replay permission to change the restored rules.
+    select("End")
+    restored = {VALIDATION: ["D01"], SCORE: ["D02"], INTERVALS: ["D01", "D02"]}
+    scopes(turn("Inspect both reports again.", "D03"), restored)
+    turn(SUGGESTION, "D03")
+    scopes(turn("Confirm the report rules.", "D03"), {**restored, SUGGESTION: None})
 
 
 def branch_intent():
@@ -205,9 +236,10 @@ def branch_intent():
         assert rows[1]["edit_source"] == "edited_suggestion"
         assert not rows[3].get("needs_review")
         assert set(rows) == {1, 2, 3}
+    replay_edit()
     tui.check_exit()
     print(
-        "PASS  branch-specific replacement and release, joined context, evidence, compaction and resume"
+        "PASS  branch-specific replacement and release, joined context, evidence, compaction, resume and replay"
     )
 
 

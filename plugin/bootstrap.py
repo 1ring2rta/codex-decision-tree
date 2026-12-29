@@ -8,7 +8,11 @@ from uuid import uuid4
 
 
 HISTORY_RULES = """For this first map only, you may save a still-applicable constraint you can already quote exactly from an earlier user message in this thread. Add source="history" to that new intent. Check later instructions for changes. Never use a summary, inferred preference, secret or permission. If verification fails, retry without the unverified quote."""
-MAP_ACTION = re.compile(r"^(?:Ask|Edit|Review) [DC]\d+(?: \+ [DC]\d+)*\n")
+# The native transcript editor can return a graph message as ordinary text.
+# Recognize a whole header line, including a header in its own text part.
+MAP_ACTION = re.compile(
+    r"^\s*(?:Ask|Edit|Review)[ \t]+[DC][0-9]+(?:[ \t]*\+[ \t]*[DC][0-9]+)*[ \t]*(?:[\r\n]|\Z)"
+)
 UNAVAILABLE = "Cannot verify earlier messages. Retry without historical quotes."
 UNVERIFIED = "Could not verify an earlier user quote. Omit it and retry."
 
@@ -51,7 +55,7 @@ def ordinary_text(item):
     if (
         not isinstance(text, str)
         or text.lstrip().startswith(("/", "<"))
-        or MAP_ACTION.match(text.lstrip())
+        or MAP_ACTION.match(text)
     ):
         return ""
     return text

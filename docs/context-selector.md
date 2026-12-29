@@ -543,6 +543,8 @@ The adapter keeps a local checksum of each confirmed delivery. The native hook c
 
 With focus in chat and the editor empty, press **Esc** twice. Select a prompt with **← →** and press **Enter** to edit it. Codex rewinds to just before that prompt. Files, decisions, notes and the working position stay in place.
 
+Resending a message headed by `Edit D01`, `Ask C02` or `Review D03` from chat follows the current selection. The heading alone cannot restore a graph action or its record of which words you typed. Main receives the whole message, including any additions. None of it can supply a [user rule](#user-intent) or a withdrawal. Send the rule separately or enter it in a fresh graph edit. An ordinary sentence such as “Review D03 before launch” still counts as user input.
+
 The adapter asks the current App Server for turn IDs from the newest turn back to the selected prompt. It requests no message bodies. After Codex confirms the rewind, the graph stops using excerpts and quoted constraints from those turns. An affected **Ask once** card remains available locally. Its next selection carries the status `reverted` and leaves out the question and answer. Earlier material still follows the usual scope and version checks.
 
 If the withdrawn input replaced “Keep exports uncompressed” with “Always zip the archived exports,” the graph can restore the original rule. It follows the recorded changes to that rule back to the last surviving source, including changes to just one branch. The restored text keeps its original version for matching replies. Its write revision advances so an old tool call cannot overwrite it.

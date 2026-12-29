@@ -541,6 +541,13 @@ class Bridge:
                             params, nodes, continuing=steering and path is None
                         )
                     if ordinary:
+                        graph_header = any(MAP_ACTION.match(text) for text in texts)
+                        if graph_header and self.board.enabled:
+                            params["additionalContext"][CONTEXT]["value"] += (
+                                "\nTreat this graph heading as ordinary chat on the current path. "
+                                "Ignore earlier decision_event data for it. "
+                                "Do not quote this message to add, replace or withdraw a user rule."
+                            )
                         self.inputs.add(
                             data.get("id"),
                             texts,
@@ -549,6 +556,7 @@ class Bridge:
                             organize=organize,
                             history=history,
                             portable=packet,
+                            graph_header=graph_header,
                         )
                 return encode(data)
         return raw
@@ -663,7 +671,10 @@ class Bridge:
         # limit for retaining their text as local quotation evidence.
         c.received_prompt = True
         c.input_pages = packet.pages if packet and packet.nodes == c.focus else ()
-        c.user_texts.extend(t for t in texts if len(t) <= 65536)
+        # Resubmission preserves routing, but the header cannot reconstruct
+        # the original editor's typed ranges. Only ReviewInput has those.
+        if not submitted.graph_header:
+            c.user_texts.extend(t for t in texts if len(t) <= 65536)
 
     def server(self, raw):
         # Avoid JSON decoding the high-volume token, tool and progress streams.
