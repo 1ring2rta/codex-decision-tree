@@ -313,7 +313,9 @@ Large graphs prioritize selected cards, then nearby prerequisites. The data budg
 
 **Chat only** appears when a matching private server is unavailable. In this mode the same graph supplies a bounded selection through App Server additional context on ordinary chat requests. Native history stays intact and automatic goal continuations do not receive a fresh projection. The temporary data can remain in the native transcript in this mode.
 
-After `/goal resume` in **Chat only**, Main can [look up the current working cards](context-selector.md#switching-between-portable-and-native-mode) through the decision tool. When Main returns that lookup’s cursor with a new decision, the graph can follow it at the end of the turn. Without that lookup and cursor, an automatic continuation can record explicit dependencies and the working position stays put. Either way, **Next input** waits for your next message.
+You can start a native `/goal` on an empty map. The first decisions are available to later requests in the same turn. **Working** moves when the turn finishes successfully. The invitation to organize earlier chat waits for your next ordinary message.
+
+In **Chat only**, Main can [look up the current working cards](context-selector.md#switching-between-portable-and-native-mode) through the decision tool, even on an empty map. When Main returns that lookup’s cursor with a new decision, the graph can follow it at the end of the turn. Without that lookup and cursor, an automatic continuation can record explicit dependencies and the working position stays put. Either way, **Next input** waits for your next message.
 
 After you [return to native mode](context-selector.md#switching-between-portable-and-native-mode), a fresh selection replaces earlier graph data that the adapter can identify. Replies to confirmed portable inputs follow the cards you used at the time. Older entries with no delivery record stay visible. Rebuild the private server to enable this behavior on an existing installation.
 
@@ -585,6 +587,9 @@ python3 tests/workspace.py bin/codex
 python3 tests/steer.py bin/codex
 python3 tests/continuity.py bin/codex --compose
 python3 tests/goal_resume.py bin/codex --compose
+python3 tests/goal_start.py bin/codex-decision-tree --compose
+python3 tests/goal_start.py bin/codex --compose --enable code_mode_only
+python3 tests/goal_start.py bin/codex-decision-tree --compose --warm
 python3 tests/goal_edit.py bin/codex --compose
 python3 tests/goal_review.py bin/codex --compose
 python3 tests/long_project.py bin/codex

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bootstrap import HISTORY_RULES, proposals, verify
 from board import Board, ORGANIZE
-from bridge import Bridge, encode
+from bridge import Bridge, GOAL_INTRO, encode
 from panel import Panel
 from registration import DISABLED, IN_USE, UNVERIFIED
 import reconcile
@@ -508,6 +508,103 @@ class ToolSettings(unittest.IsolatedAsyncioTestCase):
     def opened(self, req, thread=None):
         result = dict(thread=dict(id=thread or self.thread, cwd="/saved"))
         self.assertTrue(self.b.server(encode(dict(id=req, result=result))))
+
+    async def open_goal(self):
+        await self.b.from_client(encode(dict(id=1, method="thread/start", params={})))
+        self.opened(1)
+        self.b.writer.is_closing.return_value = False
+        self.b.writer.reset_mock()
+        self.b.writer.write.side_effect = lambda raw: self.assertFalse(
+            self.b.server(encode(dict(id=json.loads(raw)["id"], result={})))
+        )
+
+    async def goal(self, req=2, **changes):
+        params = dict(threadId=self.thread, origin="user", status="active")
+        params.update(changes)
+        raw = encode(dict(id=req, method="thread/goal/set", params=params))
+        self.assertEqual(await self.b.from_client(raw), raw)
+
+    async def test_goal_instructions_are_static_private_and_retained_once(self):
+        await self.open_goal()
+        board = self.b.board
+        enabled = board.flag.read_bytes()
+        await self.goal(objective="Private objective", tokenBudget=500)
+        self.b.writer.write.assert_called_once()
+        request = json.loads(self.b.writer.write.call_args.args[0])
+        self.assertEqual(request["method"], "thread/inject_items")
+        item = dict(
+            type="message",
+            role="developer",
+            content=[dict(type="input_text", text=GOAL_INTRO)],
+        )
+        self.assertEqual(
+            request["params"],
+            dict(
+                threadId=self.thread,
+                items=[dict(item=item, retention="alwaysInThread")],
+            ),
+        )
+        self.assertFalse(self.b.tracking)
+        self.assertTrue(board.organize)
+        self.assertEqual(board.flag.read_bytes(), enabled)
+        self.assertFalse(self.b.inputs)
+        self.assertFalse(self.b.registration.pending)
+        self.b.select(self.thread)
+        await self.goal()
+        self.b.writer.write.assert_called_once()
+        self.b.select(str(uuid4()))
+        self.ui.command("on")
+        await self.goal(threadId=self.b.board.thread)
+        self.assertEqual(self.b.writer.write.call_count, 2)
+
+    async def test_unrelated_or_unverified_goals_do_not_change_history(self):
+        await self.open_goal()
+        for params in [
+            dict(origin=None),
+            dict(origin="automatic"),
+            dict(status="paused"),
+            dict(status=None, tokenBudget=10),
+            dict(threadId=str(uuid4())),
+            dict(req="tui-dynamic-2"),
+        ]:
+            await self.goal(**params)
+        for key, value in [
+            ("experimental", False),
+            ("tool_config", None),
+            ("composer", None),
+            ("sides", {"side"}),
+            ("foreign_context", {"codex_decisions": {}}),
+            ("foreign_context", {"decision_context": {}}),
+        ]:
+            with patch.object(self.b, key, value):
+                await self.goal()
+        with patch.object(self.b.board, "read_only", DISABLED):
+            await self.goal()
+        self.ui.command("off")
+        await self.goal()
+        self.b.writer.write.assert_not_called()
+
+    async def test_goal_survives_an_unsupported_or_unconfirmed_injection(self):
+        await self.open_goal()
+        answer = self.b.writer.write.side_effect
+        self.b.writer.write.side_effect = None
+        with patch("bridge.asyncio.timeout", return_value=asyncio.timeout(0)):
+            await self.goal()
+        req = json.loads(self.b.writer.write.call_args.args[0])
+        self.assertFalse(self.b.registration.pending)
+        self.assertFalse(self.b.server(encode(dict(id=req["id"], result={}))))
+        self.b.writer.write.side_effect = lambda raw: self.assertFalse(
+            self.b.server(
+                encode(dict(id=json.loads(raw)["id"], error={"code": -32601}))
+            )
+        )
+        await self.goal()
+        self.assertIn("unconfirmed", self.ui.message)
+        self.assertTrue(self.b.board.enabled)
+        self.b.writer.write.side_effect = answer
+        await self.goal()
+        await self.goal()
+        self.assertEqual(self.b.writer.write.call_count, 3)
 
     async def test_resume_rechecks_the_project_and_preserves_the_saved_map(self):
         board = Board(self.home, self.thread)

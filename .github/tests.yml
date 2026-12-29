@@ -204,6 +204,9 @@ jobs:
           python3 tests/resume_patch.py bin/codex --portable
           python3 tests/resume_patch.py bin/codex --portable --enable code_mode_only
           python3 tests/goal_resume.py bin/codex --compose --portable
+          python3 tests/goal_start.py bin/codex-decision-tree --compose --portable
+          python3 tests/goal_start.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/goal_start.py bin/codex-decision-tree --compose --portable --warm
           python3 tests/address.py bin/codex --compose --portable
           python3 tests/return_result.py bin/codex --compose --portable
           python3 tests/goal_result.py bin/codex --compose --portable

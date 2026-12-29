@@ -1764,13 +1764,102 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.complete()
         self.assertEqual(Composer(board).work, (4,))
 
-    async def test_empty_automatic_map_does_not_start_following_or_grant_history(self):
+    def empty_goal(self, *, native=False):
         self.open()
         b, board = self.b, self.ui.board
+        b.native = native
         b.writer = Mock()
         b.writer.is_closing.return_value = False
         b.tool_config = {"command": "/adapter"}
         self.event("turn/started", turn=dict(id="goal"))
+        return board
+
+    async def test_native_goal_first_choice_reaches_the_same_turn(self):
+        board = self.empty_goal(native=True)
+        self.assertFalse((await self.native_request("goal")).get("context"))
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        self.change_rule(None, "Include every participant.")
+        stale = await self.tool_call([first])
+        self.assertIn("Inputs changed", stale["error"])
+        self.assertFalse(board.rows)
+        packet = (await self.native_request("goal"))["context"]
+        self.assertEqual(
+            packet["user_intent"][0]["quote"], "Include every participant."
+        )
+        self.assertIn("saved", await self.tool_call([first]))
+        packet = (await self.native_request("goal"))["context"]
+        self.assertEqual(packet["work"], ["D01"])
+        self.assertFalse(Composer(board).work)
+        self.assertFalse(self.ui.composer.received_prompt)
+        self.complete("goal", status="interrupted")
+        self.assertFalse(Composer(board).work)
+        self.assertFalse(Composer(board).history(7).replies)
+
+    async def test_portable_goal_reads_empty_work_then_follows_only_on_success(self):
+        board = self.empty_goal()
+        self.change_rule(None, "Keep all labels.")
+        read = await self.tool_call(work_cursor="current")
+        self.assertEqual(read["decision_context"]["work"], [])
+        self.assertEqual(
+            read["decision_context"]["user_intent"][0]["quote"], "Keep all labels."
+        )
+        self.assertEqual(read, await self.tool_call(work_cursor="current"))
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        self.change_rule(None, "Never mix sites.")
+        stale = await self.tool_call([first], work_cursor=read["work_cursor"])
+        self.assertIn("Inputs changed", stale["error"])
+        self.assertFalse(board.rows)
+        self.assertEqual(len(stale["decision_context"]["user_intent"]), 2)
+        result = await self.tool_call([first], work_cursor=stale["work_cursor"])
+        self.assertEqual(result["decision_context"]["work"], ["D01"])
+        self.assertNotIn("derived_from", board.rows[1])
+        second = dict(first, decision="Summarize each fold", depends_on=[1])
+        self.assertIn(
+            "error", await self.tool_call([second], work_cursor=stale["work_cursor"])
+        )
+        updated = await self.tool_call([second], work_cursor=result["work_cursor"])
+        self.assertEqual(updated["decision_context"]["work"], ["D02"])
+        self.assertEqual(
+            updated["decision_context"]["dependency_groups"], [["D01"], ["D02"]]
+        )
+        self.assertFalse(Composer(board).work)
+        self.assertTrue(board.organize)
+        self.assertFalse(self.ui.composer.received_prompt)
+        self.complete("goal")
+        self.assertEqual(Composer(board).work, (2,))
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
+
+    async def test_empty_work_receipt_cannot_claim_another_clients_first_card(self):
+        board = self.empty_goal()
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        read = await self.tool_call(work_cursor="current")
+        self.assertEqual(read["decision_context"], {"work": []})
+        self.another_client().record(dict(decisions=[first]))
+        result = await self.tool_call(
+            [dict(first, decision="Keep order")], work_cursor=read["work_cursor"]
+        )
+        self.assertIn("Working selection changed", result["error"])
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
+        self.complete("goal")
+        self.assertFalse(Composer(board).work)
+        self.assertEqual(len(board.rows), 1)
+
+    async def test_empty_work_receipt_respects_full_chat_in_another_client(self):
+        board = self.empty_goal()
+        read = await self.tool_call(work_cursor="current")
+        Composer(self.another_client()).use([])
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        self.assertIn(
+            "error", await self.tool_call([first], work_cursor=read["work_cursor"])
+        )
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
+        self.complete("goal")
+        self.assertTrue(Composer(board).full)
+        self.assertFalse(board.rows)
+
+    async def test_empty_automatic_map_does_not_start_following_or_grant_history(self):
+        board = self.empty_goal()
+        b = self.b
         first = dict(
             decision="Split by participant", reason="Leakage", impact="New folds"
         )
@@ -1781,7 +1870,9 @@ class Input(unittest.IsolatedAsyncioTestCase):
             ),
         )
         b.writer.write.assert_not_called()
+        await self.tool_call(work_cursor="current")
         self.assertIn("saved", await self.tool_call([first]))
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
         self.complete("goal")
         self.assertFalse(Composer(board).work)
         self.assertTrue(board.organize)
