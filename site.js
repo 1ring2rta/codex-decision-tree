@@ -106,7 +106,11 @@ function chatDemo({runs}) {
   let mode='native';
   function render() {
     const i=Number(get('turn').value);
-    const row=runs[mode][i-1];
+    const stock=mode==='stock';
+    get('record').disabled=stock;
+    get('record').parentNode.hidden=stock;
+    const quiet=!stock && !get('record').checked;
+    const row=runs[quiet?'quiet-'+mode:mode][i-1];
     get('turnLabel').textContent='Turn '+i+' of 6';
     get('question').textContent=row.prompt;
     for(const role of ['assistant','user']) {
@@ -121,7 +125,8 @@ function chatDemo({runs}) {
         get(role).append(b);
       }
     }
-    const info=mode==='stock'?'Stock Codex keeps the ordinary chat history.'
+    const info=stock?'Stock Codex keeps the ordinary chat history.'
+      :quiet?'Tracking is on. The assistant records no choices, so the graph leaves the earlier replies in place.'
       :i===1?'There are no recorded choices yet.'
       :i===5?'The new topic just arrived. All four earlier replies are still in this request.'
       :i<5?'The export work is still relevant. Its prior replies remain in the request.'
@@ -131,6 +136,7 @@ function chatDemo({runs}) {
     document.querySelectorAll('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.mode===mode));
   }
   get('turn').oninput=render;
+  get('record').onchange=render;
   for(const el of document.querySelectorAll('[data-mode]')) el.onclick=()=>{mode=el.dataset.mode;render()};
   render();
 }

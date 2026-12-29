@@ -53,12 +53,13 @@
     <div>
       <p class="kicker">A SIX-TURN REPLAY</p>
       <h2>What if you never touch the graph?</h2>
-      <p>For four turns you work on web exports. On turn five you ask for an independent log viewer. A scripted assistant records that choice. Compare what reaches the model on turns five and six.</p>
+      <p>For four turns you work on web exports. On turn five you ask for an independent log viewer. Compare what reaches the model on turns five and six. Try the same chat without any saved choices.</p>
     </div>
     <div id="comparison">
       <div class="tabs" role="group" aria-label="Choose a mode">
         <button data-mode="stock">Stock CLI</button><button data-mode="portable">Portable</button><button data-mode="native" aria-pressed="true">Native</button>
       </div>
+      <label class="choice"><input type="checkbox" checked id="record">Script three decision writes</label>
       <label id="turnLabel" for="turn">Turn 6 of 6</label>
       <input id="turn" aria-label="Chat turn" min="1" max="6" step="1" type="range" value="6">
       <div aria-live="polite">
@@ -68,9 +69,9 @@
         <p id="explain"></p>
       </div>
       <details><summary>How we measured this</summary>
-        <p>We ran these six prompts through Codex CLI 0.179.0 and 0.180.0 with a local scripted provider. Each row shows which turns were present in the first request of the selected turn. In this run, three decision writes took the main request count from six to nine. Live models choose when to write.</p>
+        <p>We ran these six prompts through Codex CLI 0.179.0 and 0.180.0 with a local scripted provider. Each row shows which turns were present in the first request of the selected turn. In this run, three decision writes took the main request count from six to nine. With no writes, all three modes take six requests and keep the same ordinary replies. Live models choose when to write.</p>
         <p>Portable mode adds a graph selection to chat. Native mode uses an optional private App Server to filter replies it can confidently attribute. It keeps the original conversation on disk.</p>
-        <a href="six-turns.json">Download the request trace</a>
+        <a href="six-turns.json" download>Request trace</a> · <a href="https://github.com/1ring2rta/codex-decision-tree/blob/main/tests/plain_chat.py">Test script</a>
       </details>
     </div>
   </section>

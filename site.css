@@ -114,3 +114,6 @@ dialog p{margin:1rem 0 .7rem}
   #summary{margin:1.15rem 0}
   #graph{margin:1rem auto;max-height:56vh}
 }
+
+.choice{display:flex;align-items:center;gap:.6rem;margin:0 0 1.3rem;cursor:pointer;font-size:1rem}
+.choice input{width:1.12rem;height:1.12rem;margin:0}
