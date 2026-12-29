@@ -20,12 +20,13 @@ def close():
 
 
 def run():
-    # The public address is complete on its own. Keep the test model and
-    # goals in the temporary home instead of adding launch arguments.
+    # --at takes only an address. The last launch goes straight to stock
+    # Codex, so keep its daemon and updater out of the disposable home.
     cfg = tui.home / "config.toml"
     catalog = tui.home / "models.json"
     cfg.write_text(
-        f'model_catalog_json="{catalog}"\nfeatures.goals=true\n' + cfg.read_text()
+        f'model_catalog_json="{catalog}"\nfeatures.goals=true\n'
+        "features.daemon_auto_start=false\n" + cfg.read_text()
     )
     tui.opts.clear()
     tui.start(reopen=True)
@@ -138,6 +139,7 @@ def run():
     children = Path(f"/proc/{shell}/task/{shell}/children").read_text().split()
     assert any(Path(f"/proc/{p}/exe").resolve() == tui.official_cli() for p in children)
     close()
+    assert not list((tui.home / "app-server-daemon").glob("*.pid"))
     print("PASS  one-shot addresses, stale group, native goal, note and stock resume")
 
 
