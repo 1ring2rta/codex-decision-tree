@@ -11,6 +11,7 @@ from bridge import ERRORS
 from graph import Graph, card_address, tag, is_key
 from compose import MAX_WORK, Composer
 from components import Components, label as card_label
+from wording import EditSource
 
 from keys import (
     Picker,
@@ -139,6 +140,12 @@ def wording_note(item):
     if item.get("aligned"):
         return "You agreed"
     if item.get("edit") == "as_submitted":
+        if item.get("edit_source") == "picked_suggestion":
+            return "You picked"
+        if item.get("edit_source") == "edited_suggestion":
+            return "Edited suggestion"
+        if item.get("edit_source") == "saved_trial":
+            return "Saved alternative"
         return "Edit as sent"
     if item.get("edit") == "reworded":
         return "Main reworded"
@@ -291,7 +298,7 @@ class Panel:
         self.review_key = None
         self.collapsed = set()
         self.toolbar = None
-        self.killed = ""
+        self.killed = "", b""
         self.wide = False
         self.graph_start = 0
         self.page_step = 4
@@ -301,7 +308,7 @@ class Panel:
         self.options = None
         self.caret = None
         self.message = ""
-        self.text = ""
+        self.clear_draft()
         if self.graph_native and self.visible:
             self.open_project()
         self.repaint()
@@ -651,16 +658,20 @@ class Panel:
         self.action = action
         options = row["value"].get("options") if action in ("Edit", "Trial") else None
         self.options = Picker([*options, "Other"]) if options else None
-        self.text, self.pos = "", 0
+        self.clear_draft()
 
-    def send_edit(self, before, text, *, path=None):
-        self.bridge.correct(before[0], text, expected=before, path=path)
+    def clear_draft(self):
+        self.text, self.pos = "", 0
+        self.picked, self.suggested = "", b""
+
+    def send_edit(self, before, text, origin, *, path=None):
+        self.bridge.correct(before[0], text, expected=before, path=path, origin=origin)
         if self.workspace:
             self.project.resume_work()
         self.message = "Edit sent"
         self.editing = self.dialog = None
         self.edit_input = None
-        self.text = ""
+        self.clear_draft()
 
     def confirm_edit(self):
         return self.action == "Edit" and (
@@ -668,6 +679,20 @@ class Panel:
             or is_key(self.editing)
             or bool(self.affected(self.editing["id"]))
         )
+
+    def splice(self, start, end, text="", mask=b"", *, cut=False):
+        """Move suggestion provenance with edits, including a cut and later yank."""
+        if len(self.text) - (end - start) + len(text) > 1200:
+            return
+        if cut:
+            self.killed = self.text[start:end], self.suggested[start:end]
+        if self.suggested or mask:
+            # Plain typing allocates no mask. A draft has at most 1,200 characters.
+            bits = self.suggested or bytes(len(self.text))
+            bits = bits[:start] + (mask or bytes(len(text))) + bits[end:]
+            self.suggested = bits if b"\x01" in bits else b""
+        self.text = self.text[:start] + text + self.text[end:]
+        self.pos = start + len(text)
 
     def editor(self, key):
         if key in (ESC, "\x03"):
@@ -677,13 +702,15 @@ class Panel:
                 self.dialog = Alternatives(self, self.editing)
             self.editing = self.options = None
             self.edit_input = None
-            self.text = ""
+            self.clear_draft()
         elif self.options:
             choice = self.options.choose(key)
             if choice is not None:
                 self.options = None
                 self.text = "" if choice == "Other" else choice
                 self.pos = len(self.text)
+                self.picked = self.text
+                self.suggested = b"\x01" * self.pos
         elif key == ENTER:
             if self.action == "Trial":
                 from trial_view import Alternatives
@@ -694,13 +721,14 @@ class Panel:
                 )
                 self.dialog = Alternatives(self, self.editing, trial.number)
                 self.editing = None
-                self.text = ""
+                self.clear_draft()
                 self.message = f"{trial.name} saved locally"
                 return
             if self.action == "Edit":
                 from impact import Impact
 
                 text = clean(self.text, 1200)
+                origin = EditSource.from_draft(self.text, self.suggested, self.picked)
                 if self.edit_input:
                     self.edit_input.refresh(self.project)
                 else:
@@ -711,11 +739,11 @@ class Panel:
                     path = self.board.edit_path(
                         before, self.edit_tip, also=self.edit_also
                     )
-                    self.dialog = Impact(self, before, text, path=path)
+                    self.dialog = Impact(self, before, text, path=path, origin=origin)
                 elif self.confirm_edit():
-                    self.dialog = Impact(self, before, text)
+                    self.dialog = Impact(self, before, text, origin=origin)
                 else:
-                    self.send_edit(before, text)
+                    self.send_edit(before, text, origin)
                 return
             else:
                 if self.action == "Add":
@@ -735,7 +763,7 @@ class Panel:
                     if self.workspace and self.action == "Ask":
                         self.project.resume_work()
             self.editing = None
-            self.text = ""
+            self.clear_draft()
         elif key in (HOME, "\x01"):
             self.pos = 0
         elif key in (END, "\x05"):
@@ -745,17 +773,15 @@ class Panel:
         elif key in (RIGHT, "\x06"):
             self.pos = min(len(self.text), self.pos + 1)
         elif key in ("\x7f", "\x08") and self.pos:
-            self.text = self.text[: self.pos - 1] + self.text[self.pos :]
-            self.pos -= 1
+            self.splice(self.pos - 1, self.pos)
         elif key in (DELETE, "\x04"):
-            self.text = self.text[: self.pos] + self.text[self.pos + 1 :]
+            self.splice(self.pos, self.pos + 1)
         elif key in ("\x1b[1;5D", "\x1b[1;3D", "\x17"):
             start = len(self.text[: self.pos].rstrip())
             while start and not self.text[start - 1].isspace():
                 start -= 1
             if key == "\x17":
-                self.killed = self.text[start : self.pos]
-                self.text = self.text[:start] + self.text[self.pos :]
+                self.splice(start, self.pos, cut=True)
             self.pos = start
         elif key in ("\x1b[1;5C", "\x1b[1;3C"):
             while self.pos < len(self.text) and self.text[self.pos].isspace():
@@ -763,17 +789,13 @@ class Panel:
             while self.pos < len(self.text) and not self.text[self.pos].isspace():
                 self.pos += 1
         elif key == "\x15":
-            self.killed = self.text[: self.pos]
-            self.text = self.text[self.pos :]
-            self.pos = 0
+            self.splice(0, self.pos, cut=True)
         elif key == "\x0b":
-            self.killed = self.text[self.pos :]
-            self.text = self.text[: self.pos]
-        elif key == "\x19" and self.killed:
-            self.editor(self.killed)
-        elif key.isprintable() and len(key) + len(self.text) <= 1200:
-            self.text = self.text[: self.pos] + key + self.text[self.pos :]
-            self.pos += len(key)
+            self.splice(self.pos, len(self.text), cut=True)
+        elif key == "\x19":
+            self.splice(self.pos, self.pos, *self.killed)
+        elif key.isprintable():
+            self.splice(self.pos, self.pos, key)
 
     def tools(self):
         return ["Map", "Groups" if self.in_graph else "Branches"] + (

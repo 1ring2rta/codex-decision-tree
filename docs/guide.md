@@ -55,11 +55,16 @@ Open **Context** or **View details** and look beside the decision text.
 | Label | What happened |
 | --- | --- |
 | **You agreed** | You accepted this wording locally. |
-| **Edit as sent** | Main kept the edit you submitted, including a suggestion you picked. |
+| **You picked** | Main kept the suggestion you selected. |
+| **Edited suggestion** | You changed a suggestion and Main kept your version. |
+| **Saved alternative** | Main kept the choice you brought back from a trial. |
+| **Edit as sent** | Main kept your submitted text. Older edits may lack a record of how you entered it. |
 | **Main reworded** | Main rewrote your edit. Check whether it still says what you meant. |
 | **Edit pending** | Main has yet to apply the edit. |
 
-Each label covers one version of the text. A later rewrite clears the earlier label. An unlabeled choice has no verified attribution here. **Processed** tracks what you’ve handled. The star marks importance. To check what you asked for, read [User intent](context-selector.md#user-intent) on the card.
+Suppose you pick “Group by person” and add “Keep all labels.” Both sentences change the decision. Only “Keep all labels.” is eligible for [User intent](context-selector.md#user-intent). To write the whole edit yourself, choose **Other** or clear the suggested text and type your replacement.
+
+Each label covers one version of the text. A later rewrite clears the earlier label. An unlabeled choice has no verified attribution here. **Processed** tracks what you’ve handled. The star marks importance.
 
 ### Find a saved branch
 

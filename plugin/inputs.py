@@ -5,6 +5,7 @@ from hashlib import sha256
 
 from compose import InputPath, PortableInput
 from reviews import ReviewPath
+from wording import EditSource
 
 
 def text_parts(content):
@@ -21,6 +22,15 @@ def signature(texts):
     return tuple(sha256(text.encode()).digest() for text in texts)
 
 
+def quote_sources(messages):
+    """Split a mixed edit only at attribution time. It uses one message slot."""
+    for item in messages:
+        if isinstance(item, str):
+            yield item
+        else:
+            yield from item
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewInput:
     """A temporary selection bound to the edit or merge that requested it."""
@@ -32,6 +42,15 @@ class ReviewInput:
     snapshots: tuple[tuple[str, str], ...] = ()
     opened_from: tuple[int, int] | None = None
     path: ReviewPath | None = None
+    edit_source: EditSource | None = None
+
+    def remember_edit(self, composer, texts):
+        """Called only for the exact user item matching this request and turn."""
+        if self.edit_source and composer.review == self.receipt:
+            body = texts[0].partition("\n")[2]
+            parts = self.edit_source.fragments(body)
+            if parts:
+                composer.user_texts.append(parts[0] if len(parts) == 1 else parts)
 
 
 @dataclass

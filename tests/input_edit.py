@@ -46,9 +46,9 @@ def run():
     (thread,) = (tui.home / "decisions").iterdir()
     start = len(tui.requests)
     focus_graph(command="/decision D07")
-    tui.choose("Edit an input", "D01")
+    tui.choose("Edit an input", "D01", SPLIT)
     tui.wait_for("> D01 Random window split")
-    tui.send(SPLIT)
+    tui.key("Enter")
     tui.wait_for("4 to review · 1 left for later")
     assert SIBLING not in tui.screen()
     tui.key("Escape")
@@ -57,16 +57,18 @@ def run():
     tui.key("Enter")
     tui.wait_for("Review path to D07")
     tui.key("Enter")
-    tui.wait_for(f"Local response {start+6}", 25)
+    tui.wait_for(f"Local response {start + 6}", 25)
     first = tui.requests[start]
     event = event_for(first)
     assert event["action"] == "edit" and event["review_path"] == 7
+    assert event["edit_source"] == "picked_suggestion" and "typed_ranges" not in event
     assert event["review_count"] == 4 and event["outside_count"] == 1
     assert [r["id"] for r in event["review"]] == PATH
     projection = context(first)
     assert projection["work"] == ["D07", "D01"]
     pending = next(item for item in projection["choices"] if item["id"] == "D01")
     assert pending["status"] == "user_edit" and pending["decision"] == SPLIT
+    assert pending["edit_source"] == "picked_suggestion"
     assert "edit" not in pending and "aligned" not in pending
     continuity = next(
         json.loads(r["output"])
@@ -83,6 +85,7 @@ def run():
     assert item["review_id"] == event["review_id"]
     assert item["review_path"] == 7 and item["review_count"] == 4
     assert item["edit"] == "reworded" and item["decision"] == RESTATED
+    assert item["edit_source"] == "picked_suggestion"
     assert accepted["saved"] == [dict(id=n, revision=3) for n in reversed(PATH)]
     material = str((event, projection, continuity, records, ack, recovered, accepted))
     assert SIBLING not in material and QUOTE not in material
@@ -93,6 +96,7 @@ def run():
     assert selected["choices"][0]["review_from"] == "D01"
     split = next(item for item in selected["choices"] if item["id"] == "D01")
     assert split["edit"] == "reworded" and split["decision"] == RESTATED
+    assert split["edit_source"] == "picked_suggestion"
     assert "aligned" not in split and SPLIT not in str(selected)
     assert QUOTE in str(selected)
     focus_graph()
@@ -111,5 +115,10 @@ def run():
 
 
 if __name__ == "__main__":
-    with patch.object(tui, "Provider", Provider), patch.dict(RECORDS, SCRIPT):
+    root, *others = SCRIPT[SEED]["decisions"]
+    seed = dict(SCRIPT[SEED], decisions=[dict(root, options=[SPLIT]), *others])
+    with (
+        patch.object(tui, "Provider", Provider),
+        patch.dict(RECORDS, {**SCRIPT, SEED: seed}),
+    ):
         tui.run(run)

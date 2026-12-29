@@ -19,6 +19,7 @@ from compose import Composer, snapshot_tag
 from context_pages import packed
 from handoff import change_result, select
 from keys import ESC, HOME, END, LEFT, RIGHT, ENTER, UP, DOWN, PGUP, PGDN, TRANSCRIPT
+from panel import wording_note
 from terminal import Terminal
 from viewport import Viewport
 
@@ -129,6 +130,181 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ui.project.node, 1)
         self.assertEqual(self.ui.composer.work, (2,))
         self.term.send.reset_mock()
+
+    def edit_option(self, option, *keys, steering=False, prior=None):
+        self.fixture()
+        b, ui = self.b, self.ui
+        if prior:
+            ui.board.record(
+                dict(decisions=[], intents=[dict(quote=prior, project=True)]),
+                turn="prior",
+                texts=(prior,),
+            )
+        ui.board.record(dict(decisions=[dict(id=1, revision=1, options=[option])]))
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tracking = True
+        if steering:
+            self.submit("Update the training code")
+            self.ack("main")
+            self.deliver("Update the training code")
+        ui.begin(ui.board.rows[1])
+        for key in keys:
+            ui.editor(key)
+        body = ui.text.strip()
+        ui.editor(ENTER)
+        if ui.dialog:
+            ui.dialog.key(ui, ENTER)
+        request = json.loads(b.writer.write.call_args.args[0])
+        params = request["params"]
+        text = params["input"][0]["text"]
+        self.assertEqual(text, "Edit D01\n" + body)
+        self.assertEqual(request["method"], "turn/steer" if steering else "turn/start")
+        self.ack("main", req=request["id"], steering=steering)
+        return text, json.loads(params["additionalContext"]["decision_event"]["value"])
+
+    async def test_pick_can_change_a_decision_but_cannot_create_a_project_quote(self):
+        self.b.native = True
+        option = "Split by participant."
+        text, event = self.edit_option(option, "1")
+        self.assertEqual(event["edit_source"], "picked_suggestion")
+        self.assertNotIn("typed_ranges", event)
+        self.deliver(text)
+        b = self.ui.board
+        seq = b.seq
+        ack = dict(id=1, revision=b.rows[1]["revision"], decision=option)
+        with self.assertRaisesRegex(ValueError, "exact consecutive"):
+            await self.b.record(
+                b.thread,
+                dict(decisions=[ack], intents=[dict(quote=option, project=True)]),
+            )
+        self.assertEqual(b.seq, seq)
+        self.assertEqual(b.rows[1]["correction"], option)
+        await self.b.record(b.thread, dict(decisions=[ack]))
+        resumed = Board(self.home, b.thread)
+        self.assertFalse(resumed.intents)
+        self.assertEqual(wording_note(resumed.rows[1]), "You picked")
+        _, data, _ = Composer(resumed).context((2,), 128000)
+        self.assertNotIn(option, str(data))
+        resumed.record(
+            dict(
+                decisions=[
+                    dict(
+                        id=1,
+                        revision=ack["revision"] + 1,
+                        decision="Split by recording.",
+                        reason="Recording is the unit",
+                        impact="Folds change",
+                    )
+                ]
+            )
+        )
+        self.assertNotIn("edit_source", resumed.rows[1])
+
+    async def test_restoring_a_cut_suggestion_cannot_withdraw_an_existing_rule(self):
+        rule = "Keep the test set frozen."
+        text, event = self.edit_option(
+            "Resample all data.", "1", "\x15", "\x19", steering=True, prior=rule
+        )
+        self.assertEqual(event["edit_source"], "picked_suggestion")
+        self.deliver(text)
+        b = self.ui.board
+        for extra in ({}, {"release_quote": "Resample all data."}):
+            args = dict(
+                decisions=[], intents=[dict(id=1, revision=1, retire=True, **extra)]
+            )
+            with self.assertRaisesRegex(ValueError, "current user message"):
+                await self.b.record(b.thread, args)
+        _, data, _ = Composer(Board(self.home, b.thread)).context((2,), 128000)
+        self.assertEqual(data["user_intent"][0]["quote"], rule)
+
+    async def test_only_contiguous_typed_characters_in_a_delivered_steer_can_be_quoted(
+        self,
+    ):
+        option = "Use balanced folds."
+        left, right = "📌 Résumé ", " Keep all labels."
+        text, event = self.edit_option(
+            option, "1", HOME, "  " + left, END, right + "  ", steering=True
+        )
+        start = len(left + option)
+        self.assertEqual(event["edit_source"], "edited_suggestion")
+        self.assertEqual(
+            event["typed_ranges"], [[0, len(left)], [start, start + len(right)]]
+        )
+        b = self.ui.board
+        self.deliver(text)
+        self.assertEqual(list(self.b.composer.user_texts), [(left, right)])
+        for bad in (option, left + right, "Résumé Use", "folds." + right, "Edit D01"):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(ValueError, "exact consecutive"),
+            ):
+                await self.b.record(
+                    b.thread,
+                    dict(decisions=[], intents=[dict(quote=bad, project=True)]),
+                )
+        result = await self.b.record(
+            b.thread,
+            dict(
+                decisions=[dict(id=1, revision=3, decision=left + option + right)],
+                intents=[
+                    dict(quote=left.strip(), nodes=[1]),
+                    dict(quote=right.strip(), nodes=[1]),
+                ],
+            ),
+        )
+        self.assertEqual(len(result["saved_intents"]), 2)
+        self.assertEqual(wording_note(b.rows[1]), "Edited suggestion")
+        self.assertNotIn("typed_ranges", b.rows[1])
+
+    async def test_clear_and_retype_identical_option_needs_the_exact_delivered_body(
+        self,
+    ):
+        option = "Choose a group holdout"
+        text, event = self.edit_option(option, "1", "\x15", option)
+        self.assertNotIn("edit_source", event)
+        b = self.ui.board
+        args = dict(decisions=[], intents=[dict(quote=option, project=True)])
+        self.assertFalse(self.b.composer.user_texts)
+        self.deliver(text + "!")
+        self.assertFalse(self.b.composer.user_texts)
+        with self.assertRaisesRegex(ValueError, "exact consecutive"):
+            await self.b.record(b.thread, args)
+        self.deliver(text)
+        self.assertIn("saved_intents", await self.b.record(b.thread, args))
+
+    async def test_other_can_supply_the_same_words_as_a_suggestion(self):
+        self.b.native = True
+        option = "Keep each household together."
+        text, event = self.edit_option(option, "2", option, steering=True)
+        self.assertNotIn("edit_source", event)
+        self.deliver(text)
+        self.assertEqual(list(self.b.composer.user_texts), [option])
+        result = await self.b.record(
+            self.ui.board.thread,
+            dict(decisions=[], intents=[dict(quote=option, nodes=[1])]),
+        )
+        self.assertIn("saved_intents", result)
+
+    async def test_yank_does_not_turn_the_suggested_suffix_into_a_user_quote(self):
+        text, event = self.edit_option(
+            "Compare every fold", "1", "\x17", "new ", "\x19"
+        )
+        self.assertEqual(event["edit_source"], "edited_suggestion")
+        self.deliver(text)
+        self.assertEqual(list(self.b.composer.user_texts), ["new "])
+
+    async def test_edit_hint_is_bounded_but_all_fragments_share_one_message_slot(self):
+        words = [f"section-{n}" for n in range(10)]
+        keys = [key for word in words for key in (word, RIGHT)]
+        text, event = self.edit_option("abcdefghij", "1", HOME, *keys)
+        self.assertEqual(len(event["typed_ranges"]), 8)
+        self.assertEqual(event["more_typed_ranges"], 2)
+        self.deliver(text)
+        self.assertEqual(list(self.b.composer.user_texts), [tuple(words)])
+        args = dict(decisions=[], intents=[dict(quote=words[-1], nodes=[1])])
+        result = await self.b.record(self.ui.board.thread, args)
+        self.assertIn("saved_intents", result)
 
     def focus_graph(self, name="/decision"):
         t = self.term

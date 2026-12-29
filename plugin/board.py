@@ -1505,6 +1505,8 @@ class Board:
                     and old["value"]["decision"] == value["decision"]
                 ):
                     updated["edit"] = old["edit"]
+                if "edit" in updated and old.get("edit_source"):
+                    updated["edit_source"] = old["edit_source"]
                 if refs:
                     updated["result_refs"] = refs
                     cited.add(number)
@@ -2022,7 +2024,7 @@ class Board:
             self.append(db, flagged)
         return root, pending
 
-    def correct(self, row, text, *, expected=None, path=None):
+    def correct(self, row, text, *, expected=None, path=None, edit_source=None):
         # Capture the exact downstream set under the same lock as the edit.
         with self.write() as db:
             before = self.impact(row)
@@ -2043,6 +2045,9 @@ class Board:
             )
             edit.pop("result_refs", None)
             edit.pop("edit", None)
+            edit.pop("edit_source", None)
+            if edit_source:
+                edit["edit_source"] = edit_source
             own, elsewhere = self.reviews.partition(source["id"], before[1:])
             self.append_review(db, self.seq + 1, edit, own)
             # Keep the full impact list for rollback. Only the edit and
@@ -2077,6 +2082,7 @@ class Board:
             new = dict(current, **updates, revision=current["revision"] + 1)
             if new["value"]["decision"] != current["value"]["decision"]:
                 new.pop("edit", None)
+                new.pop("edit_source", None)
                 new["aligned"] = False
             if not new.get("retired"):
                 new.pop("retired_at", None)

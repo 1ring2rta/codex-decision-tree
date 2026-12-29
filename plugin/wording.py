@@ -1,6 +1,46 @@
 """Identify the exact decision wording supported by local user actions."""
 
+from dataclasses import dataclass
 import json
+import re
+
+
+@dataclass(frozen=True, slots=True)
+class EditSource:
+    """A transient map of the submitted edit. Never store the draft or its ranges."""
+
+    kind: str | None = None
+    typed: tuple[tuple[int, int], ...] = ()
+
+    @classmethod
+    def from_draft(cls, draft, mask, picked):
+        # clean() strips the edit before handing it to Codex. Offsets refer
+        # to Unicode characters in that body, excluding the Edit Dxx header.
+        if not mask:
+            return cls()
+        if len(mask) != len(draft):
+            raise ValueError("The draft changed. Preview the edit again.")
+        mask = mask[len(draft) - len(draft.lstrip()) : len(draft.rstrip())]
+        if b"\x01" not in mask:
+            return cls()
+        runs = tuple(m.span() for m in re.finditer(b"\x00+", mask))
+        if not runs and draft.strip() == picked:
+            return cls("picked_suggestion")
+        return cls("edited_suggestion", runs)
+
+    def describe(self, event):
+        if self.kind:
+            event["edit_source"] = self.kind
+            if self.typed:
+                # Bound the hint. The local check always uses every range.
+                event["typed_ranges"] = self.typed[:8]
+                if len(self.typed) > 8:
+                    event["more_typed_ranges"] = len(self.typed) - 8
+
+    def fragments(self, delivered):
+        if not self.kind:
+            return (delivered,)
+        return tuple(delivered[i:j] for i, j in self.typed if delivered[i:j].strip())
 
 
 def replacement(row, decision):
@@ -81,7 +121,11 @@ def read_row(db, cutoff, seq, payload):
 
 def mark_wording(item, row):
     """Describe only the wording supplied here, never a status or a title."""
-    if row.get("correction") or row.get("result_hold"):
+    if row.get("result_hold"):
+        return
+    if origin := row.get("edit_source"):
+        item["edit_source"] = origin
+    if row.get("correction"):
         return
     if row.get("aligned"):
         item["aligned"] = True

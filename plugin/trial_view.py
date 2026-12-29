@@ -12,6 +12,7 @@ from impact import Page, Impact
 from keys import Picker, ESC, ENTER
 from panel import ACCENT, ACTIVE, BOLD, DIM, REVIEW, fit
 from trials import alternatives, Merge, repository
+from wording import EditSource
 
 
 def cards(nodes):
@@ -120,7 +121,13 @@ class TrialMenu(Menu):
         if choice == "use":
             ui.board.refresh()
             row = ui.board.check(t.root, t.data["revision"])
-            ui.dialog = Impact(ui, ui.board.impact(row), t.data["text"], back=self)
+            ui.dialog = Impact(
+                ui,
+                ui.board.impact(row),
+                t.data["text"],
+                back=self,
+                origin=EditSource("saved_trial"),
+            )
         elif choice == "launch":
             ui.dialog = Launch(self)
         elif choice == "merge":

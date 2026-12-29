@@ -21,6 +21,7 @@ from panel import (
     prose,
     wording_note,
 )
+from wording import EditSource
 
 
 def outcome(old, row):
@@ -229,8 +230,10 @@ class Impact(ReviewPage):
         candidate=None,
         path=None,
         shortcut=None,
+        origin=EditSource(),
     ):
         self.before, self.proposed = before, proposed
+        self.origin = origin
         self.path = path
         self.shortcut = shortcut
         self.number = before[0]["id"]
@@ -588,6 +591,6 @@ class Impact(ReviewPage):
                     ui.message = "Review sent"
                 ui.dialog = None
                 return
-            ui.send_edit(self.before, self.proposed, path=self.path)
+            ui.send_edit(self.before, self.proposed, self.origin, path=self.path)
         else:
             self.move(key)

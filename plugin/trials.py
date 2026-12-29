@@ -342,6 +342,7 @@ class Trial:
                 row.update(review_owner=owner, revision=row["revision"] + 1)
                 if n == self.root:
                     row.pop("edit", None)
+                    row.pop("edit_source", None)
                     row.update(
                         value=replacement(row, self.data["text"]),
                         processed=True,
@@ -494,10 +495,11 @@ class Merge:
                 processed=row.get("processed", row["aligned"]),
                 correction=None,
             )
-            if "edit" in row:
-                updated["edit"] = row["edit"]
-            else:
-                updated.pop("edit", None)
+            for field in ("edit", "edit_source"):
+                if field in row:
+                    updated[field] = row[field]
+                else:
+                    updated.pop(field, None)
             if not old and row.get("derived_from"):
                 origins = [
                     mapping.get(p, p)

@@ -785,7 +785,7 @@ def comparable(packet):
         # the task or invalidating assignments from an earlier adapter.
         ignored = ("revision", "key")
         if field == "choices":
-            ignored += ("aligned", "edit")
+            ignored += ("aligned", "edit", "edit_source")
         result[field] = [
             {key: value for key, value in row.items() if key not in ignored}
             for row in result[field]

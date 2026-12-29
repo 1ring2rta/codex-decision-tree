@@ -668,8 +668,18 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(
             req["params"]["input"][0]["text"], "Edit D01\n" + options[0] + " only"
         )
+        event = json.loads(
+            req["params"]["additionalContext"]["decision_event"]["value"]
+        )
+        self.assertEqual(event["edit_source"], "edited_suggestion")
+        self.assertEqual(
+            event["typed_ranges"], [[len(options[0]), len(options[0]) + 5]]
+        )
+        self.assertNotIn("typed_ranges", board.rows[1])
+        self.assertFalse(ui.suggested)
         self.assertNotIn("options", board.rows[1]["value"])
         self.bridge.reject(req["id"])
+        self.assertNotIn("edit_source", board.rows[1])
         self.assertEqual(board.rows[1]["value"]["options"], options)
 
     def test_options_are_bounded_and_distinct(self):

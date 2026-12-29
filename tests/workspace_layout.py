@@ -134,6 +134,31 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(b.seq, sequence)
         self.assertFalse(self.ui.bridge.writer)
 
+    def test_request_labels_picks_mixed_edits_and_saved_trials_in_place(self):
+        self.fork()
+        b = self.board
+        for n, source in [
+            (3, "picked_suggestion"),
+            (4, "edited_suggestion"),
+            (5, "saved_trial"),
+        ]:
+            text = f"Choice {n}"
+            b.correct(b.rows[n], text, edit_source=source)
+            b.record(dict(decisions=[dict(id=n, revision=2, decision=text)]))
+        self.screen(12, 79)
+        self.ui.command("D03+D04+D05")
+        self.view.act("details")
+        for width in (79, 119, 179):
+            frame = self.screen(28, width)
+            for label in (
+                "D03 · You picked",
+                "D04 · Edited suggestion",
+                "D05 · Saved alternative",
+            ):
+                self.assertIn(label, frame)
+            self.assertNotIn("You agreed", frame)
+        self.assertFalse(self.ui.bridge.writer)
+
     def test_empty_or_pending_request_rows_never_borrow_agreement(self):
         self.fork()
         v, b, c = self.view, self.board, self.composer
@@ -1122,7 +1147,7 @@ class WorkspaceLayout(unittest.TestCase):
         with patch.object(ui, "send_edit") as send:
             ui.key(ENTER)
             send.assert_called_once_with(
-                dialog.before, "Switch to a group holdout.", path=path
+                dialog.before, "Switch to a group holdout.", dialog.origin, path=path
             )
         ui.key(ESC)
         self.assertEqual(ui.text, "Switch to a group holdout.")

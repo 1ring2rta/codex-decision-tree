@@ -13,6 +13,7 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from board import Board
 from bridge import Bridge, encode
 from compose import Composer, REPAIR_BYTES
+from wording import EditSource
 
 
 def choice(text, *parents, **fields):
@@ -104,6 +105,26 @@ class Continuity(unittest.TestCase):
                 Composer(self.board).work, (1,) if status == "completed" else ()
             )
             self.board.clear(self.board.seq)
+
+    def test_current_and_previous_sources_stay_separate_when_reopening_a_review(self):
+        b = self.board
+        self.save(choice("Flat files"))
+        b.correct(b.rows[1], "SQLite", edit_source="picked_suggestion")
+        self.save(dict(id=1, revision=2, decision="SQLite"))
+        self.save(choice("Build an index", 1))
+        self.bridge.correct(b.rows[1], "PostgreSQL", origin=EditSource("saved_trial"))
+        event = self.data(self.submit())
+        self.assertFalse(self.c.user_texts)
+        self.send("turn/completed", turn=dict(id="repair", status="completed"))
+        self.bridge.review(1, [b.rows[2]])
+        reopened = self.data(self.submit("resume"))
+        self.assertFalse(self.c.user_texts)
+        for item in (event, reopened):
+            self.assertEqual(item["previous"], "SQLite")
+            self.assertEqual(item["previous_edit"], "as_submitted")
+            self.assertEqual(item["previous_edit_source"], "picked_suggestion")
+            self.assertEqual(item["edit_source"], "saved_trial")
+            self.assertNotIn("typed_ranges", item)
 
     def test_repair_uses_current_ids_and_only_explicit_dependents(self):
         b = self.board

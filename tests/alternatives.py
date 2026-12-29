@@ -224,6 +224,7 @@ class Trials(unittest.TestCase):
         ui.key(ENTER)
         ui.key(ENTER)
         self.assertEqual(ui.board.rows[1]["correction"], "PostgreSQL")
+        self.assertEqual(ui.board.rows[1]["edit_source"], "saved_trial")
         ui.bridge.writer.write.assert_called_once()
 
     def test_trial_preserves_notes_and_rechecks_answers_against_the_alternative(self):

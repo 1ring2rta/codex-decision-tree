@@ -33,10 +33,10 @@ from compose import (
     StaleInputs,
     continuity,
 )
-from inputs import ReviewInput, SubmittedInputs, text_parts
+from inputs import ReviewInput, SubmittedInputs, quote_sources, text_parts
 from registration import CONTEXT, Registration
 from reviews import StaleReview, UnreadReplacement
-from wording import mark_wording
+from wording import EditSource, mark_wording
 from resume_flags import ResumeError
 import reconcile
 
@@ -626,6 +626,8 @@ class Bridge:
             # Direct asks and reviews establish temporary focus on start.
             # Only the delivered user item proves which packet was consumed.
             c.delivered(submitted.portable, submitted.snapshots)
+            if submitted.review:
+                submitted.review.remember_edit(c, texts)
             return
         # A delivered follow-up can replace a running one-shot question.
         # Its final answer must not be saved under the old question.
@@ -642,10 +644,7 @@ class Bridge:
         if review := submitted.review:
             self.start_review(turn, review)
             c.delivered(review.portable, review.snapshots)
-            # Only the user's edit is eligible for a scoped quotation.
-            # A review request is generated locally and has no user text.
-            if texts[0].startswith("Edit "):
-                c.user_texts.append(texts[0].partition("\n")[2])
+            review.remember_edit(c, texts)
             return
         packet = submitted.portable
         if path := submitted.path:
@@ -758,14 +757,10 @@ class Bridge:
             if "error" in data:
                 self.reject(req)
             else:
-                board, before, steered, review = self.submissions.pop(req)
+                board, _, steered, review = self.submissions.pop(req)
                 turn = ((data.get("result") or {}).get("turn") or {}).get("id")
                 if not steered and self.composer and turn and self.board is board:
                     self.start_review(turn, review)
-                    if before and (
-                        edit := board.rows.get(review.receipt[0], {}).get("correction")
-                    ):
-                        self.composer.user_texts.append(edit)
             return False
         if not method and req in self.pending:
             opening = self.pending.pop(req)
@@ -1214,7 +1209,9 @@ class Bridge:
                 args,
                 origins=c.focus if scoped else (),
                 turn=self.turn if live else None,
-                texts=tuple(c.user_texts) if live else (),
+                texts=tuple(quote_sources(c.user_texts))
+                if live and args.get("intents")
+                else (),
                 review=c.review if live and c.repair else None,
                 review_path=path,
                 chat_receipts=c.chat_receipts if live else None,
@@ -1366,7 +1363,7 @@ class Bridge:
         ):
             raise ValueError("Busy. Please retry shortly.")
 
-    def envelope(self, action, node, text, *, path=None):
+    def envelope(self, action, node, text, *, path=None, origin=None):
         params = dict(
             threadId=self.board.thread,
             input=[
@@ -1379,6 +1376,13 @@ class Bridge:
         )
         if self.context(params) and action in ("Edit", "Review"):
             params["additionalContext"][CONTEXT]["value"] += "\n" + REPAIR
+            if origin and origin.kind and not path:
+                params["additionalContext"][CONTEXT]["value"] += (
+                    "\nFor intents, quote only within one typed_ranges interval "
+                    "[start,end) in the edit body, counted from zero in Unicode characters."
+                    if origin.typed
+                    else "\nThis edit changes the decision but supplies no new user quote for intents."
+                )
             if path:
                 targets = " + ".join(map(label, path.targets))
                 scope = "paths" if path.also else "path"
@@ -1462,7 +1466,16 @@ class Bridge:
         return node
 
     def repair_event(
-        self, params, source, pending, *, opened_from=None, path=None, **event
+        self,
+        params,
+        source,
+        pending,
+        *,
+        opened_from=None,
+        path=None,
+        previous_row=None,
+        edit_source=None,
+        **event,
     ):
         number = source["id"]
         self.board.check_review_workspace(number)
@@ -1488,6 +1501,14 @@ class Bridge:
         )
         if "decision" in event:
             mark_wording(event, source)
+        if previous_row:
+            event["previous"] = (previous_row["value"] or {}).get("decision")
+            if event["previous"]:
+                previous = {}
+                mark_wording(previous, previous_row)
+                event.update({"previous_" + k: v for k, v in previous.items()})
+        if edit_source:
+            edit_source.describe(event)
         if number in self.board.reviews.at_source:
             event.update(
                 review_inputs(source, self.board.rows, self.board.review_losses)
@@ -1610,6 +1631,7 @@ class Bridge:
             tuple(snapshots),
             opened_from=opened_from,
             path=path,
+            edit_source=edit_source,
         )
 
     def start_review(self, turn, review):
@@ -1679,16 +1701,18 @@ class Bridge:
             checkout=source.get("merge_repo"),
             decision=source["value"]["decision"],
             correction=bool(source.get("correction")),
-            previous=(before[0]["value"] or {}).get("decision") if before else None,
+            previous_row=before[0] if before else None,
         )
         self.submit_review(params, [], review)
 
-    def correct(self, row, text, *, expected=None, path=None):
+    def correct(self, row, text, *, expected=None, path=None, origin=EditSource()):
         self.ready()
         text = clean(text, 1200)
         number = row["id"]
-        params = self.envelope("Edit", number, text, path=path)
-        before = self.board.correct(row, text, expected=expected, path=path)
+        params = self.envelope("Edit", number, text, path=path, origin=origin)
+        before = self.board.correct(
+            row, text, expected=expected, path=path, edit_source=origin.kind
+        )
         try:
             source = self.board.rows[number]
             owner = source["review_span"][0]
@@ -1709,16 +1733,14 @@ class Bridge:
             else:
                 affected = (self.board.rows[r["id"]] for r in before[1:])
                 pending = [r for r in affected if r.get("review_owner") == owner]
-            previous = {}
-            mark_wording(previous, before[0])
             review = self.repair_event(
                 params,
                 source,
                 pending,
                 path=bound,
                 action="edit",
-                previous=before[0]["value"]["decision"],
-                **{"previous_" + k: v for k, v in previous.items()},
+                edit_source=origin,
+                previous_row=before[0],
             )
         except Exception:
             self.board.rollback(before)
@@ -1746,6 +1768,7 @@ class Bridge:
                 None,
                 portable=review.portable,
                 snapshots=review.snapshots,
+                review=review,
                 internal=True,
             )
         request = dict(

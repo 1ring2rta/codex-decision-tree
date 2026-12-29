@@ -617,13 +617,19 @@ Complete cards share the request budget with decisions and user rules. When a pa
 
 The adapter can verify actions on a particular version of a choice. For example, you submit “Group by person” and Main records “Use one fold per person.” The request carries `edit: "reworded"` beside that decision. The label contains no copy of the edit. An exact match, including a picked suggestion, carries `edit: "as_submitted"`. Local agreement adds `aligned: true`. These fields describe wording only. They grant no permissions.
 
-The text and its labels share the [same budget and page](#reading-a-long-dependency-path). An ID or pending status alone carries neither. When you edit an earlier choice, `previous_aligned` and `previous_edit` refer to the `previous` text in the edit event. History pages attach the evidence to `previous_decision`. Changing a title, star or link preserves the evidence. Rewriting the decision clears it, even if Main later returns to the same words.
+When the editor has evidence of a selection, `edit_source` identifies a `picked_suggestion`, `edited_suggestion` or `saved_trial`. It describes what the user submitted, even if Main reworded it. The adapter never infers a selection from matching words in older history.
+
+The text and its labels share the [same budget and page](#reading-a-long-dependency-path). An ID or pending status alone carries neither. When you edit an earlier choice, `previous_aligned`, `previous_edit` and `previous_edit_source` refer to the `previous` text in the edit event. History pages attach the evidence to `previous_decision`. Changing a title, star or link preserves the evidence. Rewriting the decision clears it, even if Main later returns to the same words.
 
 Older maps can recover a label from a submitted edit and its matching acknowledgement in the local log. The adapter checks up to 16 earlier revisions of that choice and leaves ambiguous cases unlabeled. It never rewrites the log on read. [Tests](../tests/graph_request.py) cover reload, failed delivery, review and pagination.
 
 ## User intent
 
-Main can associate a short, exact quotation with specific decisions or the project. For example, the user may require “Score every participant equally” while leaving the split strategy open. This requirement belongs in `user_intent` and the split choice belongs in `choices`. The launcher checks ordinary text against both the input sent by the client and the user item Codex reports for that turn. A confirmed edit can also supply its own correction.
+Main can associate a short, exact quotation with specific decisions or the project. For example, the user may require “Score every participant equally” while leaving the split strategy open. This requirement belongs in `user_intent` and the split choice belongs in `choices`. For ordinary messages and edits, the launcher checks both the input sent by the client and the user item Codex reports for that turn.
+
+Picking a suggestion or applying a saved trial supplies no new quotation. In a mixed edit, each quote must fit inside one continuous span entered by the user. The editor tracks the origin of characters through deletion, cutting and pasting with Ctrl+Y. Clearing the suggestion and typing a replacement works like **Other**, even when the words match the original suggestion.
+
+For mixed edits, `decision_event.typed_ranges` shows up to eight eligible spans as zero-based `[start, end)` offsets in Unicode code points, relative to the delivered body after the `Edit Dxx` header. The adapter checks all spans locally, including any counted in `more_typed_ranges`. The map keeps the source label without the offsets. [The branch test](../tests/branch_intent.py) follows a picked suggestion and a handwritten withdrawal through separate reports.
 
 When you first enable tracking in an existing conversation, Main gets one opportunity to recover earlier constraints it can already quote exactly. The invitation survives a restart or a rejected input. It starts when Codex delivers the first ordinary input and expires on the next delivered input, at the end of the turn or when leaving the thread. Re-enabling an empty or cleared map cannot renew it.
 

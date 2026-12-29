@@ -81,7 +81,7 @@ class Requests(unittest.TestCase):
         self.assertNotIn("aligned", items["D02"])
         self.assertNotIn("edit", items["D02"])
         self.assertIn(["before", "Preserve the report."], replay["recalled"])
-        for field in ("aligned", "edit"):
+        for field in ("aligned", "edit", "edit_source", "typed_ranges"):
             with self.assertRaisesRegex(ValueError, "Unexpected decision fields"):
                 b.record(dict(decisions=[dict(choice("Injected"), **{field: True})]))
 
@@ -106,9 +106,10 @@ class Requests(unittest.TestCase):
             ("Use a table", "Use a table", "as_submitted"),
             ("Mention failures", "Report each rejected run", "reworded"),
         ):
-            b.correct(b.rows[5], text)
+            b.correct(b.rows[5], text, edit_source="picked_suggestion")
             pending = read()
             self.assertEqual(pending["status"], "user_edit")
+            self.assertEqual(pending["edit_source"], "picked_suggestion")
             self.assertNotIn("edit", pending)
             b.record(
                 dict(
@@ -119,16 +120,19 @@ class Requests(unittest.TestCase):
             )
             item = read()
             self.assertEqual(item["edit"], expected)
+            self.assertEqual(item["edit_source"], "picked_suggestion")
             self.assertEqual(item["decision"], replacement)
             if replacement != text:
                 self.assertNotIn(text, packed(item))
             b.change(b.rows[5], key_override=True)
             self.assertEqual(read()["edit"], expected)
             before = b.correct(b.rows[5], "Failed send")
+            self.assertNotIn("edit_source", read())
             b.rollback(before)
             self.assertEqual(read()["edit"], expected)
             records = b.record(dict(decisions=[], after_id=4))["records"]
             self.assertEqual(records[0]["edit"], expected)
+            self.assertEqual(records[0]["edit_source"], "picked_suggestion")
 
         for wording in ("Rewrite the report", "Report each rejected run"):
             b.record(
@@ -141,6 +145,7 @@ class Requests(unittest.TestCase):
                 )
             )
             self.assertNotIn("edit", read())
+            self.assertNotIn("edit_source", read())
 
     def test_earlier_adapters_need_a_verified_pair_not_a_processed_flag(self):
         b = self.b

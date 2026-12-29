@@ -17,12 +17,13 @@ INTERVALS = "Include 95% intervals."
 SETUP = f"Prepare validation and test reports. {PRIVATE} {INTERVALS}"
 VALIDATION = "For validation only, report window-level F1."
 RELEASE = "Drop the intervals on the validation report."
-EDIT = "Show validation highlights only. " + RELEASE
+SUGGESTION = "Show validation highlights only."
+EDIT = SUGGESTION + " " + RELEASE
 UPDATED = "Show validation highlights"
 RESPONSES = {
     SETUP: dict(
         decisions=[
-            decision("Export a validation table"),
+            decision("Export a validation table", options=[SUGGESTION]),
             decision("Export a test table"),
             decision("Publish both tables in one report", 1, 2),
         ],
@@ -38,17 +39,30 @@ RESPONSES = {
             dict(id=1, revision=1, quote=VALIDATION, nodes=[1]),
         ],
     ),
-    "Edit D01\n"
-    + EDIT: dict(
+    "Edit D01\n" + EDIT: dict(
         decisions=[
             dict(id=1, revision=2, decision=UPDATED),
             dict(id=3, revision=2, review="keep"),
         ],
         intents=[
-            dict(id=3, revision=1, retire=True, nodes=[1]),
+            dict(id=3, revision=1, retire=True, nodes=[1], release_quote=RELEASE),
         ],
     ),
 }
+
+
+class Provider(IntentProvider):
+    def arguments(self, request):
+        last = request["input"][-1]
+        if last.get("type") in ("function_call_output", "custom_tool_call_output"):
+            if "exact consecutive" in tui.record_result(request).get("error", ""):
+                return RESPONSES["Edit D01\n" + EDIT]
+        args = super().arguments(request)
+        if args is RESPONSES["Edit D01\n" + EDIT]:
+            # Try saving the picked text first. Only the user's appended
+            # withdrawal can be quoted, and the whole batch must be retriable.
+            return dict(args, intents=[dict(quote=SUGGESTION, project=True)])
+        return args
 
 
 def select(*keys):
@@ -122,22 +136,25 @@ def branch_intent():
             and old_merge not in recalled
         ), recalled
     focus_graph("Home")
-    tui.choose("Edit decision")
+    tui.choose("Edit decision", SUGGESTION)
     tui.wait_for("> D01 Export a validation table")
     count = len(tui.requests)
-    tui.send(EDIT)
+    tui.send(" " + RELEASE)
     tui.wait_for("Downstream review · 1")
     assert len(tui.requests) == count
     tui.key("Enter")
-    tui.wait_for(f"Local response {count+2}")
+    tui.wait_for(f"Local response {count + 3}")
     tui.wait_for("Working · D02")
-    request = tui.requests[-2]
+    request = tui.requests[count]
+    assert "exact consecutive" in tui.record_result(tui.requests[count + 1])["error"]
     event = next(
         json.loads(item["output"])
         for item in reversed(request["input"])
         if item.get("name") == "decision_event"
     )
     assert event["review"] == [dict(id=3, revision=2)], event
+    assert event["edit_source"] == "edited_suggestion"
+    assert event["typed_ranges"] == [[len(SUGGESTION), len(EDIT)]]
     scopes(request, {VALIDATION: ["D01"], INTERVALS: both})
     assert tui.record_result()["saved_intents"] == [dict(id=3, revision=2, nodes=[2])]
     if not tui.portable:
@@ -165,6 +182,7 @@ def branch_intent():
             for n, row in db.execute("SELECT id,payload FROM events ORDER BY seq")
         }
         assert rows[1]["value"]["decision"] == UPDATED
+        assert rows[1]["edit_source"] == "edited_suggestion"
         assert not rows[3].get("needs_review")
         assert set(rows) == {1, 2, 3}
     tui.check_exit()
@@ -174,5 +192,5 @@ def branch_intent():
 
 
 if __name__ == "__main__":
-    with patch.object(tui, "Provider", IntentProvider), patch.dict(RECORDS, RESPONSES):
+    with patch.object(tui, "Provider", Provider), patch.dict(RECORDS, RESPONSES):
         tui.run(branch_intent)
