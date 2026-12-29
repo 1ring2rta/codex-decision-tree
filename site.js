@@ -104,36 +104,60 @@ function mapDemo({nodes, edges, paths, keys}) {
 }
 function chatDemo({runs}) {
   let mode='native';
+  function draw(id, values, written) {
+    const container=get(id);
+    container.replaceChildren();
+    for(let n=1;n<=6;n++) {
+      const cell=document.createElement('b');
+      const included=values.includes(n);
+      const future=n>written;
+      cell.className=included?'present':future?'future':'past';
+      cell.textContent=future?'·':String(n);
+      cell.setAttribute('aria-label','Turn '+n+(included?' included':future?' not written yet':' omitted'));
+      container.append(cell);
+    }
+  }
   function render() {
     const i=Number(get('turn').value);
     const stock=mode==='stock';
     get('record').disabled=stock;
     get('record').parentNode.hidden=stock;
     const quiet=!stock && !get('record').checked;
-    const row=runs[quiet?'quiet-'+mode:mode][i-1];
+    const run=runs[quiet?'quiet-'+mode:mode];
+    const row=run[i-1];
+    const next=row.after_record;
+    get('calls').textContent=run.reduce((n,r)=>n+r.model_requests,0)+' requests total';
     get('turnLabel').textContent='Turn '+i+' of 6';
+    get('turn').setAttribute('aria-valuetext',get('turnLabel').textContent);
     get('question').textContent=row.prompt;
-    for(const role of ['assistant','user']) {
-      get(role).replaceChildren();
-      for(let n=1;n<=6;n++) {
-        const b=document.createElement('b');
-        const future=n>i || role==='assistant' && n===i;
-        const included=row[role].includes(n);
-        b.className=included?'present':future?'future':'past';
-        b.textContent=future?'·':String(n);
-        b.setAttribute('aria-label','Turn '+n+(included?' included':future?' not written yet':' omitted'));
-        get(role).append(b);
-      }
+    draw('user',row.user,i);
+    draw('assistant',row.assistant,i-1);
+    get('beforeLabel').textContent=next?'Replies before':'Prior replies';
+    get('afterRow').hidden=!next;
+    if(next) {
+      get('afterLabel').textContent='Replies after';
+      draw('after',next.assistant,i-1);
     }
-    const info=stock?'Stock Codex keeps the ordinary chat history.'
-      :quiet?'Tracking is on. The assistant records no choices, so the graph leaves the earlier replies in place.'
-      :i===1?'There are no recorded choices yet.'
-      :i===5?'The new topic just arrived. All four earlier replies are still in this request.'
-      :i<5?'The export work is still relevant. Its prior replies remain in the request.'
-      :mode==='portable'?'The graph now points to the log viewer. All five previous replies remain in chat.'
-      :'Only reply 5 concerns the log viewer. The four earlier replies stay in your history. All six user messages remain in the request.';
-    get('explain').textContent=info;
-    document.querySelectorAll('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.mode===mode));
+    get('selectionRow').hidden=get('ruleRow').hidden=get('toolRow').hidden=stock || quiet;
+    get('callsMade').textContent=(next||row).tool_decisions.join(' + ') || 'None';
+    const beforeRule=row.rules.includes('I01');
+    const afterRule=next?next.rules.includes('I01'):beforeRule;
+    get('rule').textContent=beforeRule===afterRule?(beforeRule?'In scope':'Out of scope'):
+      afterRule?'Enters scope':'Leaves scope';
+    const cards=record=>record.decisions.join(' + ') || 'None';
+    get('path').textContent=cards(row)+(next?' → '+cards(next):'');
+    get('explain').textContent=stock?'Stock Codex keeps the previous replies in this run.'
+      :quiet?'Tracking adds instructions for Codex. With no choices recorded here, all earlier replies stay in place.'
+      :i===1?'The first decision brings the file order rule into the next request in this same turn.'
+      :i===5 && mode==='native'?'The four export replies drop out. Codex still sees your five prompts and the earlier choices inside tool calls.'
+      :i===5?'D03 starts the log viewer. Codex still sees all four export replies and the earlier tool calls.'
+      :i===2?'D01 selects a web download. Your file order rule travels with it.'
+      :i<5?'The preview depends on the export. The file order rule still applies.'
+      :mode==='portable'?'The map points to the viewer. All five previous replies remain in this request.'
+      :'Only reply 5 concerns the viewer. All six user prompts remain in this request.';
+    for(const el of document.querySelectorAll('[data-mode]')) {
+      el.setAttribute('aria-pressed',el.dataset.mode===mode);
+    }
   }
   get('turn').oninput=render;
   get('record').onchange=render;
@@ -150,4 +174,4 @@ get('watch').onclick=e=>{
 film.onclose=()=>recording.pause();
 get('close').onclick=()=>film.close();
 data('sample.json').then(mapDemo).catch(()=>{get('advance').hidden=true;get('description').textContent='Map unavailable. Watch the terminal recording instead.'});
-data('six-turns.json').then(chatDemo).catch(()=>{get('comparison').textContent='Reload to try the six-turn replay.'});
+data('six-turns.json?v=2').then(chatDemo).catch(()=>{get('comparison').textContent='Reload to try the six-turn replay.'});

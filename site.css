@@ -59,6 +59,11 @@ input{width:100%;margin:.3rem 0 .8rem;accent-color:var(--mint);cursor:pointer}
 .flow .past{background:transparent;color:#aeb9c0;box-shadow:inset 0 0 0 1px #58616b;text-decoration:line-through}
 .flow .future{background:transparent;color:#76808a}
 #explain{color:#d3dade}
+.turn-meta{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.3rem 1rem}
+#calls{font: .86rem var(--mono);color:var(--dim)}
+#path,#rule{color:var(--mint)}
+#callsMade{color:var(--ink)}
+#selectionRow{padding-top:.55rem;border-top:1px solid var(--rule)}
 footer{border-top:1px solid var(--rule);padding:1.5rem 0 2.5rem;flex-wrap:wrap;font-family:inherit}
 dialog{background:var(--bg);padding:1rem clamp(.6rem,2.3vw,2rem);border:1px solid var(--rule);width:min(96vw,83rem);border-radius:.4rem;margin:auto;color:var(--ink)}
 dialog::backdrop{background:#050708e8}
@@ -100,6 +105,8 @@ dialog p{margin:1rem 0 .7rem}
   .actions{gap:.85rem}
   .actions a,.primary{font-size:.875rem}
   .flow{font-size:.82rem}
+  .flow div{gap:.18rem}
+  .flow b{width:1.22rem}
 }
 @media(min-width:891px){
   #demo{align-items:start}

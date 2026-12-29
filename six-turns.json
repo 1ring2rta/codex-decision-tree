@@ -1,10 +1,10 @@
 {
-  "build": "be9dd6c16937",
+  "build": "c2c6d59e7050",
   "versions": [
     "0.179.0",
     "0.180.0"
   ],
-  "source": "Local scripted provider. Each mode returned the same measurements with both CLI versions. Assistant and user arrays list original plain chat turns in the first model request of each turn. Excludes title generation. No graph UI operations. The quiet controls enabled decision tracking but intentionally omitted decision writes.",
+  "source": "Local scripted provider. The initial user and assistant arrays give the turn numbers of ordinary messages in the first request of each turn. Where a decision is written, after_record gives the following request in that same turn. Tool results, instructions and title requests are outside the message counts. No one used the graph. Quiet runs enabled tracking with no decision writes. Both CLI versions and both tool modes produced the same rows. We also checked which recorded choices were still readable in earlier tool call arguments. Each tool_decisions array lists their IDs, matched by the exact decision text in the request. Every mode kept the original user text. Graph selection and prior tool calls are separate.",
   "runs": {
     "stock": [
       {
@@ -18,7 +18,8 @@
           1
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 2,
@@ -34,7 +35,8 @@
           2
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 3,
@@ -52,7 +54,8 @@
           3
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 4,
@@ -72,7 +75,8 @@
           4
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 5,
@@ -94,7 +98,8 @@
           5
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 6,
@@ -118,7 +123,8 @@
           6
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       }
     ],
     "native": [
@@ -133,7 +139,26 @@
           1
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D01"
+          ],
+          "decisions": [
+            "D01"
+          ],
+          "rules": [
+            "I01"
+          ],
+          "assistant": [],
+          "user": [
+            1
+          ],
+          "tool_decisions": [
+            "D01"
+          ]
+        },
+        "tool_decisions": []
       },
       {
         "turn": 2,
@@ -155,7 +180,10 @@
           2
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01"
+        ]
       },
       {
         "turn": 3,
@@ -179,7 +207,35 @@
           3
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D02"
+          ],
+          "decisions": [
+            "D02",
+            "D01"
+          ],
+          "rules": [
+            "I01"
+          ],
+          "assistant": [
+            1,
+            2
+          ],
+          "user": [
+            1,
+            2,
+            3
+          ],
+          "tool_decisions": [
+            "D01",
+            "D02"
+          ]
+        },
+        "tool_decisions": [
+          "D01"
+        ]
       },
       {
         "turn": 4,
@@ -206,7 +262,11 @@
           4
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01",
+          "D02"
+        ]
       },
       {
         "turn": 5,
@@ -235,7 +295,33 @@
           5
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D03"
+          ],
+          "decisions": [
+            "D03"
+          ],
+          "rules": [],
+          "assistant": [],
+          "user": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "tool_decisions": [
+            "D01",
+            "D02",
+            "D03"
+          ]
+        },
+        "tool_decisions": [
+          "D01",
+          "D02"
+        ]
       },
       {
         "turn": 6,
@@ -259,7 +345,12 @@
           6
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01",
+          "D02",
+          "D03"
+        ]
       }
     ],
     "portable": [
@@ -274,7 +365,26 @@
           1
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D01"
+          ],
+          "decisions": [
+            "D01"
+          ],
+          "rules": [
+            "I01"
+          ],
+          "assistant": [],
+          "user": [
+            1
+          ],
+          "tool_decisions": [
+            "D01"
+          ]
+        },
+        "tool_decisions": []
       },
       {
         "turn": 2,
@@ -296,7 +406,10 @@
           2
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01"
+        ]
       },
       {
         "turn": 3,
@@ -320,7 +433,35 @@
           3
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D02"
+          ],
+          "decisions": [
+            "D02",
+            "D01"
+          ],
+          "rules": [
+            "I01"
+          ],
+          "assistant": [
+            1,
+            2
+          ],
+          "user": [
+            1,
+            2,
+            3
+          ],
+          "tool_decisions": [
+            "D01",
+            "D02"
+          ]
+        },
+        "tool_decisions": [
+          "D01"
+        ]
       },
       {
         "turn": 4,
@@ -347,7 +488,11 @@
           4
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01",
+          "D02"
+        ]
       },
       {
         "turn": 5,
@@ -376,7 +521,38 @@
           5
         ],
         "model_requests": 2,
-        "record_call": true
+        "record_call": true,
+        "after_record": {
+          "work": [
+            "D03"
+          ],
+          "decisions": [
+            "D03"
+          ],
+          "rules": [],
+          "assistant": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "user": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "tool_decisions": [
+            "D01",
+            "D02",
+            "D03"
+          ]
+        },
+        "tool_decisions": [
+          "D01",
+          "D02"
+        ]
       },
       {
         "turn": 6,
@@ -404,7 +580,12 @@
           6
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": [
+          "D01",
+          "D02",
+          "D03"
+        ]
       }
     ],
     "quiet-native": [
@@ -419,7 +600,8 @@
           1
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 2,
@@ -435,7 +617,8 @@
           2
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 3,
@@ -453,7 +636,8 @@
           3
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 4,
@@ -473,7 +657,8 @@
           4
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 5,
@@ -495,7 +680,8 @@
           5
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 6,
@@ -519,7 +705,8 @@
           6
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       }
     ],
     "quiet-portable": [
@@ -534,7 +721,8 @@
           1
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 2,
@@ -550,7 +738,8 @@
           2
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 3,
@@ -568,7 +757,8 @@
           3
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 4,
@@ -588,7 +778,8 @@
           4
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 5,
@@ -610,7 +801,8 @@
           5
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       },
       {
         "turn": 6,
@@ -634,8 +826,192 @@
           6
         ],
         "model_requests": 1,
-        "record_call": false
+        "record_call": false,
+        "tool_decisions": []
       }
     ]
-  }
+  },
+  "size_note": "Byte counts use compact UTF-8 JSON with no ASCII escaping for developer input items and the tools list in the first request. The graph instruction is one developer input item. These measurements are specific to the local fixture. They do not estimate tokens, server-side caching, billing or latency.",
+  "checks": [
+    {
+      "version": "0.179.0",
+      "mode": "stock",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 5053,
+      "first_request_tools_bytes": 24972,
+      "graph_instruction_message_bytes": 0
+    },
+    {
+      "version": "0.179.0",
+      "mode": "native",
+      "tools": "regular",
+      "requests": 9,
+      "first_request_developer_bytes": 14372,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.179.0",
+      "mode": "portable",
+      "tools": "regular",
+      "requests": 9,
+      "first_request_developer_bytes": 14149,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.179.0",
+      "mode": "quiet-native",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 14372,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.179.0",
+      "mode": "quiet-portable",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 14149,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.180.0",
+      "mode": "stock",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 5053,
+      "first_request_tools_bytes": 24972,
+      "graph_instruction_message_bytes": 0
+    },
+    {
+      "version": "0.180.0",
+      "mode": "native",
+      "tools": "regular",
+      "requests": 9,
+      "first_request_developer_bytes": 14372,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.180.0",
+      "mode": "portable",
+      "tools": "regular",
+      "requests": 9,
+      "first_request_developer_bytes": 14149,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.180.0",
+      "mode": "quiet-native",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 14372,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.180.0",
+      "mode": "quiet-portable",
+      "tools": "regular",
+      "requests": 6,
+      "first_request_developer_bytes": 14149,
+      "first_request_tools_bytes": 24351,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.179.0",
+      "mode": "stock",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 5170,
+      "first_request_tools_bytes": 30713,
+      "graph_instruction_message_bytes": 0
+    },
+    {
+      "version": "0.179.0",
+      "mode": "native",
+      "tools": "code_mode_only",
+      "requests": 9,
+      "first_request_developer_bytes": 14413,
+      "first_request_tools_bytes": 27490,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.179.0",
+      "mode": "portable",
+      "tools": "code_mode_only",
+      "requests": 9,
+      "first_request_developer_bytes": 14190,
+      "first_request_tools_bytes": 27490,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.179.0",
+      "mode": "quiet-native",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 14413,
+      "first_request_tools_bytes": 27490,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.179.0",
+      "mode": "quiet-portable",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 14190,
+      "first_request_tools_bytes": 27490,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.180.0",
+      "mode": "stock",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 5170,
+      "first_request_tools_bytes": 30887,
+      "graph_instruction_message_bytes": 0
+    },
+    {
+      "version": "0.180.0",
+      "mode": "native",
+      "tools": "code_mode_only",
+      "requests": 9,
+      "first_request_developer_bytes": 14413,
+      "first_request_tools_bytes": 27966,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.180.0",
+      "mode": "portable",
+      "tools": "code_mode_only",
+      "requests": 9,
+      "first_request_developer_bytes": 14190,
+      "first_request_tools_bytes": 27966,
+      "graph_instruction_message_bytes": 8943
+    },
+    {
+      "version": "0.180.0",
+      "mode": "quiet-native",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 14413,
+      "first_request_tools_bytes": 27966,
+      "graph_instruction_message_bytes": 9166
+    },
+    {
+      "version": "0.180.0",
+      "mode": "quiet-portable",
+      "tools": "code_mode_only",
+      "requests": 6,
+      "first_request_developer_bytes": 14190,
+      "first_request_tools_bytes": 27966,
+      "graph_instruction_message_bytes": 8943
+    }
+  ]
 }
