@@ -14,7 +14,7 @@ from canvas import (
 )
 from components import label, plain
 from keys import DOWN, END, HOME, LEFT, LIST, PGDN, PGUP, RIGHT, UP
-from panel import BOLD, RESET, RULE, fit, pair, wording_note
+from panel import BOLD, RESET, REVIEW, RULE, fit, pair, wording_note
 
 
 def connections(view, related):
@@ -326,6 +326,10 @@ class Neighborhood:
             title = f"  {name}   " if cols >= 36 else " "
             if active or height < 7:
                 title += f"{label(n)}   "
+            # The shortest menus have only one line for the whole card.
+            if n < 0 and (notice := view.answer_notice(n, width=cols - 20)):
+                title = f" {label(n)}  {notice}  "
+                color = REVIEW
             if cols - len(work) - len(title) < 12:
                 work = ""
             if work:

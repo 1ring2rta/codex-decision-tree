@@ -499,12 +499,15 @@ class ContextPreview:
 
     def relations(self, view, width, node=None):
         node = node or view.node
-        graph, n = view.graph, view.parts.root(node)
-        parents = graph.parents[n]
-        children = graph.children.get(n, ())
-        if parents:
+        graph = view.graph
+        if node < 0:
+            item = view.parts.items[node]
+            attached = [p for p in (item["parent"], *item["also"]) if view.available(p)]
+            if attached:
+                yield SKY, "Attached to", names(attached, width - 12)
+        elif parents := graph.parents[node]:
             yield TEAL, "Depends on", names(parents, width - 12)
-        if children:
+        if children := graph.children.get(node):
             downstream = PEACH if view.canvas.overview and not view.modal else TEAL
             yield downstream, "Feeds", names(children, width - 8)
         origins, derived = graph.lineage(node)
@@ -512,9 +515,11 @@ class ContextPreview:
             yield SKY, "Derived from", names(origins, width - 14)
         if derived:
             yield SKY, "Led to", names(derived, width - 8)
-        if n in graph.standalone and not derived and len(graph.timeline) > 1:
+        if node < 0:
+            return
+        if node in graph.standalone and not derived and len(graph.timeline) > 1:
             yield DIM, "Standalone decision", ""
-        refs = [p for p in graph.related(n) if graph.reference_only(n, p)]
+        refs = [p for p in graph.related(node) if graph.reference_only(node, p)]
         if refs:
             yield PURPLE, "Related", names(refs, width - 10)
 
@@ -915,15 +920,22 @@ class ContextPreview:
         held = number in ui.held
         text = ui.card_text(number) if held else canvas.body(view, n)
         title, status, ink = "", "", TEAL
+        hovering = canvas.hover and canvas.hover != view.node
+        extra = ""
         if held:
             status = "Unavailable"
         elif n < 0:
             item = view.parts.items[n]
-            notice = view.answer_notice(n)
+            room = width - len(label(n)) - 1 - (len("Hover · ") if hovering else 0)
+            notice = view.answer_notice(n, width=room)
             status = notice or item["state"].capitalize() + " · " + label(
                 item["parent"]
             )
             ink = REVIEW if notice else SKY
+            # pair() drops the right field if it cannot fit. Preserve the
+            # changed source even when a hover label takes the first line.
+            if notice and len(notice) > room and height >= 3:
+                extra, status = notice, ""
         else:
             title = row["value"].get("title", "")
             if row.get("needs_review"):
@@ -932,7 +944,7 @@ class ContextPreview:
                 ink = REVIEW
             elif n in view.graph.keys:
                 ink, status = GOLD, "Key decision"
-        if canvas.hover and canvas.hover != view.node:
+        if hovering:
             status = "Hover · " + status if status else "Hover"
             if len(label(n)) + len(status) + 1 > width:
                 status = "Hover"
@@ -945,6 +957,8 @@ class ContextPreview:
             line(ink, label(n) + "  " + " ".join(text[:width].split()))
             return out[:height]
         line(ink + BOLD, label(n), status)
+        if extra:
+            line(ink, extra)
         if title and title != text and height >= 6:
             line(BOLD, title)
         budget = max(1, min(height - len(out), max(3, height // 2)))

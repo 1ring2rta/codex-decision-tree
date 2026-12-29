@@ -287,6 +287,8 @@ Press **Enter** on a discussion to read the question and answer together. An ans
 
 If a turn was interrupted, failed or rolled back, Enter shows its status. You can still read any saved text in **View details** or **Read all**. Older answers without saved sources carry an **Unverified** label.
 
+In a narrow pane, **Outdated · D02** identifies the changed source. **Attached to** lists the cards you asked from, which can include an earlier discussion. Click a card ID to visit it without changing the working position.
+
 In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. If a follow-up received an answer from a joint discussion, the graph [checks the other sources too](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.
 
 ### What Main sees

@@ -762,6 +762,10 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertIn(question, text)
             self.assertIn(notice, text)
             self.assertNotIn(answer, text)
+        for height, width in ((6, 25), (9, 48), (12, 65)):
+            compact = self.screen(height, width)
+            self.assertIn("Outdated · D02", compact)
+            self.assertNotIn(answer, compact)
         v.key(ESC)
         text = self.screen(12, 79)
         self.assertIn(notice, text)
@@ -772,6 +776,21 @@ class WorkspaceLayout(unittest.TestCase):
         hover = str(v.context_preview.inspect_node(v, 12, 48))
         self.assertIn("Outdated", hover)
         self.assertNotIn(answer, hover)
+        narrow = self.screen(12, 80)
+        self.assertIn("Outdated · D02", narrow)
+        self.assertIn(question, narrow)
+        self.assertRegex(narrow, r"Attached to +D01")
+        self.assertNotIn("Standalone decision", narrow)
+        self.assertNotIn(answer, narrow)
+        v.select(1)
+        v.canvas.hover = node
+        for width in (21, 26, 48):
+            tip = "\n".join(v.context_preview.inspect_node(v, 9, width))
+            self.assertIn("Hover", tip)
+            self.assertIn("Outdated · D02", tip)
+            self.assertNotIn(answer, tip)
+        v.canvas.hover = None
+        v.select(node)
         v.act("details")
         detail = self.screen(25, 125)
         self.assertIn(notice, detail)
@@ -783,6 +802,27 @@ class WorkspaceLayout(unittest.TestCase):
         lines = " ".join(v.reading_lines(120))
         self.assertIn(notice, lines)
         self.assertLess(lines.index("Earlier answer"), lines.index(answer))
+
+    def test_zoom_shows_the_actual_parents_of_nested_and_shared_material(self):
+        self.fork()
+        self.ui.focus = True
+        b, v, parts = self.board, self.view, self.composer.parts
+        note = parts.add(2, b.rows[2], "First note")
+        shared = parts.add(note, b.rows[2], "Shared note", also=[(3, b.rows[3])])
+        v.sync()
+        v.select(shared)
+        v.canvas.overview = True
+        text = self.screen(12, 80)
+        self.assertRegex(text, r"Attached to +C01 D03")
+        self.assertNotIn("Depends on", text)
+        before = self.composer.work
+        for y, line in enumerate(text.splitlines()):
+            if "Attached to" in line:
+                v.mouse(0, line.index("C01"), y, False)
+                break
+        self.assertEqual(v.node, note)
+        self.assertEqual(self.composer.work, before)
+        self.assertRegex(self.screen(12, 80), r"Attached to +D02")
 
     def test_shared_notes_keep_insertion_order_before_and_after_redraw(self):
         self.fork()

@@ -154,7 +154,7 @@ class Project:
             node in self.parts.items and self.parts.root(node) in self.graph.position
         )
 
-    def answer_notice(self, node):
+    def answer_notice(self, node, *, width=None):
         """Use the same version check as Main, only for visible discussions."""
         # A final message can arrive before a turn fails, or remain on disk
         # after a rewind. Neither case still has live source versions.
@@ -173,15 +173,18 @@ class Project:
             self.answer_notices.clear()
         if node not in self.answer_notices:
             issue = source_issue(composer.decision_index(), link.sources)
-            note = ""
+            short = note = ""
             if issue:
                 state, source = issue
                 if state == "superseded":
-                    note = f"Outdated · {label(source)} context changed"
+                    short = f"Outdated · {label(source)}"
+                    note = short + " context changed"
                 else:
-                    note = f"Unverified · {label(source)} unavailable"
-            self.answer_notices[node] = note
-        return self.answer_notices[node]
+                    short = f"Unverified · {label(source)}"
+                    note = short + " unavailable"
+            self.answer_notices[node] = short, note
+        short, note = self.answer_notices[node]
+        return short if width is not None and len(note) > width else note
 
     def sync(self):
         if not self.inspect:
