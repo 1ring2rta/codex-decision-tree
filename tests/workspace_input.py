@@ -2112,6 +2112,60 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.deliver("Recalled by the native editor")
         self.assertEqual(self.ui.composer.work, (1,))
 
+    async def test_restore_requires_the_latest_delivered_chat_message(self):
+        self.b.native = True
+        self.fixture()
+        b, c = self.ui.board, self.ui.composer
+        new = "Group the labels"
+        previous = b.rows[1]["value"]["decision"]
+        b.correct(b.rows[1], new)
+        b.record(dict(decisions=[dict(id=1, revision=2, decision=new)]))
+        quote = "D01, please restore the original label policy."
+        revision = dict(
+            id=1, revision=3, decision=previous, reason="Labels", impact="Output"
+        )
+        restore = dict(decisions=[dict(revision, restore_quote=quote)])
+
+        async def rejected():
+            with self.assertRaisesRegex(ValueError, "current user message"):
+                await self.b.record(b.thread, restore)
+            self.assertEqual(b.rows[1]["revision"], 3)
+
+        # A graph heading in chat, an unacknowledged steer and a message from
+        # a different client all lack fresh evidence for a restoration.
+        replay = "Edit D01\n" + quote
+        self.submit(replay)
+        self.ack("main")
+        self.deliver(replay)
+        await rejected()
+        self.submit(quote, req=12, steering="main")
+        self.ack("main", req=12, steering=True)
+        await rejected()
+        self.deliver(quote)
+        self.assertEqual(c.latest_chat, (quote,))
+        changed = "Check the results first."
+        self.submit(changed, req=13, steering="main")
+        self.ack("main", req=13, steering=True)
+        self.deliver(changed)
+        self.assertIn(quote, c.user_texts)
+        await rejected()
+        self.deliver(quote)
+        self.assertFalse(c.latest_chat)
+        await rejected()
+        self.complete()
+        self.submit(quote)
+        self.ack("next")
+        self.deliver(quote, turn="next")
+        with self.assertRaisesRegex(ValueError, "restore_quote"):
+            await self.b.record(b.thread, dict(decisions=[revision]))
+        result = await self.b.record(b.thread, restore)
+        self.assertEqual(result["saved"], [dict(id=1, revision=4)])
+        self.assertEqual(b.rows[1]["value"]["decision"], previous)
+        self.assertNotIn(quote, json.dumps(b.rows, ensure_ascii=False))
+        self.assertFalse(b.intents)
+        self.complete("next")
+        self.assertFalse(c.latest_chat)
+
     async def test_replayed_edit_moves_work_without_creating_or_changing_rules(self):
         self.b.native = True
         self.fixture()

@@ -292,20 +292,46 @@ def _opening_rows(db, cutoff, row, workspace):
     return old, root
 
 
-def repeats_previous_choice(db, cutoff, row, workspace, proposed):
-    """Check the user's edit even if Main already acknowledged it in this review."""
+def repeats_previous_choice(db, cutoff, row, workspace, proposed, cache):
+    """Check the card's user replacements, even after a review has closed."""
     if proposed == row["value"]["decision"] or not row.get("review_span"):
         return False
-    pair = _opening_rows(db, cutoff, row, workspace)
-    if not pair:
-        return False
-    old, root = pair
-    submitted = root.get("correction")
-    if not submitted:
-        return False  # A review opened by a chat rewrite has no submitted edit.
-    previous = old.get("correction") or old["value"]["decision"]
     words = comparable_words(proposed)
-    return words == comparable_words(previous) and words != comparable_words(submitted)
+    if words == comparable_words(row["value"]["decision"]):
+        return False
+    # Index one immutable receipt chain per card, lazily on competing writes.
+    # A rolled-back edit may point to a different chain. Reuse the old set
+    # only if we actually reach that receipt on this path.
+    key = cutoff, workspace, row["id"]
+    head = row["review_span"][0]
+    known, previously_replaced = cache.get(key, (None, None))
+    if head == known:
+        return words in previously_replaced
+    replaced = set()
+    changes = []
+    limit = None
+    while span := row.get("review_span"):
+        if limit is not None and span[0] >= limit:
+            break
+        if span[0] == known:
+            replaced = previously_replaced
+            break
+        pair = _opening_rows(db, cutoff, row, workspace)
+        if not pair:
+            break
+        row, root = pair
+        limit = root.get("review_base", span[0])
+        submitted = root.get("correction")
+        if root.get("restored_choice"):
+            submitted = root["value"]["decision"]
+        if submitted:
+            previous = row.get("correction") or row["value"]["decision"]
+            changes.append((comparable_words(previous), comparable_words(submitted)))
+    for previous, submitted in reversed(changes):
+        replaced.add(previous)
+        replaced.discard(submitted)
+    cache[key] = head, replaced
+    return words in replaced
 
 
 def opening_change(db, cutoff, row, workspace):

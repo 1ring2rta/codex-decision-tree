@@ -94,6 +94,12 @@ FIELDS = {
         "maxLength": 240,
         "description": "An open choice Main made that materially affects project direction or the final deliverable.",
     },
+    "restore_quote": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 240,
+        "description": "Only to restore a choice replaced by a graph edit. On a full revision, quote the latest delivered chat request explicitly asking to restore it. Omit if unclear.",
+    },
     "options": {
         "type": "array",
         "items": {"type": "string", "maxLength": 120},

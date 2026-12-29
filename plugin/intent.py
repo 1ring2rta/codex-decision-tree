@@ -640,12 +640,12 @@ def _covered_until(text, rule, at, size):
     return match + width if match >= 0 else 0
 
 
-def _withdrawal_words(quote, old_quote, texts):
-    """Require a letter or number outside all copies of the previous rule."""
-    rule = comparable_words(old_quote)
-    if not rule:
+def _independent_words(quote, texts, *choices):
+    """Require a letter or number outside all copies of the cited wording."""
+    rules = tuple(filter(None, map(comparable_words, choices)))
+    if not rules:
         return True
-    if comparable_words(quote) == rule:
+    if comparable_words(quote) in rules:
         return False
     for text, start, end in quote_spans(texts):
         pos = start
@@ -658,13 +658,25 @@ def _withdrawal_words(quote, old_quote, texts):
                     pos += 1
                     continue
                 # Skip to the end of the rightmost copy covering this character.
-                covered = _covered_until(text, rule, pos, 1)
+                covered = max(_covered_until(text, rule, pos, 1) for rule in rules)
                 if not covered:
                     return True
                 pos = covered
             # The next occurrence must reach at least one unchecked character.
             start = pos - len(quote) + 1
     return False
+
+
+def check_restoration(quote, proposed, current, texts):
+    """A chat request can restore one choice without adding a standing rule."""
+    _check_quote(quote, texts)
+    if not any(c.isalnum() for c in quote) or not _independent_words(
+        quote, texts, proposed, current
+    ):
+        raise ValueError(
+            "Use restore_quote for the user's explicit request to return to "
+            "the earlier choice. Quoting a choice alone is insufficient."
+        )
 
 
 def _validate(item, rows, texts):
@@ -953,7 +965,7 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, review, texts):
                 f"Withdrawing I{number:02} requires release_quote from the current user message. "
                 "Quote the explicit withdrawal or retry without retiring this rule."
             )
-        if not _withdrawal_words(withdrawal, old_quote, texts):
+        if not _independent_words(withdrawal, texts, old_quote):
             raise ValueError(
                 "Quote the user's withdrawal outside the previous rule. "
                 "The full withdrawal may include the rule."

@@ -88,6 +88,7 @@ def parse(changes):
             "options",
             "reason",
             "impact",
+            "restore_quote",
             "depends_on",
             "uses_results",
             "links",
@@ -106,6 +107,10 @@ def parse(changes):
             if set(row) == {"id", "revision", "decision"}:
                 yield number, revision, {"decision": clean(row["decision"], 240)}
                 continue
+        if "restore_quote" in row and not (
+            number and {"decision", "reason", "impact"} <= row.keys()
+        ):
+            raise ValueError("Use restore_quote only on a full decision revision")
         metadata = (
             number is not None
             and not (
@@ -235,6 +240,7 @@ class Board:
         self.seq = self.cutoff = self.high_id = 0
         self.undo_cutoff = None
         self.receipts = {}
+        self.replaced = {}
         self.retirement_sources = {}
         self.intents = {}
         self.intent_text_versions = {}
@@ -462,6 +468,7 @@ class Board:
             self.undo_cutoff = boundary.get("undo")
             self.high_id = boundary["high_id"]
             self.rows.clear()
+            self.replaced.clear()
             self.citing.clear()
             self.foreign_citations.clear()
             self.retirement_sources.clear()
@@ -1141,6 +1148,7 @@ class Board:
         origins=(),
         turn=None,
         texts=(),
+        restore_texts=(),
         review=None,
         review_path=None,
         chat_receipts=None,
@@ -1544,19 +1552,45 @@ class Board:
                 check_inputs()
             # Check against the original rows even if the batch writes one
             # card twice or confirms a dependent before its source.
-            for n, _, value in changes:
+            restorations = []
+            for (n, _, value), submitted in zip(
+                changes, args["decisions"], strict=True
+            ):
                 if "decision" not in value or n not in self.rows:
                     continue
                 row = self.rows[n]
-                if not row["correction"] and not (review and n == review[0]):
-                    continue
-                if repeats_previous_choice(
-                    db, self.cutoff, row, self.files.workspace, value["decision"]
-                ):
+                repeats = repeats_previous_choice(
+                    db,
+                    self.cutoff,
+                    row,
+                    self.files.workspace,
+                    value["decision"],
+                    self.replaced,
+                )
+                if "restore_quote" in submitted:
+                    if not repeats or not turn or review or row["correction"]:
+                        raise ValueError(
+                            "Use restore_quote only in chat to restore a replaced choice"
+                        )
+                    intent.check_restoration(
+                        submitted["restore_quote"],
+                        value["decision"],
+                        row["value"]["decision"],
+                        restore_texts,
+                    )
+                    if sum(number == n for number, _, _ in changes) > 1:
+                        raise ValueError("Restore each choice only once per batch")
+                    restorations.append(n)
+                elif repeats:
+                    retry = (
+                        "Retry with the edited choice or leave it pending if unclear."
+                        if row["correction"] or review
+                        else "Keep the current choice. Only if the latest user message "
+                        "explicitly asks to restore this one, retry with restore_quote."
+                    )
                     raise ValueError(
                         f"{label(n)} repeats the choice the user replaced. "
-                        "No decisions or rules were saved in this batch. "
-                        "Retry with the edited choice or leave it pending if unclear."
+                        f"No decisions or rules were saved in this batch. {retry}"
                     )
             for n in cited:
                 refs = rows[n].get("result_refs")
@@ -1583,7 +1617,13 @@ class Board:
             result = {"saved": saved}
             retired = any(r.get("retired") for r in events)
             groups, closed = self.append_batch(
-                db, rows, events, changes, chat=bool(turn), retired=retired
+                db,
+                rows,
+                events,
+                changes,
+                chat=bool(turn),
+                retired=retired,
+                restorations=restorations,
             )
             if review and review[0] in groups:
                 review = review[0], rows[review[0]]["review_span"][0]
@@ -1854,7 +1894,9 @@ class Board:
                 self.receipts[start] = before
         return self.receipts[start]
 
-    def append_batch(self, db, rows, events, changes, *, chat, retired=False):
+    def append_batch(
+        self, db, rows, events, changes, *, chat, retired=False, restorations=()
+    ):
         # A later step in a review can change a premise after some children
         # were kept. Local acceptance settles the same inputs as a tool call.
         reconnected = changed_inputs(db, self, rows, changes)
@@ -1869,6 +1911,10 @@ class Board:
             if chat or reconnected
             else ({}, [])
         )
+        # A user can restore a choice in chat even on a leaf. Keep a receipt
+        # for that choice without asking Main to review an empty list.
+        for n in restorations:
+            groups.setdefault(n, [])
         # Keep each final source write contiguous with its review. A later
         # entry in this batch may have already replaced one of its children.
         seq = self.seq
@@ -1886,11 +1932,19 @@ class Board:
         for n, children in groups.items():
             dependents = [rows[child] for child in children]
             source, pending = self.append_review(
-                db, seq + 1, rows[n], dependents, input_change=reconnected.get(n)
+                db,
+                seq + 1,
+                rows[n],
+                dependents,
+                input_change=reconnected.get(n),
+                restored=n in restorations,
             )
             rows[n] = source
             rows.update((r["id"], r) for r in pending)
             seq += 1 + len(pending)
+        for n in restorations:
+            if not groups[n]:
+                del groups[n]
         closed = set()
         if retired:
             closed, also = self.recheck_withdrawals(db, seq, rows, changes)
@@ -2014,7 +2068,9 @@ class Board:
         result.pop("review_loss", None)
         return result
 
-    def append_review(self, db, owner, source, dependents, *, input_change=None):
+    def append_review(
+        self, db, owner, source, dependents, *, input_change=None, restored=False
+    ):
         """Store one contiguous receipt for chat rewrites and graph edits."""
         root = dict(
             source, review_owner=owner, review_span=[owner, 1 + len(dependents)]
@@ -2026,8 +2082,11 @@ class Board:
             "review_base",
             "review_loss",
             "review_input_change",
+            "restored_choice",
         ):
             root.pop(key, None)
+        if restored:
+            root["restored_choice"] = True
         if owner > self.seq + 1:
             root["review_base"] = self.seq + 1
         if input_change:

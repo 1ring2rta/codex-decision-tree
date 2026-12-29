@@ -14,6 +14,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
 import intent
+import reviews
 from board import Board
 from compose import (
     Composer,
@@ -189,7 +190,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(item["edit"], "reworded")
         self.assertEqual(item["edit_source"], "picked_suggestion")
 
-    def test_an_edit_is_checked_across_writes_only_in_its_own_review(self):
+    def test_a_replaced_choice_stays_replaced_after_the_review(self):
         b = self.b
         b.correct(b.rows[1], "Split by person")
         review = (1, b.rows[1]["review_span"][0])
@@ -202,9 +203,184 @@ class Requests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "D01 repeats"):
             b.record(dict(decisions=[old]), review=review, turn="edit")
         self.assertEqual(b.rows[1]["edit"], "as_submitted")
-        b.record(dict(decisions=[old]), turn="later")
+        with self.assertRaisesRegex(ValueError, "restore_quote"):
+            b.record(dict(decisions=[old]), turn="later")
+        text = "For D01, go back to the window split."
+        b.record(
+            dict(decisions=[dict(old, restore_quote=text)]),
+            turn="later",
+            restore_texts=(text,),
+        )
         self.assertEqual(b.rows[1]["value"]["decision"], "Split by window")
         self.assertNotIn("edit", b.rows[1])
+        self.assertNotIn("restore_quote", packed(b.rows))
+        self.assertNotIn(text, packed(b.rows))
+        self.assertFalse(b.intents)
+
+    def test_closed_review_protects_the_entire_batch_on_a_later_goal(self):
+        b = self.b
+        b.correct(b.rows[1], "Hold out each person")
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=1, revision=2, decision="Use one fold per person"),
+                    *(dict(id=n, revision=2, review="keep") for n in (2, 3, 5)),
+                ]
+            )
+        )
+        self.assertFalse(b.reviews.pending(1))
+        b.change(b.rows[1], key_override=True)
+        b = Board(self.home, self.thread)
+        original = b.seq, b.rows
+        stale = dict(choice("「Split by window。」"), id=1, revision=4)
+        rule = "Always include the sample count."
+        for extra in ({}, dict(restore_quote="Use the original policy.")):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                b.record(
+                    dict(
+                        decisions=[choice("New report", 1), dict(stale, **extra)],
+                        intents=[dict(quote=rule, nodes=[5])],
+                    ),
+                    turn="goal",
+                    texts=(rule,),
+                )
+            b = Board(self.home, self.thread)
+            self.assertEqual((b.seq, b.rows), original)
+            self.assertFalse(b.intents)
+        # Another card with its own inputs is free to choose that text.
+        b.record(dict(decisions=[dict(choice("Split by window"), id=4, revision=1)]))
+        self.assertEqual(b.rows[4]["value"]["decision"], "Split by window")
+
+    def test_restore_quote_is_local_to_one_revision_and_needs_new_words(self):
+        b = self.b
+        old = "Report results"
+        new = "Report only paired results"
+        b.correct(b.rows[5], new)
+        b.record(dict(decisions=[dict(id=5, revision=2, decision=new)]))
+        update = dict(choice(old, 3, 4), id=5, revision=3)
+        prompt = f"Please restore {old}."
+        for quote, delivered in (
+            (old, prompt),
+            ("results", prompt),
+            (new, new),
+            (f"“{old}。” / {new}", f"“{old}。” / {new}"),
+            ("...", "..."),
+            (prompt, "Go ahead."),
+            ("x" * 241, "x" * 241),
+            (None, prompt),
+        ):
+            with self.subTest(quote=quote), self.assertRaises(ValueError):
+                b.record(
+                    dict(decisions=[dict(update, restore_quote=quote)]),
+                    turn="chat",
+                    restore_texts=(delivered,),
+                )
+        for invalid in (
+            choice(old),
+            dict(id=5, revision=3, title="Restore"),
+            dict(id=5, revision=3, decision=old),
+            dict(update, decision="New wording"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                ValueError, "restore_quote"
+            ):
+                b.record(
+                    dict(decisions=[dict(invalid, restore_quote=prompt)]),
+                    turn="chat",
+                    restore_texts=(prompt,),
+                )
+        self.assertEqual(b.rows[5]["revision"], 3)
+        result = b.record(
+            dict(decisions=[dict(update, restore_quote=prompt)]),
+            turn="chat",
+            restore_texts=(prompt,),
+        )
+        self.assertNotIn("reviews", result)
+        self.assertEqual(b.rows[5]["value"]["decision"], old)
+        # Restoring the original even on a leaf displaces the intermediate
+        # wording. A future goal must respect the new direction too.
+        b = Board(self.home, self.thread)
+        replay = dict(decisions=[dict(update, revision=4, decision=new)])
+        with self.assertRaisesRegex(ValueError, "D05 repeats"):
+            b.record(replay, turn="goal")
+        b.clear(b.seq)
+        b.undo_clear()
+        with self.assertRaisesRegex(ValueError, "D05 repeats"):
+            b.record(replay, turn="goal")
+        self.assertEqual(b.rows[5]["revision"], 4)
+        b.record(
+            dict(decisions=[dict(update, revision=4, decision="Report by task")]),
+            turn="chat",
+        )
+        b.record(dict(decisions=[dict(update, revision=5)]), turn="chat")
+        self.assertEqual(b.rows[5]["value"]["decision"], old)
+
+    def test_only_changed_receipts_are_read_on_competing_writes(self):
+        b = self.b
+        b.correct(b.rows[5], "Report paired results")
+        stale = dict(id=5, revision=2, decision="Report results")
+        with patch("reviews._opening_rows", wraps=reviews._opening_rows) as read:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "D05 repeats"):
+                    b.record(dict(decisions=[stale]))
+            self.assertEqual(read.call_count, 1)
+            b.record(dict(decisions=[dict(stale, decision="Report paired results")]))
+            self.assertEqual(read.call_count, 1)
+            before = b.correct(b.rows[5], "Another draft")
+            with self.assertRaisesRegex(ValueError, "D05 repeats"):
+                b.record(dict(decisions=[dict(stale, revision=4)]))
+            self.assertEqual(read.call_count, 2)
+            b.rollback(before)
+            # The draft no longer counts. Its preceding choice is allowed.
+            b.record(dict(decisions=[dict(choice("Other report"), id=5, revision=5)]))
+            b.record(
+                dict(
+                    decisions=[dict(choice("Report paired results"), id=5, revision=6)]
+                )
+            )
+            self.assertEqual(b.rows[5]["value"]["decision"], "Report paired results")
+            with self.assertRaisesRegex(ValueError, "D05 repeats"):
+                b.record(
+                    dict(decisions=[dict(choice("Report results"), id=5, revision=7)])
+                )
+
+    def test_only_committed_graph_edits_change_the_record_of_replaced_choices(self):
+        b = self.b
+
+        def edit(text):
+            b.correct(b.rows[1], text)
+            b.record(
+                dict(
+                    decisions=[
+                        dict(id=1, revision=b.rows[1]["revision"], decision=text)
+                    ]
+                )
+            )
+
+        def write(text):
+            b.record(
+                dict(
+                    decisions=[dict(choice(text), id=1, revision=b.rows[1]["revision"])]
+                ),
+                turn="later",
+            )
+
+        edit("Split by person")
+        b.rollback(b.correct(b.rows[1], "Unsent draft"))
+        edit("Split by cohort")
+        write("Split by site")
+        b = Board(self.home, self.thread)
+        for earlier in ("Split by window", "Split by person"):
+            with self.assertRaisesRegex(ValueError, "D01 repeats"):
+                write(earlier)
+        # The user can choose the original text directly. A later chat-only
+        # rewrite does not count as another user edit of that text.
+        edit("Split by window")
+        with self.assertRaisesRegex(ValueError, "D01 repeats"):
+            write("Split by site")
+        write("Split by recording session")
+        write("Split by window")
+        self.assertEqual(b.rows[1]["value"]["decision"], "Split by window")
 
     def test_user_can_choose_the_old_text_and_technical_changes_still_count(self):
         b = self.b

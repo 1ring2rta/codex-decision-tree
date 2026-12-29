@@ -62,7 +62,7 @@ Open **Context** or **View details** and look beside the decision text.
 | **Main reworded** | Main rewrote your edit. Check whether it still says what you meant. |
 | **Edit pending** | Main has yet to apply the edit. |
 
-If Main copies the old choice back over your edit, the graph [rejects that batch](context-selector.md#decision-wording). Main can retry without asking you to type the edit again. You can still choose the original option in a new edit.
+If Main copies an old choice back onto the same card, the graph [rejects the batch](context-selector.md#decision-wording) and lets Main retry. This still works when `/goal` continues after the review. To go back, pick the original option in a new edit or ask directly in chat, for example “Restore D01 to local storage.”
 
 Suppose you pick “Group by person” and add “Keep all labels.” Both sentences change the decision. Only “Keep all labels.” is eligible for [User intent](context-selector.md#user-intent). To write the whole edit yourself, choose **Other** or clear the suggested text and type your replacement.
 
@@ -583,6 +583,7 @@ python3 tests/workspace.py bin/codex
 python3 tests/steer.py bin/codex
 python3 tests/continuity.py bin/codex --compose
 python3 tests/goal_resume.py bin/codex --compose
+python3 tests/goal_edit.py bin/codex --compose
 python3 tests/goal_review.py bin/codex --compose
 python3 tests/long_project.py bin/codex
 python3 tests/branch_recall.py bin/codex

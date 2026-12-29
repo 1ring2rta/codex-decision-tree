@@ -951,6 +951,7 @@ class Composer:
         self.work_read = None
         self.branch_pages = None
         self.user_texts = deque(maxlen=8)
+        self.latest_chat = ()
         self.patches = TurnPatches()
         if board.enabled:
             self.restore_work()
@@ -1183,6 +1184,18 @@ class Composer:
             return None
         return InputPath(self.valid(self.work), self.work_revision, None)
 
+    def remember_chat(self, texts):
+        # A request to restore a displaced choice belongs to this message
+        # alone. Ordinary intent evidence can span earlier inputs in the turn.
+        self.latest_chat = tuple(t for t in texts if len(t) <= 65536)[
+            -self.user_texts.maxlen :
+        ]
+        self.user_texts.extend(self.latest_chat)
+
+    def forget_quotes(self):
+        self.latest_chat = ()
+        self.user_texts.clear()
+
     def drop_focus(self):
         """Separate the next reply from work finished before an input arrived."""
         self.owned.clear()
@@ -1190,7 +1203,7 @@ class Composer:
         self.targets.clear()
         self.portable = None
         self.received_prompt = False
-        self.user_texts.clear()
+        self.forget_quotes()
         self.reply, self.reply_id = "", None
         self.created = None
         self.repair = False
@@ -1266,7 +1279,7 @@ class Composer:
             self.input_pages = self.native_pages = ()
             self.work_read = None
             self.branch_pages = None
-            self.user_texts.clear()
+            self.forget_quotes()
             self.focus = self.work
             self.focus_revision = self.work_revision
             first = auto_follow and not self.board.rows
@@ -1577,7 +1590,7 @@ class Composer:
             self.input_pages = self.native_pages = ()
             self.work_read = None
             self.branch_pages = None
-            self.user_texts.clear()
+            self.forget_quotes()
             self.focus = ()
             self.created = None
             self.owned = {}

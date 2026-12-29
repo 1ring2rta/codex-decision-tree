@@ -617,9 +617,11 @@ Complete cards share the request budget with decisions and user rules. When a pa
 
 ## Decision wording
 
-Suppose you change “Split by window” to “Group by person.” Main can still read “Split by window” in earlier tool calls. If it copies that choice back while applying your edit or working through the same review, the adapter rejects the whole decision batch. The edit and pending reviews survive. Main can [retry with the same revisions](../tests/implementation.py) if they are still current. Files already patched stay on disk.
+Suppose you change D01 from “Split by window” to “Group by person.” Main can still read “Split by window” in earlier tool calls. If it copies that choice back onto D01, the adapter rejects the whole batch, including any accompanying user rules. This holds [even on a later goal turn](../tests/goal_edit.py). Your edit and pending reviews survive. Main can [retry with the same revisions](../tests/implementation.py) if they are still current. Files already patched stay on disk.
 
-This check compares the proposed text with the previous and submitted choices on the original edit receipt. It ignores surrounding whitespace, paired outer quotes and a final sentence period (`.` or `。`). It preserves case, internal spacing and technical punctuation such as the dot in `./.`. It cannot tell whether a paraphrase means the same thing. You can choose the earlier wording again in a new edit.
+The check follows that card’s edit history. It ignores surrounding whitespace, paired outer quotes and a final sentence period (`.` or `。`). It preserves case, internal spacing and technical punctuation such as the dot in `./.`. It cannot tell whether a paraphrase means the same thing.
+
+To return to the earlier choice, edit D01 again or say “Restore D01 to the original window split” in chat. For a chat restoration, Main sends a full revision with `restore_quote`, quoting up to 240 consecutive characters from your latest delivered message. The adapter checks the source and requires words beyond the two choices. Main judges whether the request is explicit. A [replayed graph heading](#editing-a-previous-prompt) cannot authorize the change. The graph remembers which choice you restored without saving the quote as a standing instruction.
 
 The adapter can verify actions on a particular version of a choice. For example, you submit “Group by person” and Main records “Use one fold per person.” The request carries `edit: "reworded"` beside that decision. The label contains no copy of the edit. An exact match, including a picked suggestion, carries `edit: "as_submitted"`. Local agreement adds `aligned: true`. These fields describe wording only. They grant no permissions.
 

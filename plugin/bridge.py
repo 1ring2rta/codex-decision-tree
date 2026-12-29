@@ -209,7 +209,7 @@ class Bridge:
         self.resume_cursor = self.resume_page = None
         if self.composer:
             self.composer.patches = TurnPatches()
-            self.composer.user_texts.clear()
+            self.composer.forget_quotes()
             self.composer.portable = None
             self.composer.work_read = None
             self.composer.received_prompt = False
@@ -650,6 +650,7 @@ class Bridge:
             return
         texts = text_parts(item.get("content"))
         submitted = self.inputs.consume(turn, texts)
+        c.latest_chat = ()
         if not submitted:
             c.portable = None
             c.work_read = None
@@ -699,7 +700,7 @@ class Bridge:
         # Resubmission preserves routing, but the header cannot reconstruct
         # the original editor's typed ranges. Only ReviewInput has those.
         if not submitted.graph_header:
-            c.user_texts.extend(t for t in texts if len(t) <= 65536)
+            c.remember_chat(texts)
 
     def server(self, raw):
         # Avoid JSON decoding the high-volume token, tool and progress streams.
@@ -1246,6 +1247,7 @@ class Bridge:
                 origins=c.focus if scoped else (),
                 turn=self.turn if live else None,
                 texts=tuple(c.user_texts) if live and args.get("intents") else (),
+                restore_texts=c.latest_chat if live and c.received_prompt else (),
                 review=c.review if live and c.repair else None,
                 review_path=path,
                 chat_receipts=c.chat_receipts if live else None,
