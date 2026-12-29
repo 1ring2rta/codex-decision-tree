@@ -84,6 +84,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Locate code on long paths and in large reviews | `plugin/patch_paths.py`, `context_pages.py` | `python3 -IS tests/patch_page_test.py` and `python3 tests/patch_review.py bin/codex --portable` |
 | Shared files and new branches | `plugin/patch_paths.py`, `compose.py`, `preview.py` | `python3 tests/shared_file.py bin/codex` and `python3 tests/derived_file.py bin/codex` |
 | File replacement and interruption | `plugin/patch_paths.py`, `compose.py` | `python3 tests/reused_file.py bin/codex` |
+| Recording a choice after a patch | `plugin/patch_paths.py`, `bridge.py`, `compose.py`, `board.py` | `python3 tests/patch_ownership.py bin/codex --compose` |
 | Native goal continuation | `plugin/bridge.py`, `compose.py` | `python3 tests/goal_resume.py bin/codex --compose` |
 | Replaying an earlier decision after a user edit | `plugin/board.py`, `reviews.py`, `intent.py` | `python3 tests/goal_edit.py bin/codex --compose` |
 | Retiring a working card during a goal | `plugin/compose.py`, `board.py`, `bridge.py` | `python3 tests/goal_review.py bin/codex --compose` |

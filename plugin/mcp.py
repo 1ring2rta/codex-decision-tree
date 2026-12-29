@@ -125,7 +125,14 @@ FIELDS = {
 }
 TOOL = {
     "name": "record_decision",
-    "description": 'Main only, when tracking is ON. Record an unspecified choice only if another viable path would materially change project direction or the final deliverable. Skip requests, progress and results. Replace a user-corrected choice using only id, revision and decision. Keep compatible dependents, repair choices and dependencies under their existing IDs, retire only obsolete choices. Read with decisions=[] and one request cursor, or optional after_id for the whole map. On portable goal continuation, read decisions=[] with work_cursor="current" and return the new work_cursor on writes.',
+    "description": (
+        "Main only when tracking is ON. Record open choices with materially different outcomes. "
+        "Skip requests, progress and results. If you patched first, use patched_paths on the first "
+        "batch of new choices for exact relative paths successfully patched since this input. "
+        "Correct with id, revision and decision only. Keep compatible dependents, repair in place, "
+        "retire only obsolete choices. Read with decisions=[] and one cursor or after_id. "
+        'On portable goal continuation read work_cursor="current" and return the new cursor on writes.'
+    ),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -201,6 +208,14 @@ TOOL = {
                     ]
                 },
             },
+            "patched_paths": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 256},
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": True,
+                "description": "Record new choices before patching. If you patched first, list only exact relative paths from successful patches since this input that implement this first batch of new choices together.",
+            },
             "after_id": {
                 "type": "integer",
                 "minimum": 0,
@@ -223,26 +238,15 @@ TOOL = {
                 "maxItems": 8,
                 "description": "Quote an exact constraint from a current user message. Only during initial organization when explicitly invited, use source=history for an earlier constraint. Scope it to nodes or project=true. Never infer, paraphrase or quote secrets. Use the intent's own id and revision for updates. In the active review, move a detached quote with just id, revision and nodes from its candidates.",
                 "items": {
+                    # Codex can discard the nested choice fields when it
+                    # expands one variant per key set. In Code Mode those
+                    # variants also obscure the types of the intent fields.
+                    # intent._evidence checks the exact combinations locally.
                     "type": "object",
                     "properties": INTENT,
                     "additionalProperties": False,
-                    "anyOf": [
-                        {"required": fields, "maxProperties": len(fields)}
-                        for fields in (
-                            ["quote", "nodes"],
-                            ["quote", "project"],
-                            ["quote", "nodes", "source"],
-                            ["quote", "project", "source"],
-                            ["id", "revision", "quote", "nodes"],
-                            ["id", "revision", "quote", "project"],
-                            ["id", "revision", "nodes"],
-                            ["id", "revision", "nodes", "retire_nodes"],
-                            ["id", "revision", "retire"],
-                            ["id", "revision", "retire", "nodes"],
-                            ["id", "revision", "retire", "release_quote"],
-                            ["id", "revision", "retire", "nodes", "release_quote"],
-                        )
-                    ],
+                    "minProperties": 2,
+                    "maxProperties": 5,
                 },
             },
             "branch_cursor": {

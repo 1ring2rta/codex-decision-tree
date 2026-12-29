@@ -60,7 +60,7 @@ You can leave the graph alone. The working position follows new choices as you c
 
 The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 
-When Codex records a new branch, it can use that branch’s prerequisites [before writing the first patch](docs/validation/README.md#before-the-first-patch). **Context** shows those inputs. **Working** moves when the turn finishes successfully.
+When Codex records a new branch, it can use that branch’s prerequisites [before writing the first patch](docs/validation/README.md#before-the-first-patch). If it [patches first](docs/context-selector.md#when-the-patch-comes-first), it can name the files when recording the choice. **Context** shows the inputs. **Working** moves when the turn finishes successfully.
 
 Interrupted a turn? Press **Enter** on the starting card to [find a saved branch](docs/guide.md#find-a-saved-branch) on the right. Choose the card, return to chat and send your next instruction.
 

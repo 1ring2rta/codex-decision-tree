@@ -650,6 +650,7 @@ class Bridge:
             return
         texts = text_parts(item.get("content"))
         submitted = self.inputs.consume(turn, texts)
+        c.patches.new_input()
         c.latest_chat = ()
         if not submitted:
             c.portable = None
@@ -970,7 +971,9 @@ class Bridge:
             and self.board.enabled
         ):
             if method == "item/started":
-                self.composer.patches.begin(item, self.composer.patch_scope())
+                c = self.composer
+                scope = c.patch_scope()
+                c.patches.begin(item, scope, eligible=c.can_bind_patches(scope))
             elif self.composer.patches.complete(self.board.files.root, item):
                 self.board.files.invalidate()
                 self.ui.repaint()
@@ -1130,6 +1133,16 @@ class Bridge:
             raise ValueError("Decision tracking is off for this thread")
         if not isinstance(args, dict):
             raise ValueError("Expected a decision request")
+        patch_input = None
+        if "patched_paths" in args:
+            if not live or set(args) - {
+                "decisions",
+                "intents",
+                "patched_paths",
+                "work_cursor",
+            }:
+                raise ValueError("Use patched_paths only when recording new choices")
+            patch_input = c.patches.input_id
         path = c.review_path if live and c.repair else None
         if path:
             path.check_request(args)
@@ -1186,7 +1199,14 @@ class Bridge:
             if (
                 "decisions" not in args
                 or set(args)
-                - {"decisions", "intents", "review_id", "work_cursor", "restore_cursor"}
+                - {
+                    "decisions",
+                    "intents",
+                    "review_id",
+                    "work_cursor",
+                    "restore_cursor",
+                    "patched_paths",
+                }
                 or not (args["decisions"] or args.get("intents"))
                 or args["work_cursor"] == "current"
             ):
@@ -1256,6 +1276,11 @@ class Bridge:
                 context_pages=pages,
                 expected_work=work,
                 check_inputs=partial(c.check_inputs, basis) if basis else None,
+                check_patches=(
+                    c.check_patches
+                    if scoped and patch_input is c.patches.input_id
+                    else None
+                ),
                 received_results=basis.results if basis else None,
                 replacement_reads=c.replacement_reads if live else None,
                 on_commit=acknowledge,
@@ -1297,6 +1322,8 @@ class Bridge:
                         c.review_path = replace(path, receipt=receipt["review_id"])
         if before is not None:
             c.changed(before, result.get("saved", ()))
+            if patch_input is not None and result.get("saved"):
+                c.patches.bind(args["patched_paths"], c.patch_scope())
         changed = seq != self.board.seq or version != self.board.input_version
         if path and changed and result.get("saved") and can_read_work and c.portable:
             self.refresh_review_path(result)

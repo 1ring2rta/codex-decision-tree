@@ -227,9 +227,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.respond(i, item, pressure="auto-pressure" in txt)
 
     def respond(self, i, item, *, pressure=False):
+        items = item if isinstance(item, tuple) else (item,)
         events = [
             dict(type="response.created", response=dict(id="resp_" + i)),
-            dict(type="response.output_item.done", item=item),
+            *(dict(type="response.output_item.done", item=part) for part in items),
             dict(
                 type="response.completed",
                 response=dict(

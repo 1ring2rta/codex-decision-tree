@@ -1,13 +1,14 @@
 """Only verified patch locations from the selected work reach Main."""
 
 from contextlib import closing
+import asyncio
 import json
 from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,6 +131,237 @@ class FileProject(unittest.TestCase):
         )
         self.c.changed(before, result["saved"])
         return result["saved"][0]["id"]
+
+
+class EarlierFiles(FileProject):
+    def setUp(self):
+        super().setUp()
+        self.b.tracking = True
+
+    def request(self):
+        async def send():
+            reader = asyncio.StreamReader()
+            req = dict(
+                protocol=1, thread=self.thread, turn=self.b.turn, window=128000, epoch=0
+            )
+            reader.feed_data(encode(req) + b"\n")
+            reader.feed_eof()
+            await self.b.projection(
+                reader, Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+            )
+
+        asyncio.run(send())
+
+    def begin(self, turn="first", nodes=(1,), *, project=True):
+        super().begin(turn, nodes, project=False)
+        if project:
+            self.request()
+
+    def record(self, paths, *rows, **kwargs):
+        args = dict(decisions=list(rows), patched_paths=paths, **kwargs)
+        return asyncio.run(self.b.record(self.thread, args))
+
+    def deliver(self):
+        text = "Continue here."
+        self.b.inputs.add("more", [text], None, self.b.turn)
+        self.b.inputs.acknowledge("more", dict(turnId=self.b.turn))
+        self.b.user_message(self.b.turn, dict(content=[dict(type="text", text=text)]))
+        self.request()
+
+    def test_named_files_match_the_scope_of_the_next_patch(self):
+        self.begin(nodes=(3,))
+        self.item(start=True)
+        self.item(edits=[changed("old.md"), changed(self.cwd / "new.py", "add")])
+        self.patch_file("update", "new.py")
+        self.record(["new.py"], choice("Check for overlap", 1))
+        self.assertNotIn("patched_paths", str(self.board.rows))
+        self.patch_file("after", "after.py")
+        self.finish()
+        self.assertEqual(self.paths(3), ["old.md"])
+        self.assertCountEqual(self.paths(5), ["new.py", "after.py"])
+        self.assertFalse(self.paths(1))
+
+    def test_direct_and_joint_sources_stay_required(self):
+        self.begin(nodes=(1,))
+        self.patch_file("score", "score.py")
+        self.record(["score.py"], choice("Check overlap", 2))
+        self.finish()
+        self.assertEqual(self.view(5), [dict(path="score.py", nodes=["D01", "D05"])])
+        self.assertFalse(self.paths(1))
+        self.begin("joint", (1, 3))
+        self.patch_file("shared")
+        self.record(["settings.py"], choice("Audit"), choice("Publish"))
+        self.finish()
+        for nodes in ((6, 7), (1, 3), (1, 3, 6)):
+            self.assertFalse(self.paths(*nodes))
+        self.assertEqual(self.paths(1, 3, 6, 7), ["settings.py"])
+
+    def test_note_remains_private_and_a_temporary_view_cannot_claim_it(self):
+        note = self.c.parts.add(3, self.board.rows[3], "Private")
+        self.begin(nodes=(note,))
+        self.patch_file("note")
+        self.record(["settings.py"], choice("Check private inputs"))
+        self.finish()
+        self.assertFalse(self.paths(5))
+        self.assertEqual(self.paths(note, 5), ["settings.py"])
+        self.begin("question", nodes=(1,))
+        self.steer(3)
+        self.patch_file("elsewhere")
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record(["settings.py"], choice("Other"))
+        self.finish()
+        self.assertEqual(self.paths(3), ["settings.py"])
+
+    def test_only_verified_live_paths_in_the_same_input_can_be_named(self):
+        self.save("old.py", "old")
+        self.begin("next", (3,))
+        self.patch_file("new", "new.py")
+        self.patch_file("gone", "deleted.py", "delete")
+        self.patch_file("private", ".env")
+        self.item(start=True, key="rejected")
+        self.item(key="rejected", edits=[changed("rejected.py")], status="failed")
+        self.item(start=True, key="unfinished")
+        self.item(key="unpaired", edits=[changed("unpaired.py")])
+        for bad in (
+            "old.py",
+            "deleted.py",
+            "rejected.py",
+            "unpaired.py",
+            "split.py",
+            str(self.cwd / "new.py"),
+            "./new.py",
+            "../new.py",
+            "new.py",
+            "missing.py",
+            ".env",
+            {},
+            None,
+        ):
+            with self.subTest(path=bad), self.assertRaisesRegex(
+                ValueError, "patched_paths"
+            ):
+                self.record(["new.py", bad], choice("Check"))
+        self.assertNotIn(5, self.board.rows)
+        self.record(["new.py"], choice("Check"))
+        self.item(key="unfinished")
+        self.finish()
+        self.assertEqual(self.paths(5), ["new.py"])
+        self.assertEqual(self.paths(3), ["split.py"])
+
+    def test_delivered_steer_expires_claims_including_patches_still_running(self):
+        self.begin(nodes=(3,))
+        self.patch_file("old", "before.md")
+        self.item(start=True)
+        self.deliver()
+        self.item()
+        for name in ("before.md", "split.py"):
+            with self.assertRaisesRegex(ValueError, "patched_paths"):
+                self.record([name], choice("Check"))
+        self.patch_file("next", "after.py")
+        self.record(["after.py"], choice("Check"))
+        self.finish()
+        self.assertCountEqual(self.paths(3), ["before.md", "split.py"])
+        self.assertEqual(self.paths(5), ["after.py"])
+
+    def test_two_inputs_editing_the_same_name_keep_separate_sources(self):
+        self.begin(nodes=(3,))
+        self.patch_file("early", kind="add")
+        self.deliver()
+        self.patch_file("late")
+        self.patch_file("late-again")
+        self.record(["settings.py"], choice("Report"))
+        self.finish()
+        for n in (3, 5):
+            self.assertEqual(self.paths(n), ["settings.py"])
+        self.assertEqual(
+            self.view(3, 5),
+            [dict(path="settings.py", nodes=["D03"], also_patched_by=[["D05"]])],
+        )
+
+    def test_only_a_first_batch_of_distinct_new_choices_can_bind(self):
+        self.begin(nodes=(3,))
+        self.patch_file("edit")
+        for batch in (
+            [],
+            [choice("Split")],
+            [choice("X"), choice("X")],
+            [dict(id=1, revision=1, key=True)],
+        ):
+            with self.assertRaisesRegex(ValueError, "patched_paths"):
+                self.record(["settings.py"], *batch)
+        self.assertNotIn(5, self.board.rows)
+        self.add_choice("Audit")
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record(["settings.py"], choice("Report"))
+        self.finish()
+        self.assertEqual(self.paths(3), ["settings.py"])
+        self.assertFalse(self.paths(5))
+
+    def test_stale_batch_and_interruption_never_publish_new_paths(self):
+        self.save("settings.py", "old")
+        self.begin("new", (3,))
+        self.patch_file("update", kind="add")
+        other = Board(self.root, self.thread)
+        other.record(dict(decisions=[dict(id=3, revision=1, **choice("Revised"))]))
+        failed = self.record(["settings.py"], choice("Check"))
+        self.assertIn("Inputs changed", failed["error"])
+        self.assertNotIn(5, self.board.rows)
+        self.request()
+        self.record(["settings.py"], choice("Reassessed"))
+        self.finish("interrupted")
+        self.assertFalse(self.paths(1, 3, 5))
+
+    def test_local_preview_cannot_prove_the_patch_scope(self):
+        self.begin(nodes=(1,), project=False)
+        self.c.project(self.b.turn, 128000)
+        self.patch_file("early")
+        self.request()
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record(["settings.py"], choice("Report"))
+        self.finish()
+
+    def test_rename_claims_only_the_destination_and_rollback_restores_the_source(self):
+        self.save("source.py", "before")
+        self.begin("rename", (3,))
+        self.patch_file("move", "source.py", movePath="new.py")
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record(["source.py"], choice("Report"))
+        self.record(["new.py"], choice("Report"))
+        self.finish()
+        self.assertFalse(self.paths(1, 3))
+        self.assertEqual(self.paths(5), ["new.py"])
+        self.board.revert_turns({"rename"})
+        self.assertEqual(self.paths(1), ["source.py"])
+        self.assertFalse(self.paths(5))
+
+    def test_overflow_invalid_claim_and_failed_commit_preserve_the_original_scope(self):
+        self.begin(nodes=(3,))
+        for i in range(MAX_TURN + 1):
+            self.patch_file(str(i), f"{i}.py")
+        last = f"{MAX_TURN}.py"
+        for invalid in ([], last, ["0.py"], [last] * (MAX_TURN + 1)):
+            with self.assertRaisesRegex(ValueError, "patched_paths"):
+                self.record(invalid, choice("Report"))
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record([last], *(choice(f"Item {n}") for n in range(MAX_OWNERS + 1)))
+        with patch.object(
+            self.board, "append_batch", side_effect=sqlite3.OperationalError
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.record([last], choice("Report"))
+        self.assertNotIn(5, self.board.rows)
+        self.finish()
+        self.assertEqual(len(self.paths(3)), MAX_PATHS)
+        self.assertIn(last, self.paths(3))
+
+    def test_full_conversation_cannot_reassign_history(self):
+        self.save("settings.py", "before")
+        self.begin("full", ())
+        self.patch_file("replace", kind="add")
+        with self.assertRaisesRegex(ValueError, "patched_paths"):
+            self.record(["settings.py"], choice("Replace"))
+        self.finish()
+        self.assertFalse(self.paths(1))
 
 
 class Files(FileProject):

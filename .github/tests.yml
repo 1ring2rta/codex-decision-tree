@@ -262,3 +262,5 @@ jobs:
           python3 tests/resume_timeout.py bin/codex --portable --enable code_mode_only
           python3 tests/goal_edit.py bin/codex --compose --portable
           python3 tests/goal_edit.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/patch_ownership.py bin/codex --compose --portable
+          python3 tests/patch_ownership.py bin/codex --compose --portable --enable code_mode_only

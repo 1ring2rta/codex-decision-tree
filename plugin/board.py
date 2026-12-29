@@ -1157,12 +1157,15 @@ class Board:
         context_pages=(),
         expected_work=None,
         check_inputs=None,
+        check_patches=None,
         received_results=None,
         replacement_reads=None,
         on_commit=None,
     ):
         if not self.enabled:
             raise ValueError("Decision tracking is off")
+        if "patched_paths" in args and not check_patches:
+            raise ValueError("No matching input for patched_paths")
         if review_path:
             review_path.check_request(args)
             if review != (review_path.source, review_path.receipt):
@@ -1221,6 +1224,8 @@ class Board:
                 "Restore only with decisions=[], restore_cursor and intents containing id, revision and nodes"
             )
         changes = list(parse(args["decisions"]))
+        if "patched_paths" in args and (not changes or any(n for n, _, _ in changes)):
+            raise ValueError("Use patched_paths only with new choices")
         review_id = args.get("review_id")
         if "review_id" in args:
             if type(review_id) is not int or review_id <= 0:
@@ -1467,6 +1472,10 @@ class Board:
                         None,
                     )
                     if old:
+                        if "patched_paths" in args:
+                            raise ValueError(
+                                "An existing choice cannot claim patched_paths"
+                            )
                         if (uses is not None and refs != old.get("result_refs")) or any(
                             f in value and old["value"].get(f, []) != value[f]
                             for f in ("depends_on", "links", "key")
@@ -1550,6 +1559,8 @@ class Board:
             # Nothing has been appended yet, including quotes in this batch.
             if check_inputs is not None and not navigation:
                 check_inputs()
+            if "patched_paths" in args:
+                check_patches(args["patched_paths"], len(changes))
             # Check against the original rows even if the batch writes one
             # card twice or confirms a dependent before its source.
             restorations = []

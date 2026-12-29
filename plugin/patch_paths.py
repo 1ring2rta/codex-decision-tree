@@ -288,6 +288,13 @@ def locations(root, changes):
             yield path, action
 
 
+@dataclass(frozen=True, slots=True)
+class EarlyPatch:
+    owners: tuple
+    fresh: bool
+    keep_previous: bool
+
+
 class TurnPatches:
     """Capture the work at item start. A steer can arrive before completion."""
 
@@ -297,8 +304,14 @@ class TurnPatches:
         self.replaced = set()
         self.known = known
         self.hidden_count = 0
+        self.new_input()
 
-    def begin(self, item, nodes):
+    def new_input(self):
+        """A later message cannot claim even a still-running earlier patch."""
+        self.input_id = object()
+        self.pending = {}
+
+    def begin(self, item, nodes, *, eligible=False):
         key = item.get("id")
         if (
             not isinstance(key, str)
@@ -307,17 +320,33 @@ class TurnPatches:
             or len(self.started) >= MAX_TURN
         ):
             return
-        # An empty scope can retire a known name, never claim a new one.
-        self.started[key] = tuple(map(label, nodes)) if len(nodes) <= MAX_OWNERS else ()
+        owners = tuple(map(label, nodes)) if len(nodes) <= MAX_OWNERS else ()
+        ticket = self.input_id if eligible and len(owners) == len(nodes) else None
+        self.started[key] = owners, ticket
+
+    def _put(self, path, nodes):
+        scope = (path, frozenset(nodes))
+        self.paths.pop(scope, None)
+        self.paths[scope] = nodes
+        if len(self.paths) > MAX_TURN:
+            oldest = next(iter(self.paths))
+            del self.paths[oldest]
+            self.pending.pop(oldest[0], None)
+            if oldest[0] not in self.known and not any(
+                name == oldest[0] for name, _ in self.paths
+            ):
+                self.replaced.discard(oldest[0])
 
     def complete(self, root, item):
         """Report changes to historical hints without publishing new paths."""
         key = item.get("id")
-        owners = self.started.pop(key, None) if isinstance(key, str) else None
-        if owners is None or item.get("status") != "completed":
+        start = self.started.pop(key, None) if isinstance(key, str) else None
+        if start is None or item.get("status") != "completed":
             return False
+        owners, ticket = start
         before = self.hidden_count
         for path, action in locations(root, item.get("changes")):
+            earlier = self.pending.pop(path, None)
             if action != "update":
                 # A new file at a reused name cuts every older association.
                 if path in self.known and path not in self.replaced:
@@ -328,24 +357,57 @@ class TurnPatches:
                     self.replaced.add(path)
                 else:
                     self.replaced.discard(path)
+            if ticket is self.input_id and action != "delete":
+                # An update can have the same name and owners as an earlier
+                # input. That earlier edit must survive a later attribution.
+                keep = (path, frozenset(owners)) in self.paths
+                fresh = action == "add"
+                if earlier and not fresh and earlier.owners == owners:
+                    keep, fresh = earlier.keep_previous, earlier.fresh
+                self.pending[path] = EarlyPatch(owners, fresh, keep)
+                if len(self.pending) > MAX_TURN:
+                    del self.pending[next(iter(self.pending))]
             if not owners:
                 continue
             if action == "update":
                 self.paths.pop((path, frozenset()), None)
             # Preserve separate edits across a steer. A single patch made
             # jointly by several cards still needs all of them to be visible.
-            nodes = owners if action != "delete" else ()
-            scope = (path, frozenset(nodes))
-            self.paths.pop(scope, None)
-            self.paths[scope] = nodes
-            if len(self.paths) > MAX_TURN:
-                oldest = next(iter(self.paths))
-                del self.paths[oldest]
-                if oldest[0] not in self.known and not any(
-                    name == oldest[0] for name, _ in self.paths
-                ):
-                    self.replaced.discard(oldest[0])
+            self._put(path, owners if action != "delete" else ())
         return self.hidden_count != before
+
+    def check(self, paths, nodes, count):
+        owners = tuple(map(label, nodes))
+        if (
+            not isinstance(paths, list)
+            or not 0 < len(paths) <= MAX_TURN
+            or len(nodes) + count > MAX_OWNERS
+            or any(
+                not isinstance(p, str)
+                or p not in self.pending
+                or self.pending[p].owners != owners
+                for p in paths
+            )
+            or len(set(paths)) != len(paths)
+        ):
+            raise ValueError(
+                "Use distinct relative patched_paths from completed patches on "
+                "this input only. Omit the field to keep the original scope."
+            )
+
+    def bind(self, paths, nodes):
+        """After a successful write, apply the same scope as a subsequent patch."""
+        if not nodes or len(nodes) > MAX_OWNERS:
+            return
+        owners = tuple(map(label, nodes))
+        for path, original in tuple(self.pending.items()):
+            if path in paths:
+                if original.owners and not original.keep_previous:
+                    self.paths.pop((path, frozenset(original.owners)), None)
+                if original.fresh:
+                    self.replaced.add(path)
+                self._put(path, owners)
+        self.new_input()
 
     def finish(self, success):
         if not success:

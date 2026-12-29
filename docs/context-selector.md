@@ -182,11 +182,32 @@ In the [file test](../tests/implementation.py), D01 chooses the validation split
 
 The review adds `run/score.py` under D02 in `decision_continuity.past_patches`. The independent description stays out of both lists. The path says where a previous patch landed. Main needs to read the current file and check any later edits. A filename grants no permission to open or change it.
 
-The adapter pairs App Server `fileChange` notifications by thread, turn and item ID. It snapshots the work when the tool starts. A follow-up sent while the tool runs cannot reassign that patch. Both the item and the turn must succeed to associate a path with a card. The adapter takes no locations from shell commands, model prose or unpaired notifications. It does no repository scan or automatic checkout.
+The adapter pairs App Server `fileChange` notifications by thread, turn and item ID. By default it uses the selection at tool start. Both the item and the turn must succeed to associate a path with a card. A follow-up sent while the tool runs cannot reassign that patch. The adapter takes no locations from shell commands, model prose or unpaired notifications. It does no repository scan or automatic checkout.
 
 The local index uses relative names within the thread's working directory. It stores a digest of that directory, the turn, the source cards and whether a file was newly created. Rewinding a prompt withdraws its location records along with its other context. It leaves the files on disk. Earlier installations have no locations to recover.
 
-In the [replacement test](../tests/reused_file.py), D01 creates `settings.py` for evaluation. Later, in full conversation, Codex deletes it and uses the name for a publishing config. As soon as Codex confirms a delete, rename or new file at a known name, subsequent projections and portable lookups omit the old associations. The adapter saves those withdrawals even if you interrupt the turn after the patch lands. A new name appears only after a successful turn. With no working selection the index only retires known names. An ordinary edit preserves the file's history.
+In the [replacement test](../tests/reused_file.py), D01 creates `settings.py` for evaluation. Later, in full conversation, Codex deletes it and uses the name for a publishing config. As soon as Codex confirms a delete, rename or new file at a known name, subsequent projections and portable lookups omit the old associations. The adapter saves those withdrawals even if you interrupt the turn after the patch lands. A new name appears only after a successful turn. In full conversation the index only retires known names. An ordinary edit preserves the file's history.
+
+### When the patch comes first
+
+In the [tool order test](../tests/patch_ownership.py), Main has just built a log viewer on D02. You ask for a separate export command. Main writes `export.py` before recording D03. The patch started on D02. To attach it to the export choice, Main can name the file in the same `record_decision` call that creates D03.
+
+```json
+{
+  "decisions": [{
+    "decision": "Compress the archive",
+    "reason": "Exports can exceed the attachment limit",
+    "impact": "Readers need an archive tool"
+  }],
+  "patched_paths": ["export.py"]
+}
+```
+
+The adapter checks every name against successful patches that started since Codex received the current input. It uses the same source cards as a patch following that batch, including joint selections and explicit dependencies. After compaction and a restart, D03 can find `export.py` and D02 still points only to `logs.py`. The first choice on an empty map can use this field too.
+
+Use exact relative names on the first batch of new choices in ordinary work. For a rename, use the destination. A missing match, a duplicate or an existing decision rejects the batch. Main can retry without `patched_paths` to leave attribution unchanged. Unlisted files retain their original scope. A path from an earlier input cannot be claimed, even if both inputs used the same working card.
+
+The test also inspects the tool definition in the outgoing model request. Codex can simplify a deeply nested schema even when a direct call succeeds. The tool lists the fields of a user requirement once. The [local writer](../plugin/intent.py) checks which combinations are legal and verifies the user's words before committing the batch.
 
 ### Two independent edits and a joint edit
 

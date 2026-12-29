@@ -1198,6 +1198,7 @@ class Composer:
 
     def drop_focus(self):
         """Separate the next reply from work finished before an input arrived."""
+        self.patches.new_input()
         self.owned.clear()
         self.sources.clear()
         self.targets.clear()
@@ -1337,6 +1338,31 @@ class Composer:
         ):
             return tuple(self.owned)
         return tuple(dict.fromkeys((*self.focus, *self.owned)))
+
+    def can_bind_patches(self, scope):
+        """Only ordinary work before its first choice can supply earlier files."""
+        if (
+            not self.follows_work()
+            or self.full
+            or self.repair
+            or self.created
+            or self.owned
+            or scope != self.focus
+        ):
+            return False
+        if not scope:
+            return self.received_prompt and not self.board.rows
+        # A local projection cannot establish delivery to the model.
+        basis = self.work_read.basis if self.work_read else self.basis
+        return bool(basis) and all(self.parts.root(n) in basis.paths for n in scope)
+
+    def check_patches(self, paths, count):
+        scope = self.patch_scope()
+        if not self.can_bind_patches(scope):
+            raise ValueError(
+                "Use patched_paths only on the first new choices for this input"
+            )
+        self.patches.check(paths, scope, count)
 
     def _only_new_choices(self):
         if not (

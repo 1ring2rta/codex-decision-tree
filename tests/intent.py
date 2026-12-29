@@ -1,12 +1,14 @@
 """Check evidence, scopes, turn boundaries and atomic board writes without a model."""
 
 from contextlib import closing
+from itertools import combinations
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from uuid import uuid4
 
@@ -930,24 +932,53 @@ class Intent(unittest.TestCase):
         )
         self.assertEqual(shape["retire_nodes"]["maxItems"], 8)
         self.assertTrue(shape["retire_nodes"]["uniqueItems"])
-        self.assertIn(
-            dict(required=["id", "revision", "nodes", "retire_nodes"], maxProperties=4),
-            properties["intents"]["items"]["anyOf"],
-        )
         self.assertEqual(shape["source"]["enum"], ["history"])
         self.assertEqual(shape["quote"]["maxLength"], 240)
         self.assertEqual(shape["release_quote"]["maxLength"], 240)
-        for suffix in ([], ["nodes"]):
-            fields = ["id", "revision", "retire", *suffix, "release_quote"]
-            self.assertIn(
-                dict(required=fields, maxProperties=len(fields)),
-                properties["intents"]["items"]["anyOf"],
-            )
         self.assertEqual(shape["nodes"]["maxItems"], 8)
-        self.assertIn(
-            dict(required=["id", "revision", "retire", "nodes"], maxProperties=4),
-            properties["intents"]["items"]["anyOf"],
+        self.assertFalse(properties["intents"]["items"]["additionalProperties"])
+
+    def test_local_evidence_checks_all_intent_field_combinations(self):
+        # The MCP declaration names the fields once. Check the full set
+        # of accepted forms against the validator used inside the write.
+        values = dict(
+            id=1,
+            revision=1,
+            quote=QUOTE,
+            nodes=[1],
+            project=True,
+            source="history",
+            retire=True,
+            retire_nodes=[2],
+            release_quote=SOURCE[1],
         )
+        historical = {QUOTE: SimpleNamespace(text=SOURCE[0], turn="previous")}
+        accepted = set()
+        for n in range(len(values) + 1):
+            for fields in combinations(values, n):
+                item = {k: values[k] for k in fields}
+                try:
+                    intent._evidence(
+                        item, self.board.rows, SOURCE, "now", 0, None, historical
+                    )
+                except ValueError:
+                    continue
+                accepted.add(frozenset(fields))
+        forms = (
+            "quote nodes",
+            "quote project",
+            "quote nodes source",
+            "quote project source",
+            "id revision quote nodes",
+            "id revision quote project",
+            "id revision nodes",
+            "id revision nodes retire_nodes",
+            "id revision retire",
+            "id revision retire nodes",
+            "id revision retire release_quote",
+            "id revision retire nodes release_quote",
+        )
+        self.assertEqual(accepted, {frozenset(keys.split()) for keys in forms})
 
 
 if __name__ == "__main__":
