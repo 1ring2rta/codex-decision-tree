@@ -41,6 +41,7 @@ Run `bin/codex-decision-tree` to start a new graph. To use the launcher from ano
 | Run `/decision D52` | Preview D52 alone. Choose **Edit an input** to change an earlier choice. Search long lists by ID or text. |
 | Run `/decision D52+D42` | Open two results together. If **Working** already shows this pair, `/decision` alone lets you **Edit a shared input**. |
 | Press Enter or click **Enter Connections** | Read the decision, why it was made and its impact. [Inputs appear on the left and results on the right](docs/guide.md#connections). Click a neighbor to center it. **Esc Map** takes you back. |
+| Choose **More actions → Ask once** | Ask why Codex chose this approach. The decision tool stays read-only and the answer stays with the card. |
 | Click **Zoom out** or choose **Enter → Zoom out** | Hover to inspect, click to select. Teal marks inputs and orange marks results. **Zoom in** restores cards. |
 | Press Esc in the graph | Return to chat and keep the preview for your next input. |
 | Click **↩ Working** or choose **Enter → More actions → Cancel preview** | Discard the preview and return to all current working branches. |

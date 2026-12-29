@@ -32,6 +32,24 @@ class DecisionIndex:
     project_version: str = ""
     # Citations rank results or their withdrawal notices already in scope.
     result_citations: Mapping[Ref, Sequence[Ref]] = field(default_factory=dict)
+    # A question can additionally depend on the recorded explanation of
+    # its target. That version covers the same path and the explanation.
+    answer_versions: Mapping[Ref, str] = field(default_factory=dict)
+
+    def matches_source(self, ref, expected):
+        return bool(expected) and (
+            self.path_versions.get(ref) == expected
+            or self.answer_versions.get(ref) == expected
+        )
+
+    def include_sources(self, into, sources, covered=()):
+        """Retain the stronger evidence when two replies share an owner."""
+        for ref, version in sources.items():
+            if version and version == self.path_versions.get(ref):
+                if ref not in covered:
+                    into.setdefault(ref, version)
+            elif version and version == self.answer_versions.get(ref):
+                into[ref] = version
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +181,7 @@ def source_status(index, sources):
             return "superseded"
         elif ref not in index.path_versions:
             status = "unknown"
-        elif index.path_versions[ref] != expected:
+        elif not index.matches_source(ref, expected):
             return "superseded"
     return status
 
@@ -217,8 +235,7 @@ def answer_inputs(index, material, tip):
     for ref in material_order(material, (tip,), {owner}):
         sources = material[ref].sources
         if sources and not sources_changed(index, sources):
-            inputs.update(sources)
-    inputs.pop(owner, None)
+            index.include_sources(inputs, sources, (owner,))
     return inputs
 
 
@@ -1454,16 +1471,11 @@ def select_context(
             elif reply.recoverable:
                 recall[reply.ref] = tuple(targets)
             if reply.evidence and reply.path_versioned:
-                extra = {
-                    n: version
-                    for inputs in reply.evidence.values()
-                    for n, version in inputs.items()
-                    if n not in selected
-                    and version
-                    and index.path_versions.get(n) == version
-                }
+                extra = {}
+                for inputs in reply.evidence.values():
+                    index.include_sources(extra, inputs, selected)
                 if extra and reply.ref in visible:
-                    reply_inputs.update(extra)
+                    index.include_sources(reply_inputs, extra)
                 elif extra and reply.recoverable:
                     recall_inputs[reply.ref] = extra
         elif (
@@ -1473,13 +1485,7 @@ def select_context(
             and reply.ref in visible
         ):
             for sources in (reply.owners, *reply.evidence.values()):
-                for owner, version in sources.items():
-                    if (
-                        owner not in selected
-                        and version
-                        and index.path_versions.get(owner) == version
-                    ):
-                        reply_inputs[owner] = version
+                index.include_sources(reply_inputs, sources, selected)
     status = {
         n: state
         for n, state in index.result_status.items()

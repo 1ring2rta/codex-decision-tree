@@ -120,7 +120,10 @@ def card_summary(view, node, body, cols, height, *, heading="", color=TEAL, work
         room = height - len(out) - (len(fields) - i - 1)
         if not i and not out and heading:
             name = heading
-            text = f"{label(node)}   {text}"
+            # The center ID is already above the actions. A neighbor
+            # still needs its own ID in a three-line preview.
+            if node != view.node:
+                text = f"{label(node)}   {text}"
         suffix = work if not out else ""
         space = width - len(suffix)
         for s in excerpt(preview(plain(text), space, room), space, room):
@@ -252,16 +255,22 @@ class Neighborhood:
 
     def render(self, view, menu, height, cols, work):
         self.hits.clear()
+        self.footer_note = ""
         active = self.hover or self.current
         self.page = max(1, height - 6)
         head = []
         # Leave the numbered rows, action hint and each connection type
         # reachable. Narrow layouts also need a strip for each direction.
         groups = sum(map(len, self.lanes.values())) if cols < 66 else 0
-        reserve = max(
-            len(menu.picker.rows) + 2 + groups, 2 * max(map(len, self.lanes.values()))
-        )
+        lanes = 2 * max(map(len, self.lanes.values()))
+        reserve = max(len(menu.picker.rows) + 2 + groups, lanes)
         available = height - reserve
+        if available == 2 and cols >= 66 and reserve > lanes:
+            # At 80 × 24, use the divider and action hint for Why and
+            # Impact. Keep every action and move its hint beside the keys.
+            available += 1
+            if not active:
+                self.footer_note = menu.picker.rows[menu.picker.index][2]
         if available >= 3 and cols >= 40:
             separate = available >= 5
             available -= int(separate)

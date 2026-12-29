@@ -1357,6 +1357,9 @@ class Project:
             if local.side:
                 verb, enter = "Open", ENTER
             hint = self.hints(width, "←→↑↓ Choose", verb, "Map")
+            if local.footer_note:
+                note = fit(local.footer_note, width - cell_width(hint) - 4, pad=False)
+                hint = pair(hint, note + "  ", width)
         else:
             body = []
             if height >= 6 and not self.menu.parent:

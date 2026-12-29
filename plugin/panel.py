@@ -967,7 +967,7 @@ class Panel:
         start = max(0, caret - room + 1)
         if self.project and not self.text:
             prompt = {
-                "Ask": "Ask a question or describe the next task…",
+                "Ask": "Ask about these choices without changing them…",
                 "Edit": "What should change?",
                 "Add": "Add a note or file path…",
                 "Trial": "Describe an alternative decision…",

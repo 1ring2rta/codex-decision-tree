@@ -632,7 +632,11 @@ In the [terminal test](../tests/review_path.py), four of five affected choices l
 
 For a note C02 attached to C01 under D04, selecting C02 brings in C02, C01 and the decisions starting at D04. Selecting D04 alone brings in neither note. Pass an optional mapping of IDs to `Material(owner, parent, sources, turn)` as `material` to `select_context`. Traversal stops at an owner boundary. A decision under review contributes only its status.
 
-**Ask once** records the path version of each decision used for the question. If any of those paths has changed, a new selection includes the question with `reply_status: "outdated"`. The original answer remains available locally. Earlier answers without saved versions carry `unverified`. Trials check inherited answers against the trial's own decisions.
+**Ask once** fills unused space with `codex_explanation` for the cards you asked about. Each entry contains the reason and impact Codex recorded. Explanations of prerequisites stay out unless you select those cards too. Main can read the selected cards with `decisions=[]` and `after_id=0`, then continue from `next_after_id`. The usual selection cursors cover prerequisites, notes and other active context. Pending choices expose their status.
+
+During the [question](../tests/ask_once.py), the decision tool accepts only those reads. The adapter binds this limit to the graph action and the matching turn. Typing an Ask heading in chat leaves the tool in its ordinary mode. A queued follow-up takes over when Codex delivers the matching user message. The interrupted question cannot claim that reply. This limit leaves native history and file permissions unchanged.
+
+Each new question records the path and explanation version of each selected owner. A change to either marks the answer with `reply_status: "outdated"` in the next selection. Main still gets the question. You can read the original answer locally. Older path-only receipts keep their original checks. Answers without saved versions carry `unverified`. Trials check inherited answers against the trial's own decisions.
 
 A follow-up inherits the sources of current answers along its selected path. Suppose the report and scoring cards jointly led to a session score, then a follow-up proposed the column name `session_score`. Switching to participant scoring invalidates both answers. Checking the score's version adds no extra notes or decisions to the report. A question asked after the change sees the old answer's status and does not inherit its obsolete sources.
 

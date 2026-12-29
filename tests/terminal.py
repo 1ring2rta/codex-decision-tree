@@ -587,7 +587,7 @@ def check_graph(thread):
     key("Escape")
     choose("More actions", "Ask once")
     wait_for("Ask · C01")
-    wait_for("Ask a question or describe the next task")
+    wait_for("Ask about these choices without changing them")
     send("What would change?")
     wait_for("Local response 15")
     assert "C02   DONE" in screen()

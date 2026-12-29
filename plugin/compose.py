@@ -64,6 +64,7 @@ from decision_index import cited_reports, graph_index, rule_index
 from graph import MAX_WORK, LiveParents, decision_parents, fingerprint, is_key, processed
 from patch_paths import PatchPages, TurnPatches
 from record_pages import OpenReviews, REVIEW_BYTES, listed_count
+import questions
 import reply_detail
 from reply_pages import REPLY_METADATA, ReplyPages
 from wording import mark_wording
@@ -235,7 +236,11 @@ class NativeRequest:
             return self.basis
         paths = self.basis.paths.copy()
         for turn, _ in plan.get("recalled", ()):
-            paths.update(recall_inputs.get(turn, {}))
+            for n, version in recall_inputs.get(turn, {}).items():
+                if n not in paths or questions.AnswerVersions.covers_explanation(
+                    version
+                ):
+                    paths[n] = version
         return replace(self.basis, paths=paths)
 
 
@@ -608,6 +613,10 @@ def frame_bytes(count):
     return len(f',"dependency_groups":[],"omitted_count":{count}') + REPLY_HEADER
 
 
+def context_budget(window):
+    return max(1024, min(16384, (window or 128000) // 12))
+
+
 def packet(
     rows,
     roots,
@@ -626,7 +635,7 @@ def packet(
     sizes=None,
 ):
     """Spend a bounded UTF-8 budget on actual choices before background material."""
-    budget = max(1024, min(16384, (window or 128000) // 12))
+    budget = context_budget(window)
     page_patches = files and files.has_active(selection, hidden)
     result = dict(work=[], choices=[])
     # Undoing a join can expose more roots than a user can pick by hand.
@@ -1785,7 +1794,14 @@ class Composer:
         )
 
     def input_basis(
-        self, inputs, reply_inputs=(), *, packet=None, pages=(), previous=None
+        self,
+        inputs,
+        reply_inputs=(),
+        *,
+        packet=None,
+        pages=(),
+        previous=None,
+        asking=False,
     ):
         """Keep just the effective roots and live answers on selected discussions."""
         index = self.decision_index()
@@ -1793,9 +1809,12 @@ class Composer:
         for n in inputs:
             owner = self.parts.root(n)
             if owner in index.path_versions:
-                paths[owner] = index.path_versions[owner]
+                if asking:
+                    paths[owner] = index.answer_versions[owner]
+                else:
+                    paths.setdefault(owner, index.path_versions[owner])
             if n < 0:
-                paths.update(answer_inputs(index, self.parts.links, n))
+                index.include_sources(paths, answer_inputs(index, self.parts.links, n))
         page = next(
             (p for p in pages if p.field == "decision_cursor" and p.review_id is None),
             None,
@@ -1825,7 +1844,7 @@ class Composer:
             return False
         index = self.decision_index()
         return (basis.project and basis.project != index.project_version) or any(
-            index.path_versions.get(n) != version for n, version in basis.paths.items()
+            not index.matches_source(n, version) for n, version in basis.paths.items()
         )
 
     def check_inputs(self, basis):
@@ -1844,9 +1863,14 @@ class Composer:
         ):
             return
         index = self.decision_index()
-        paths = {
-            n: index.path_versions[n] for n in basis.paths if n in index.path_versions
-        }
+        paths = {}
+        for n, version in basis.paths.items():
+            if n in index.path_versions:
+                paths[n] = (
+                    index.answer_versions[n]
+                    if questions.AnswerVersions.covers_explanation(version)
+                    else index.path_versions[n]
+                )
         self.basis = replace(
             basis,
             token=self.index_seq,
@@ -1927,6 +1951,7 @@ class Composer:
         auto_follow=True,
         assistant_turns=(),
         complete_window=False,
+        asking=False,
     ):
         if not self.board.enabled:
             return {}
@@ -1944,7 +1969,7 @@ class Composer:
             and len(self.last_assistant_turns) < MAX_ASSISTANT_TURNS
         )
         nodes = self.request_nodes()
-        key = self.request_state, nodes
+        key = self.request_state, nodes, asking
         if self.cache and self.cache.key == key:
             packet = self.cache.packet
             if not self.cache.projected:
@@ -2020,12 +2045,22 @@ class Composer:
             intent_scope=scope,
             get_distances=distances,
             review_path=self.review_path,
+            asking=asking,
         )
         pages = (
             ReplyPages.attach(self.board, projection, get_distances=distances)
             if assistant_turns is not None
             else None
         )
+        if asking:
+            questions.attach(
+                self.board.selection_rows,
+                map(self.parts.root, inputs),
+                projection.context,
+                context_budget(window),
+                recalled=projection.recalled,
+                reply_nodes=projection.reply_nodes,
+            )
         plan = projection.request()
         self.cache = NativeRequest(
             key,
@@ -2040,6 +2075,7 @@ class Composer:
                 packet=projection.context,
                 pages=self.native_pages,
                 previous=self.basis,
+                asking=asking,
             ),
         )
         return plan
@@ -2163,6 +2199,7 @@ class Composer:
         intent_scope=None,
         review_path=None,
         window=None,
+        asking=False,
     ):
         """Use the same bounded selection for submitted chat and explicit lookup."""
         if window is None:
@@ -2186,7 +2223,7 @@ class Composer:
             if not data:
                 return {}, ()
             refs = self.decision_index().project_intents
-        return data, Remainder.attach(
+        pages = Remainder.attach(
             self.board,
             data,
             refs,
@@ -2197,7 +2234,16 @@ class Composer:
             intent_scope=intent_scope,
             get_distances=distances,
             review_path=review_path,
+            asking=asking,
         )
+        if asking:
+            questions.attach(
+                self.board.selection_rows,
+                map(self.parts.root, nodes),
+                data,
+                context_budget(window),
+            )
+        return data, pages
 
     def read_open_reviews(self, args):
         """Recover the IDs delivered to this turn without changing the selection."""
@@ -2286,7 +2332,7 @@ class Composer:
             return self.read_work()
         return self.temporary_selection()
 
-    def temporary_selection(self, *, response=None, budget=REVIEW_BYTES):
+    def temporary_selection(self, *, response=None, budget=REVIEW_BYTES, asking=False):
         # A temporary question or review has no right to read or advance
         # the saved working position. It can still see its own selection.
         if not self.portable or self.portable.nodes != self.focus:
@@ -2311,6 +2357,7 @@ class Composer:
                 intent_scope=scope,
                 review_path=self.review_path,
                 window=window,
+                asking=asking,
             )
             if response is None:
                 break
@@ -2319,7 +2366,9 @@ class Composer:
                 break
         else:
             raise ValueError('Read the latest review with review_cursor="current".')
-        basis = self.input_basis(inputs, packet=data, pages=pages, previous=self.basis)
+        basis = self.input_basis(
+            inputs, packet=data, pages=pages, previous=self.basis, asking=asking
+        )
         if self.review_path:
             # Different envelopes can leave different amounts of space.
             # Both starting cursors still serve this selection. Credit a

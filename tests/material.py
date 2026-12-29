@@ -13,8 +13,10 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "plugin"), str(ROOT / "dist/deps")]
 from board import Board
-from compose import Composer, projected_bytes
+from compose import Composer, context_budget, projected_bytes
 from components import Components
+from context_pages import tool_bytes
+import questions
 
 
 def choice(text, *parents):
@@ -80,6 +82,125 @@ class MaterialTests(unittest.TestCase):
         self.assertNotIn("material", c.project("owner", 128000)["context"])
         c.use([])
         self.assertEqual(c.project("full", 128000), {})
+
+    def test_question_uses_spare_bytes_and_pages_only_the_selected_cards(self):
+        b, c = self.board, self.c
+        large = [
+            dict(
+                decision=f"Use policy {i}.",
+                reason="🧮" * 400,
+                impact='<>"\\' * 100,
+                depends_on=[1],
+                links=[3],
+            )
+            for i in range(8)
+        ]
+        b.record(dict(decisions=large))
+        selected = tuple(range(4, 12))
+        c.start("question", selected)
+        for window in (8192, 32000, 128000, 512000):
+            base = c.project("question", window)["context"]
+            with_details = c.project("question", window, asking=True)["context"]
+            self.assertLessEqual(projected_bytes(with_details), context_budget(window))
+            filtered = json.loads(json.dumps(with_details))
+            for entry in filtered["choices"]:
+                if details := entry.pop("codex_explanation", None):
+                    self.assertIn(int(entry["id"][1:]), selected)
+                    self.assertEqual(details["reason"], large[0]["reason"])
+                    self.assertEqual(details["impact"], large[0]["impact"])
+            self.assertEqual(filtered, base)
+            packet, _ = c.portable_selection(selected, window=window, asking=True)
+            self.assertLessEqual(projected_bytes(packet), context_budget(window))
+        self.assertIn("codex_explanation", with_details["choices"][0])
+        self.assertNotIn("codex_explanation", with_details["choices"][-1])
+        self.assertNotIn("codex_explanation", str(c.project("question", window)))
+        count = 0
+        records = []
+        after = 0
+        while True:
+            page = questions.records(b, reversed(selected), after)
+            count += 1
+            self.assertLessEqual(tool_bytes(page), 8192)
+            self.assertEqual(page["total"], 8)
+            records.extend(page["records"])
+            if "next_after_id" not in page:
+                break
+            self.assertGreater(page["next_after_id"], after)
+            after = page["next_after_id"]
+        self.assertGreater(count, 1)
+        self.assertEqual([r["id"] for r in records], list(selected))
+        for r in records:
+            self.assertNotIn("links", r)
+            self.assertEqual(r["codex_explanation"]["impact"], large[0]["impact"])
+
+    def test_questions_never_revive_withheld_explanations(self):
+        b = self.board
+        b.correct(b.rows[1], "Split by participant")
+        changed, pending = questions.records(b, [1, 2], 0)["records"]
+        self.assertEqual(changed["decision"], "Split by participant")
+        self.assertNotIn("codex_explanation", changed)
+        self.assertEqual(pending, dict(id=2, revision=2, status="needs_review"))
+        c = self.c
+        c.start("question", (1, 2))
+        for packet in (
+            c.project("question", 128000, asking=True)["context"],
+            c.portable_selection((1, 2), asking=True)[0],
+        ):
+            self.assertNotIn("codex_explanation", str(packet))
+            self.assertNotIn("Score every fold", str(packet))
+            self.assertNotIn("review_cursor", packet)
+            self.assertNotIn("recovery_cursor", packet)
+        b.toggle(False)
+        self.assertFalse(c.project("question", 128000, asking=True))
+
+    def test_explanation_revision_only_invalidates_answers_that_use_it(self):
+        b, c, parts = self.board, self.c, self.parts
+        index = c.decision_index()
+        old = index.path_versions
+
+        def ask(versions, text):
+            node = parts.add(2, b.rows[2], text, "sent", sources=versions)
+            parts.finish(node, "done", "Recorded " + text)
+            return node
+
+        legacy = ask({2: old[2]}, "legacy")
+        live = ask({2: index.answer_versions[2]}, "current")
+        other = ask({2: old[2], 3: index.answer_versions[3]}, "shared")
+        c.use([live])
+        plan = c.project("reply", 128000)
+        basis = c.cache.delivered_basis(plan)
+        c.reply = "Follow this rationale"
+        c.finish("reply", True)
+        b.record(dict(decisions=[dict(id=2, revision=1, key=True)]))
+        self.assertFalse(c.inputs_changed(basis))
+        # The upstream explanation was never selected. Leave it out of
+        # the proof even if that decision was a necessary input.
+        b.record(
+            dict(
+                decisions=[
+                    dict(choice("Split by session"), id=1, revision=1, reason="New")
+                ]
+            )
+        )
+        self.assertFalse(c.inputs_changed(basis))
+        b.record(
+            dict(
+                decisions=[
+                    dict(choice("Score every fold", 1), id=2, revision=2, impact="New")
+                ]
+            )
+        )
+        self.assertTrue(c.inputs_changed(basis))
+        self.assertEqual(old, c.decision_index().path_versions)
+        c = Composer(Board(self.home, self.thread))
+        c.use([live, legacy, other])
+        plan = c.project("again", 128000, 1)
+        self.assertEqual(plan["omit"], ["reply"])
+        self.assertNotIn("Follow this rationale", str(plan))
+        first, second, third = plan["context"]["material"]
+        self.assertEqual(first["reply_status"], "outdated")
+        self.assertEqual(second["reply"], "Recorded legacy")
+        self.assertEqual(third["reply"], "Recorded shared")
 
     def test_review_withholds_attached_text_then_keeps_only_the_question(self):
         b, c, p = self.board, self.c, self.parts

@@ -249,9 +249,10 @@ class Trials(unittest.TestCase):
         self.assertEqual(live["reply"], "Answer 3")
         self.assertEqual(c.parts.items[selected[0]]["answer"], "Answer 1")
 
-    def joint_answer(self, *, finish=True):
+    def joint_answer(self, *, finish=True, explained=False):
         b = self.board
-        versions = Composer(b).decision_index().path_versions
+        index = Composer(b).decision_index()
+        versions = index.answer_versions if explained else index.path_versions
         node = self.parts.add(
             3,
             b.rows[3],
@@ -263,6 +264,31 @@ class Trials(unittest.TestCase):
         if finish:
             self.parts.finish(node, "done", "Use the date.", turn="both")
         return node
+
+    def test_trial_checks_the_recorded_explanation_before_clipping_outside_rules(self):
+        self.quote("Sort by timestamp.", 4)
+        node = self.joint_answer(explained=True)
+        current = self.save(nodes=[node])
+        self.assertIn(
+            "Use the date.", str(Composer(self.attach(current)).project("x", 128000))
+        )
+        later = self.save(nodes=[node])
+        self.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        choice("Parser", 3),
+                        id=4,
+                        revision=1,
+                        reason="Timezone handling",
+                    )
+                ]
+            )
+        )
+        updated = Composer(self.attach(later)).project("y", 128000)["context"]
+        self.assertEqual(updated["material"][0]["reply_status"], "outdated")
+        self.assertNotIn("Use the date.", str(updated))
+        self.assertNotIn("Timezone handling", str(updated))
 
     def test_trial_and_full_fork_only_reconcile_their_own_sources(self):
         self.quote("Preserve this rule.", 3)

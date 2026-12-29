@@ -761,7 +761,7 @@ class Actions:
                     (
                         "ask",
                         "Ask once",
-                        "Save the reply here. Keep the current working position.",
+                        "Save the reply here. Decisions and working position stay put.",
                     )
                 )
                 if view.panel.composer.caption:

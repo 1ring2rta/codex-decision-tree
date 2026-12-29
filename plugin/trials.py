@@ -153,13 +153,24 @@ class Trial:
         # A clean trial inherits active rules only. Translate the verified
         # original evidence to the trial's own starting versions.
         local = graph_index(rows, inherited, tags)
-        return {
-            n: (version, local.path_versions[n])
-            for n, version in saved.path_versions.items()
-            if n not in saved.review
-            and n not in live.review
-            and live.path_versions.get(n) == version
-        }
+        versions = {}
+        for item in self.data["material"]:
+            for raw, expected in item.get("reply_meta", {}).get("sources", {}).items():
+                n = int(raw)
+                if (
+                    not expected
+                    or n in saved.review
+                    or n in live.review
+                    or not live.matches_source(n, expected)
+                    or not saved.matches_source(n, expected)
+                ):
+                    continue
+                versions[raw, expected] = (
+                    local.path_versions[n]
+                    if saved.path_versions[n] == expected
+                    else local.answer_versions[n]
+                )
+        return versions
 
     def material_at_launch(self, rows, selected, inherited):
         """Translate only verified answer sources to the trial's smaller scope."""
@@ -177,8 +188,7 @@ class Trial:
                 # original answer locally, even if the source is no longer live.
                 translated = {}
                 for raw, version in sources.items():
-                    pair = versions.get(int(raw))
-                    translated[raw] = pair[1] if pair and pair[0] == version else ""
+                    translated[raw] = versions.get((raw, version), "")
                 meta = dict(meta, sources=translated)
             yield dict(
                 item,

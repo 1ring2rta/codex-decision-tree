@@ -14,6 +14,7 @@ from context_selector import (
     ReplyIndex,
     Retirement,
     adjacent_relations,
+    answer_inputs,
     dependency_order,
     dependency_schedule,
     dependents,
@@ -1113,6 +1114,46 @@ class SelectionPolicy(unittest.TestCase):
         plan = select_context(DecisionIndex(parents, {}), [10000])
         self.assertEqual(plan.order, tuple(range(10000, -1, -1)))
         self.assertEqual(follow_work(parents, [0], [9999, 10000]), (9999, 10000))
+
+    def test_answer_versions_preserve_the_stronger_source_in_both_orders(self):
+        index = DecisionIndex(
+            {"report": (), "score": ()},
+            {"report": "1", "score": "2"},
+            path_versions={"report": "A", "score": "B"},
+            answer_versions={"report": "A1", "score": "B1"},
+        )
+        strong = {"report": "A1", "score": "B1"}
+        weak = {"report": "A", "score": "B"}
+        for a, b in ((strong, weak), (weak, strong)):
+            cards = {
+                "first": Material("report", "report", a),
+                "later": Material("report", "first", b),
+            }
+            self.assertEqual(answer_inputs(index, cards, "later"), strong)
+            replies = [
+                Reply(
+                    "joint",
+                    {"report": "A"},
+                    True,
+                    path_versioned=True,
+                    targets={"first": "report", "later": "report"},
+                    evidence={"first": a, "later": b},
+                )
+            ]
+            for visible in ((), ("joint",)):
+                result = select_context(
+                    index, ("later",), replies, material=cards, visible=visible
+                )
+                self.assertEqual(result.order, ("report",))
+                if visible:
+                    self.assertEqual(result.reply_inputs, strong)
+                else:
+                    self.assertEqual(result.recall_inputs, {"joint": strong})
+            updated = replace(index, answer_versions={"report": "A1", "score": "B2"})
+            result = select_context(updated, ("later",), replies, material=cards)
+            self.assertEqual(result.omit, {"joint": "superseded"})
+            self.assertEqual(len(result.outdated), 1)
+            self.assertEqual(answer_inputs(updated, cards, "later"), {"score": "B"})
 
     def test_combined_material_stays_on_the_selected_parent_paths(self):
         index = DecisionIndex(

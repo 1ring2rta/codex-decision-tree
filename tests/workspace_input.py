@@ -930,18 +930,48 @@ class Input(unittest.IsolatedAsyncioTestCase):
         b.native = True
         b.writer = Mock()
         b.writer.is_closing.return_value = False
-        b.ask(c.parts, 1, board.rows[1], "What changes?")
+        node = b.ask(c.parts, 1, board.rows[1], "What changes?")
         req = json.loads(b.writer.write.call_args.args[0])
         value = req["params"]["additionalContext"]["decision_event"]["value"]
         self.ack("ask", req=req["id"])
+        await self.native_request("ask")
         self.deliver("Someone else's question", turn="ask")
+        self.assertFalse(await self.native_request("ask"))
+        self.assertIn("error", await self.tool_call())
+        self.assertIn("error", await self.tool_call([dict(id=1, revision=1, key=True)]))
         self.complete("ask")
+        self.assertEqual(c.parts.items[node]["state"], "interrupted")
+        self.assertEqual(c.parts.items[node]["answer"], "")
         self.assertFalse(b.inputs)
         self.assertFalse(
             Composer(board).replaced_inputs(
                 [snapshot_tag("ask", "decision_event", value)]
             )
         )
+
+    async def test_a_missed_completion_does_not_freeze_the_next_turn(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.native = True
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        node = b.ask(c.parts, 1, board.rows[1], "Which chart?")
+        req = json.loads(b.writer.write.call_args.args[0])
+        self.ack("ask", req=req["id"])
+        self.deliver(req["params"]["input"][0]["text"], turn="ask")
+        await self.native_request("ask")
+        self.event("turn/started", thread="side", turn=dict(id="other"))
+        self.assertEqual((await self.tool_call())["total"], 1)
+        self.event("turn/started", turn=dict(id="later"))
+        plan = await self.native_request("later")
+        self.assertEqual(plan["context"]["work"], ["D02"])
+        self.assertNotIn("codex_explanation", str(plan))
+        self.assertEqual(c.parts.items[node]["state"], "interrupted")
+        self.assertIn("saved", await self.tool_call([dict(id=2, revision=1, key=True)]))
+        self.complete("ask")
+        self.assertEqual(c.parts.items[node]["answer"], "")
+        self.assertEqual(c.turn, "later")
+        self.complete("later")
 
     async def tool_call(self, decisions=(), *, thread=None, **extra):
         reader = asyncio.StreamReader()
@@ -1234,6 +1264,44 @@ class Input(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(accepted["saved"], [dict(id=3, revision=1)])
 
+    async def test_portable_discussion_own_edits_preserve_the_explanation_check(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tool_config = {"command": "/adapter"}
+        sources = {1: c.decision_index().answer_versions[1]}
+        node = c.parts.add(1, board.rows[1], "Why?", "running", sources=sources)
+        c.parts.finish(node, "done", "For consistency.")
+        c.use([node])
+        self.ui.project.act("cancel_preview")
+        self.submit("Update the rationale and prepare a chart.")
+        self.ack("main")
+        self.deliver("Update the rationale and prepare a chart.")
+        self.assertEqual(c.focus, (node,))
+        self.assertEqual(c.basis.paths, sources)
+        update = dict(
+            id=1,
+            revision=1,
+            decision="Keep all original labels",
+            reason="Longitudinal study",
+            impact="Effect",
+        )
+        self.assertIn("saved", await self.tool_call([update]))
+        # A change by Main can be acknowledged, even after an unrelated
+        # commit. A later edit by another client still needs fresh context.
+        self.change_rule(2)
+        self.assertIn(
+            "saved", await self.tool_call([dict(update, revision=2, reason="Audit")])
+        )
+        self.another_client().record(
+            dict(decisions=[dict(update, revision=3, reason="Pre-registration")])
+        )
+        chart = dict(decision="Plot all labels", reason="Compare", impact="Chart")
+        self.assertIn("Inputs changed", (await self.tool_call([chart]))["error"])
+        self.assertEqual(len(board.rows), 2)
+        self.complete()
+
     async def test_portable_question_reloads_only_its_own_inputs(self):
         self.fixture()
         b, c, board = self.b, self.ui.composer, self.ui.board
@@ -1251,10 +1319,91 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Inputs changed", conflict["error"])
         self.assertNotIn("work_cursor", conflict)
         self.assertEqual(conflict["decision_context"]["work"], ["D01"])
+        self.assertIn("codex_explanation", conflict["decision_context"]["choices"][0])
         self.assertNotIn("Private report rule.", str(conflict))
         self.assertEqual(c.work, (2,))
         self.assertIn("error", await self.tool_call(work_cursor="current"))
         self.assertFalse(c.created)
+
+    async def test_question_only_reads_its_owners_until_a_steer_arrives(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tool_config = {"command": "/adapter"}
+        self.change_rule(2, "Use different colors in the separate report.")
+        board.record(dict(decisions=[dict(id=1, revision=1, links=[2])]))
+        add = dict(decision="Create a table", reason="Density", impact="Layout")
+        for native in (False, True):
+            b.native = native
+            seq = board.seq
+            question = b.ask(c.parts, 1, board.rows[1], "What if we drop a label?")
+            message = json.loads(b.writer.write.call_args.args[0])
+            self.assertIn("error", await self.tool_call([add]))
+            self.ack("ask", req=message["id"])
+            self.deliver(message["params"]["input"][0]["text"], turn="ask")
+            if native:
+                await self.native_request("ask")
+            self.assertEqual((await self.tool_call())["total"], 1)
+            (info,) = (await self.tool_call(after_id=0))["records"]
+            self.assertEqual(info["id"], 1)
+            self.assertNotIn("links", info)
+            self.assertEqual((await self.tool_call(after_id=1))["records"], [])
+            self.assertIn("error", await self.tool_call(after_id=True))
+            for attempt in (
+                dict(decisions=[add]),
+                dict(decisions=[dict(id=1, revision=2, key=True)]),
+                dict(decisions=[dict(id=2, revision=1, review="keep")]),
+                dict(intents=[dict(quote="drop a label", project=True)]),
+                dict(after_intent_id=0),
+                dict(work_cursor="current"),
+                dict(branch_cursor="current"),
+                dict(review_cursor="current"),
+                dict(review_id=1),
+                dict(decision_cursor="unknown", intents=[{"id": 1}]),
+                dict(record_cursor="unknown"),
+                dict(workspace_repair=dict(id=1, revision=2)),
+            ):
+                result = await self.tool_call(**attempt)
+                self.assertIn("read-only", result["error"])
+                self.assertNotIn("different colors", str(result))
+            self.assertEqual((board.seq, c.work), (seq, (2,)))
+            self.ui.project.select(2)
+            self.submit("Switch to the report", req=12, steering="ask")
+            self.ack("ask", req=12, steering=True)
+            self.assertIn("read-only", (await self.tool_call([add]))["error"])
+            self.deliver("Switch to the report", turn="ask")
+            self.assertEqual(c.parts.items[question]["state"], "interrupted")
+            self.assertEqual(c.focus, (2,))
+            self.assertEqual((await self.tool_call(after_id=0))["total"], 2)
+            self.complete("ask")
+
+    async def test_unscoped_steer_continues_question_on_its_temporary_path(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.native = True
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        node = b.ask(c.parts, 1, board.rows[1], "Which labels?")
+        message = json.loads(b.writer.write.call_args.args[0])
+        self.ack("ask", req=message["id"])
+        self.deliver(message["params"]["input"][0]["text"], turn="ask")
+        first = await self.native_request("ask")
+        self.assertIn("codex_explanation", first["context"]["choices"][0])
+        with patch.object(self.ui.project, "prompt_selection", return_value=None):
+            self.submit("Now build it.", req=12, steering="ask")
+        self.assertIsNone(b.inputs[12].path)
+        self.ack("ask", req=12, steering=True)
+        self.deliver("Now build it.", turn="ask")
+        current = await self.native_request("ask")
+        self.assertEqual(current["context"]["work"], ["D01"])
+        self.assertNotIn("codex_explanation", str(current))
+        add = dict(decision="Create a table", reason="Density", impact="Layout")
+        self.assertIn("saved", await self.tool_call([add]))
+        self.complete("ask")
+        self.assertEqual(c.parts.items[node]["state"], "interrupted")
+        self.assertEqual(board.rows[3]["derived_from"], [1])
+        self.assertEqual(c.work, (2,))
 
     async def test_competing_move_does_not_retarget_a_conflict(self):
         board, c = self.portable_goal()

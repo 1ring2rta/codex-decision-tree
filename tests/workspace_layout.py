@@ -1838,7 +1838,7 @@ class WorkspaceLayout(unittest.TestCase):
             original = self.screen(30, 155)
             before = b.seq, self.composer.work, v.prompt_selection()
             ui.key(ENTER)
-            for height, width in ((30, 155), (18, 92), (22, 60), (13, 121)):
+            for height, width in ((30, 155), (18, 92), (22, 60), (13, 121), (12, 79)):
                 with self.subTest(overview=overview, height=height, width=width):
 
                     def show():
@@ -1989,6 +1989,9 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertNotIn("Connections", text.splitlines()[-1])
         self.assertIn("Fit a classifier.", title)
         self.assertIn("Working · D03 + D04", title)
+        self.assertIn("Why", text.splitlines()[1])
+        self.assertIn("Impact", text.splitlines()[2])
+        self.assertIn("Chat and /goal follow D02.", text.splitlines()[-1])
         self.assertIn("7. Explore project", text)
         self.assertIn("7. Explore project", self.screen(10, 79))
         self.assertIn("1/7", self.screen(9, 79))

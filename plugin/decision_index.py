@@ -12,6 +12,7 @@ from context_selector import (
     refresh_first,
 )
 from graph import LiveParents, decision_parents, fingerprint, unfinished_reviews
+from questions import AnswerVersions
 
 
 def rule_index(parents, intents):
@@ -122,6 +123,7 @@ def graph_index(
         versions=direct,
         review=review,
         path_versions=paths,
+        answer_versions=AnswerVersions(paths, rows),
         review_sources=sources,
         recoverable=recoverable or {},
         result_inputs=result_inputs,

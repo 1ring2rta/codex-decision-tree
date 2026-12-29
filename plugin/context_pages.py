@@ -884,6 +884,7 @@ class Remainder:
         intent_scope=None,
         get_distances=None,
         review_path=None,
+        asking=False,
     ):
         """Only outgoing packets get cursors. Browsing is side-effect free."""
         pages = []
@@ -941,7 +942,7 @@ class Remainder:
         if selection is not None:
             # Keep every pending marker on a joined report. Only this
             # edit can open previous wording or pending file groups.
-            reviewable = selection.review
+            reviewable = frozenset() if asking else selection.review
             if review_path and reviewable:
                 reviewable = reviewable.intersection(
                     review_path.pending(board, LiveParents(board.rows))
@@ -962,7 +963,7 @@ class Remainder:
             if pending:
                 # A pending path becomes visible only through review_cursor.
                 pages.append(pending)
-            if selection.recoverable:
+            if selection.recoverable and not asking:
                 blocks = tuple(
                     RecoveryBlock(ref, nodes[i : i + CANDIDATE_BLOCK], len(nodes))
                     for ref, nodes in selection.recoverable.items()

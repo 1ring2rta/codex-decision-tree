@@ -29,7 +29,7 @@ The main agent records a decision only when you left a choice open and another r
 Click a row or type its number. When the footer says **Enter Confirm**, press Enter to apply the change. Click a submenu heading or **Esc Back** to go back.
 
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
-- **More actions → Ask once** saves a question and reply under the card without changing the working position.
+- **More actions → Ask once** asks Main about the selected cards. The decision tool stays read-only and your working position stays put.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
 - **Edit an input** changes an earlier choice from a result. In a long list, type an ID or a few words to find it.
 - **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
@@ -176,7 +176,7 @@ Use **← →** to follow a path and **↑ ↓** to switch branches. At a shortc
 
 Press **Enter** on a card or a symbol. The space above the numbered actions shows **Decision**, **Why** and **Impact**. Previewing a neighbor updates that text in place. The actions still apply to the center card. On a narrow screen, move left or right to open one side at a time.
 
-When a card has no neighbors, the text and actions can sit side by side. Short panes keep the actions visible. For longer text or the full list of inputs to Main, choose **Explore project → View details**. With one card, choose **View details** directly.
+When a card has no neighbors, the text and actions can sit side by side. In a short pane with room for just three lines above the actions, each field gets one line and the action hint moves to the footer. An ellipsis marks a cut. For longer text or the full list of inputs to Main, choose **Explore project → View details**. With one card, choose **View details** directly.
 
 | On the left | On the right | What the connection means |
 | --- | --- | --- |
@@ -279,9 +279,11 @@ In the [four-card demo](workspace.svg), D03 depends on D01. D04 started from D01
 
 **More actions → Add a note** saves text locally. A file path stays plain text. **More actions → Ask once** saves one question and its reply without moving your work. Notes and discussions have C IDs. Decisions have D IDs.
 
+Suppose you see a threshold of 0.7. Ask “Why 0.7?” and Main can read the reason and impact Codex recorded for that card, even after compaction. The decision tool limits reads to the question's selection and rejects changes to decisions, reviews and saved instructions. Codex keeps its usual chat history and file permissions. If you send a new instruction mid-answer, the question stays unfinished once Main receives that instruction.
+
 Select a C card to include its decision and the notes or questions leading to it. A shared note appears once. **Material 2 in · 5 on request** means Main gets two complete cards and can [read the other five](context-selector.md#notes-and-discussions) in pages. Selecting the decision alone leaves those cards out of the selection.
 
-When the split changes, an answer about the old split may no longer apply. **Outdated replies** marks these cards. You can still read the original answer on the map. Main gets the question and its status.
+An answer can go stale even when the threshold stays at 0.7. For instance, Codex may revise the reason after the review team's capacity changes. **Outdated replies** marks these cards. You can still read the original answer on the map. Main gets the question and its status.
 
 In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. For replies shared between notes, the graph [checks every source before restoring an excerpt](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.
 
