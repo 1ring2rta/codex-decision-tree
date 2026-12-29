@@ -17,6 +17,11 @@ from wording import mark_wording
 
 INLINE_CANDIDATES = 32
 REVIEW_PAGE_BYTES = 4096
+SCOPE_CHANGE = (
+    "Keep the rule on its direct targets. To change scope, retire it with "
+    "the user's release_quote and add a separately quoted rule in the same batch."
+)
+_OUTER_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
 
 
 def _last_review(nodes, rows):
@@ -617,6 +622,22 @@ def check_targets(updates, rows, inspected):
                 )
 
 
+def _rule_words(text):
+    """Compare quotation boundaries only. Keep the exact evidence in storage."""
+    text = text.strip()
+    while len(text) > 1:
+        # Preserve an ellipsis or a dot used as a path, pattern or argument.
+        if (text[-1] == "。" and text[-2] != "。") or (
+            text[-1] == "." and not text[-2].isspace() and text[-2] not in "./\\*="
+        ):
+            text = text[:-1].rstrip()
+        elif _OUTER_QUOTES.get(text[0]) == text[-1]:
+            text = text[1:-1].strip()
+        else:
+            break
+    return text
+
+
 def _check_quote(quote, texts):
     if (
         not isinstance(quote, str)
@@ -914,19 +935,18 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, review):
                 f"Withdrawing I{number:02} requires release_quote from the current user message. "
                 "Quote the explicit withdrawal or retry without retiring this rule."
             )
-        if withdrawal.strip() == old_quote.strip():
+        if _rule_words(withdrawal) == _rule_words(old_quote):
             raise ValueError("Quote the withdrawal, not the previous rule")
     elif not any(c.isalnum() for c in quote):
         raise ValueError("Quote the replacement rule from the current user message")
+    if scopes and item.get("project"):
+        raise ValueError(SCOPE_CHANGE)
     if "retire" in item and "nodes" in item:
         _nodes(item["nodes"], rows)
     if "nodes" in item:
         targets = set(item["nodes"])
         if not targets.issubset(scopes):
-            raise ValueError(
-                "Use the quote's direct targets for partial changes. To replace its "
-                "entire scope, retire it and add the new quote in one batch."
-            )
+            raise ValueError(SCOPE_CHANGE)
         remaining = [n for n in scopes if n not in targets]
         if remaining:
             if quote == old_quote:
@@ -958,6 +978,36 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, review):
     )
 
 
+def _project_changes(db, cutoff, batch):
+    """Find node rules that must be released before their words go project-wide."""
+    # Repeating an existing project rule is a no-op, including on older maps
+    # with both scopes. The unique index covers the exact lookup.
+    proposals = {q for item, q, _, _ in batch if item.get("project")}
+    new = {
+        _rule_words(q)
+        for q in proposals
+        if not db.execute(
+            "SELECT 1 FROM intents WHERE cutoff=? AND quote=? AND nodes='[]'",
+            (cutoff, q),
+        ).fetchone()
+    }
+    if not new:
+        return set()
+    for item, quote, _, _ in batch:
+        if quote and item.get("nodes") and _rule_words(quote) in new:
+            raise ValueError("This quote has a node scope. " + SCOPE_CHANGE)
+    # One pass for all proposed project rules, only during a write. Check the
+    # original owners before a split or rewording could obscure their scope.
+    return {
+        ref
+        for ref, quote in db.execute(
+            "SELECT id,quote FROM intents WHERE cutoff=? AND quote IS NOT NULL AND nodes!='[]'",
+            (cutoff,),
+        )
+        if _rule_words(quote) in new
+    }
+
+
 def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None):
     """Trust only the turn and plain messages supplied by the active bridge."""
     if not isinstance(intents, list) or len(intents) > 8:
@@ -972,12 +1022,14 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
     ):
         raise ValueError("No current user message for intent attribution")
     create_table(db)
+    batch = [
+        (item, *_evidence(item, rows, texts, turn, cutoff, review, historical))
+        for item in intents
+    ]
+    required_releases = _project_changes(db, cutoff, batch)
     saved = []
     seen = set()
-    for item in intents:
-        quote, nodes, source_turn = _evidence(
-            item, rows, texts, turn, cutoff, review, historical
-        )
+    for item, quote, nodes, source_turn in batch:
         if "id" not in item:
             saved.append(_store(db, cutoff, quote, nodes, source_turn))
             continue
@@ -997,4 +1049,10 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
                 review=review,
             )
         )
+        # A partial withdrawal reports the remaining nodes, even when it
+        # reused an identical rule with a different ID.
+        if "release_quote" in item and "nodes" not in saved[-1]:
+            required_releases.discard(number)
+    if required_releases:
+        raise ValueError("This quote has a node scope. " + SCOPE_CHANGE)
     return saved

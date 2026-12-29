@@ -693,6 +693,26 @@ The new metric gets its own ID and source turn. The original keeps its ID, sourc
 
 For a partial withdrawal, name the affected nodes directly assigned to the rule. Omitting `nodes` withdraws the entire rule. Main can withdraw one rule and record a new one in the same transaction when the user explicitly requests both changes. The [branch test](../tests/branch_intent.py) follows a shared rule through chat, a graph edit, compaction and restart.
 
+### Changing a rule's scope
+
+Suppose I04 says “For validation only, report window-level F1.” Selecting the joined report lets Main see that rule. It still applies only to validation. An update to I04 can cover its current nodes or a subset. Copying the same words into a new project rule also fails while a node still owns them.
+
+To change the metric across the project, the user can write “Drop the validation-only scoring rule. Add window-level F1 as a secondary metric on every report.” Main can send both changes in one call.
+
+```json
+{
+  "decisions": [],
+  "intents": [
+    {"id": 4, "revision": 1, "retire": true, "release_quote": "Drop the validation-only scoring rule."},
+    {"project": true, "quote": "Add window-level F1 as a secondary metric on every report."}
+  ]
+}
+```
+
+The next validation request includes the withdrawal and the project rule. The test request receives the project rule alongside its own scoring instruction. If either write fails, the previous scopes stay in force.
+
+When checking for a copy or a rule quoted as its own withdrawal, the adapter ignores outer whitespace, paired quotation marks and a final period (`.` or `。`). It preserves case, internal punctuation and the original wording for storage, display and evidence. Main still interprets the user's meaning and the scope of new instructions.
+
 ### Withdrawing a requirement
 
 Suppose an early reply reports 341 excluded windows. Later the user sets a cutoff for both validation and audit. After the user drops the validation cutoff, the list of active validation rules looks just as it did before either instruction. Reusing the first count could give the wrong answer.

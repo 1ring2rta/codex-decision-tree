@@ -957,13 +957,17 @@ class Rewind(unittest.IsolatedAsyncioTestCase):
             turn="preserved",
             texts=(QUOTE,),
         )
+        release = "Drop the scoring rule."
         self.board.record(
             dict(
                 decisions=[],
-                intents=[dict(id=1, revision=1, quote=LOCAL, project=True)],
+                intents=[
+                    dict(id=1, revision=1, retire=True, release_quote=release),
+                    dict(quote=LOCAL, project=True),
+                ],
             ),
             turn="edited",
-            texts=(LOCAL,),
+            texts=(release + " " + LOCAL,),
         )
         self.serve(self.page("later", cursor="older"), self.page("edited", "preserved"))
         await self.fork(beforeTurnId="edited")
@@ -974,16 +978,18 @@ class Rewind(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ui.parts.items[ask]["state"], "reverted")
         self.assertEqual(self.ui.parts.items[note]["text"], "Local note")
         self.assertEqual(self.b.composer.work, (1,))
+        fork = Board(self.home, child)
         self.assertEqual(
-            Board(self.home, child).intents[1],
-            dict(id=1, revision=3, quote=QUOTE, nodes=[1]),
+            fork.intents, {1: dict(id=1, revision=3, quote=QUOTE, nodes=[1])}
         )
+        self.assertFalse(fork.intent_releases)
         self.b.select(self.thread)
         self.assertEqual(self.available(), {"preserved", "edited", "later"})
         self.assertEqual(self.ui.parts.items[ask]["state"], "done")
         self.assertEqual(
-            self.b.board.intents[1], dict(id=1, revision=2, quote=LOCAL, project=True)
+            self.b.board.intents, {2: dict(id=2, revision=1, quote=LOCAL, project=True)}
         )
+        self.assertEqual(self.b.board.intent_releases[1].quote, release)
 
     async def test_last_turn_is_inclusive_and_full_fork_needs_no_private_read(self):
         for args, expected in (

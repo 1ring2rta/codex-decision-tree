@@ -111,7 +111,7 @@ class Intent(unittest.TestCase):
         self.assertEqual(self.board.intents[1], dict(a, quote=QUOTE, nodes=[2]))
 
     def test_revise_retire_and_reject_stale_writes(self):
-        (old,) = self.save(SCOPED)
+        (old,) = self.save(dict(quote=QUOTE, project=True))
         (changed,) = self.save(
             dict(old, **PROJECT), turn="next", texts=("Now: Keep files local.",)
         )
@@ -318,7 +318,11 @@ class Intent(unittest.TestCase):
 
     def test_repeated_rewinds_across_retirement_replacement_fork_and_another_edit(self):
         (old,) = self.save(SCOPED)
-        self.save(dict(old, **PROJECT), turn="replace")
+        self.save(dict(old, quote=PROJECT["quote"], nodes=[1, 2]), turn="replace")
+        # Older writers could change a node rule into a project rule in place.
+        # Its pre-edit evidence must still work across a fork and both rewinds.
+        with self.board.write() as db:
+            db.execute("UPDATE intents SET nodes='[]' WHERE id=1")
         self.withdraw(
             dict(id=1, revision=2), "Withdraw the file rule.", turn="withdraw"
         )
@@ -359,7 +363,9 @@ class Intent(unittest.TestCase):
         self.assertFalse(self.board.intents)
         self.board.undo_clear()
         self.assertEqual(self.board.intents[1]["nodes"], [1, 2])
-        self.save(dict(id=1, revision=3, **PROJECT), turn="move")
+        self.save(
+            dict(id=1, revision=3, quote=PROJECT["quote"], nodes=[1, 2]), turn="move"
+        )
         self.board.revert_turns({"a", "move"})
         self.assertFalse(self.board.intents)
         self.assertEqual(self.save(SCOPED, turn="new"), [dict(id=2, revision=1)])
@@ -367,11 +373,10 @@ class Intent(unittest.TestCase):
     def test_unsuccessful_and_repeated_writes_do_not_supersede_the_original_rule(self):
         (old,) = self.save(SCOPED)
         self.save(dict(old, **SCOPED), turn="repeat")
+        replacement = dict(old, quote=PROJECT["quote"], nodes=[1, 2])
         with self.assertRaises(ValueError):
-            self.save(
-                dict(old, **PROJECT), dict(quote="Missing", project=True), turn="failed"
-            )
-        self.save(dict(old, **PROJECT), turn="real")
+            self.save(replacement, dict(quote="Missing", project=True), turn="failed")
+        self.save(replacement, turn="real")
         self.board.revert_turns({"repeat", "failed"})
         self.assertEqual(self.board.intents[1]["quote"], PROJECT["quote"])
         self.board.revert_turns({"real"})
@@ -390,6 +395,192 @@ class Intent(unittest.TestCase):
         self.save(release, SCOPED, texts=(*SOURCE, drop))
         self.assertEqual(list(self.board.intents), [2])
         self.assertEqual(self.board.intents[2]["nodes"], [1, 2])
+
+    def test_scoped_quote_cannot_be_promoted_by_reusing_or_omitting_an_id(self):
+        rule = dict(quote=QUOTE, nodes=[1])
+        original, other = self.save(rule, PROJECT)
+        broad = dict(quote=QUOTE, project=True)
+        before = self.read()
+        version = self.board.intent_version
+        for edits in (
+            [dict(original, **PROJECT)],
+            [dict(original, **broad)],
+            [dict(original, **SCOPED)],
+            [broad],
+            [dict(other, **broad)],
+            [dict(original, quote="New wording", nodes=[1]), broad],
+        ):
+            with (
+                self.subTest(edits=edits),
+                self.assertRaisesRegex(ValueError, "direct targets"),
+            ):
+                self.board.record(
+                    dict(
+                        decisions=[dict(CHOICE, decision="Change the report")],
+                        intents=edits,
+                    ),
+                    turn="promote",
+                    texts=(*SOURCE, "New wording"),
+                )
+        self.assertEqual(self.read(), before)
+        self.assertEqual(self.board.intent_version, version)
+        fresh = Board(self.home, self.board.thread)
+        self.assertEqual(list(fresh.rows), [1, 2])
+        self.assertEqual(fresh.intents, self.board.intents)
+        self.assertFalse(fresh.intent_releases)
+
+        # A new instruction on another explicit node keeps its own source.
+        extra = dict(quote=QUOTE, nodes=[2])
+        (second,) = self.save(extra, turn="second")
+        self.assertEqual(self.board.intents[second["id"]], dict(second, **extra))
+        self.assertEqual(self.board.intents[1], dict(original, **rule))
+
+    def test_project_conversion_checks_all_owners_in_either_order(self):
+        old, other = self.save(SCOPED, dict(quote=QUOTE, nodes=[2]))
+        drop = "Remove the report rules."
+        message = (f"{drop} Apply this to the project. {QUOTE}",)
+        project = dict(quote=QUOTE, project=True)
+        first = dict(old, retire=True, release_quote=drop)
+        last = dict(other, retire=True, release_quote=drop)
+        for group in (
+            [first, project],
+            [project, first],
+            [last, project, dict(first, nodes=[1])],
+        ):
+            with (
+                self.subTest(group=group),
+                self.assertRaisesRegex(ValueError, "node scope"),
+            ):
+                self.save(*group, turn="partial", texts=message)
+        self.assertFalse(self.board.intent_releases)
+        self.assertEqual(set(self.board.intents), {1, 2})
+        refs = self.save(project, first, last, turn="all", texts=message)
+        self.assertEqual(
+            refs,
+            [dict(id=3, revision=1), dict(id=1, revision=2), dict(id=2, revision=2)],
+        )
+        fresh = Board(self.home, self.board.thread)
+        self.assertEqual(fresh.intents, {3: dict(refs[0], **project)})
+        self.assertEqual(set(fresh.intent_releases), {1, 2})
+        fresh.revert_turns({"all"})
+        self.assertEqual(set(fresh.intents), {1, 2})
+        self.assertEqual(fresh.intents[1]["nodes"], [1, 2])
+        self.assertEqual(fresh.intents[2]["nodes"], [2])
+        self.assertFalse(fresh.intent_releases)
+
+    def test_first_map_and_partial_release_cannot_duplicate_a_node_rule_globally(self):
+        project = dict(quote=QUOTE, project=True)
+        for group in ([project, SCOPED], [SCOPED, project]):
+            with (
+                self.subTest(group=group),
+                self.assertRaisesRegex(ValueError, "node scope"),
+            ):
+                self.save(*group)
+        self.assertFalse(self.board.intents)
+        (original,) = self.save(SCOPED)
+        drop = "Remove it from D01."
+        with self.assertRaisesRegex(ValueError, "node scope"):
+            self.save(
+                dict(original, retire=True, nodes=[1], release_quote=drop),
+                project,
+                turn="partial",
+                texts=(drop, QUOTE),
+            )
+        self.assertFalse(self.board.intent_releases)
+        self.assertEqual(self.board.intents[1]["nodes"], [1, 2])
+        self.board.clear(self.board.seq)
+        self.save(project, turn="new-map")
+        self.assertTrue(next(iter(self.board.intents.values()))["project"])
+
+    def test_existing_project_copy_is_idempotent_even_with_a_matching_node_rule(self):
+        project = dict(quote=QUOTE, project=True)
+        (global_ref,) = self.save(project)
+        self.save(SCOPED, turn="local")
+        version = self.board.intent_version
+        self.assertEqual(self.save(project, turn="repeat"), [global_ref])
+        self.assertEqual(self.board.intent_version, version)
+
+    def test_quote_boundaries_cannot_expand_or_cancel_an_existing_rule(self):
+        original = "“Keep V1.2 labels.”"
+        (ref,) = self.save(dict(quote=original, nodes=[1]), texts=(original,))
+        for text in (
+            "Keep V1.2 labels.",
+            "Keep V1.2 labels",
+            " \tKeep V1.2 labels。 ",
+            "『Keep V1.2 labels』。",
+            "「‘Keep V1.2 labels’」",
+            '"Keep V1.2 labels."',
+            "'Keep V1.2 labels'.",
+        ):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, "node scope"):
+                    self.save(
+                        dict(quote=text, project=True), turn="other", texts=(text,)
+                    )
+                with self.assertRaisesRegex(ValueError, "previous rule"):
+                    self.withdraw(ref, text, turn="other")
+        self.assertEqual(self.board.intents, {1: dict(ref, quote=original, nodes=[1])})
+        self.assertFalse(self.board.intent_releases)
+
+        # The comparison must never be used for evidence or display.
+        drop = "Retire the validation restriction."
+        replacement = "Keep V1.2 labels"
+        self.save(
+            dict(ref, retire=True, release_quote=drop),
+            dict(quote=replacement, project=True),
+            texts=(drop + " All reports. " + replacement,),
+            turn="change",
+        )
+        self.assertEqual(self.board.intents[2]["quote"], replacement)
+        self.board.revert_turns({"change"})
+        self.assertEqual(self.board.intents[1]["quote"], original)
+        self.assertFalse(self.board.intent_releases)
+
+    def test_scope_comparison_keeps_distinct_technical_requirements(self):
+        quote = "Use --mode V1.2"
+        self.save(dict(quote=quote, nodes=[1]), texts=(quote,))
+        others = [
+            "Use --mode v1.2",
+            "Use --mode V12",
+            "Use --mode V1.2+",
+            "Use --mode V1.2..",
+            "Use --mode V1.2 .",
+            "Use --mode V1.2?",
+            "Use --mode  V1.2",
+            "Use --mode “V1.2”",
+        ]
+        for text in others:
+            with self.subTest(text=text):
+                (ref,) = self.save(dict(quote=text, project=True), texts=(text,))
+                self.assertEqual(self.board.intents[ref["id"]]["quote"], text)
+        with self.assertRaisesRegex(ValueError, "exact consecutive"):
+            self.save(dict(quote=quote + ".", project=True), texts=(quote,))
+
+    def test_project_check_uses_original_scopes_once_and_only_on_new_project_words(
+        self,
+    ):
+        self.save(SCOPED, PROJECT)
+        reads = []
+        with self.board.write() as db:
+            db.set_trace_callback(reads.append)
+
+            def save(*items):
+                return intent.save(
+                    db,
+                    self.board.cutoff,
+                    self.board.rows,
+                    list(items),
+                    turn="batch",
+                    texts=(*SOURCE, "Use A", "Use B"),
+                )
+
+            def scans():
+                return sum("nodes!='[]'" in query for query in reads)
+
+            save(SCOPED, PROJECT)
+            self.assertEqual(scans(), 0)
+            save(dict(project=True, quote="Use A"), dict(project=True, quote="Use B"))
+            self.assertEqual(scans(), 1)
 
     def test_narrowing_after_a_full_revision_keeps_the_latest_text_version(self):
         self.board.record(dict(decisions=[dict(CHOICE, decision="Build a preview")]))

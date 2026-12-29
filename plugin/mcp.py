@@ -19,7 +19,11 @@ INTENT = {
         "maxItems": 8,
         "uniqueItems": True,
     },
-    "project": {"type": "boolean", "enum": [True]},
+    "project": {
+        "type": "boolean",
+        "enum": [True],
+        "description": "Only for an explicit project rule. To switch between nodes and project, retire the old rule with release_quote and add the new quote in one batch.",
+    },
     "source": {
         "type": "string",
         "enum": ["history"],

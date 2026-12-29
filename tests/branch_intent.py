@@ -22,6 +22,10 @@ EDIT = SUGGESTION + " " + RELEASE
 UPDATED = "Show validation highlights"
 APPEND = " Check both reports again."
 REPLAY = "Edit D01\n" + EDIT + APPEND
+REPEAT = "Keep the existing scoring rule. " + VALIDATION
+DROP = "Drop the validation-only scoring rule."
+GLOBAL = "Add window-level F1 as a secondary metric on every report."
+EXPAND = DROP + " " + GLOBAL
 RESPONSES = {
     SETUP: dict(
         decisions=[
@@ -52,6 +56,16 @@ RESPONSES = {
     ),
     REPLAY: dict(decisions=[], intents=[dict(quote=SUGGESTION, project=True)]),
     SUGGESTION: dict(decisions=[], intents=[dict(quote=SUGGESTION, project=True)]),
+    REPEAT: dict(
+        decisions=[], intents=[dict(id=4, revision=1, quote=VALIDATION, project=True)]
+    ),
+    EXPAND: dict(
+        decisions=[],
+        intents=[
+            dict(id=4, revision=1, retire=True, release_quote=DROP),
+            dict(quote=GLOBAL, project=True),
+        ],
+    ),
 }
 
 
@@ -59,9 +73,16 @@ class Provider(IntentProvider):
     def arguments(self, request):
         last = request["input"][-1]
         if last.get("type") in ("function_call_output", "custom_tool_call_output"):
-            if messages(request, "user")[-1] == REPLAY:
-                return None
+            prompt = messages(request, "user")[-1]
             error = tui.record_result(request).get("error", "")
+            if prompt == REPEAT:
+                if "direct targets" in error and "node scope" not in error:
+                    return dict(
+                        decisions=[], intents=[dict(quote=VALIDATION, project=True)]
+                    )
+                return None
+            if prompt == REPLAY:
+                return None
             edit = RESPONSES["Edit D01\n" + EDIT]
             if "exact consecutive" in error:
                 # Appending text to a suggestion is no proof of withdrawal.
@@ -112,6 +133,35 @@ def replay_edit():
     scopes(turn("Inspect both reports again.", "D03"), restored)
     turn(SUGGESTION, "D03")
     scopes(turn("Confirm the report rules.", "D03"), {**restored, SUGGESTION: None})
+
+
+def check_project_scope():
+    select("Home")
+    count = len(tui.requests)
+    tui.send(REPEAT)
+    tui.wait_for(f"Local response {count + 3}")
+    assert "direct targets" in tui.record_result(tui.requests[count + 1])["error"]
+    assert "node scope" in tui.record_result()["error"]
+    select("Home", "Down")
+    test = {SCORE: ["D02"], INTERVALS: ["D01", "D02"], SUGGESTION: None}
+    scopes(turn("Verify test scoring.", "D02"), test)
+
+    select("Home")
+    turn(EXPAND, "D01")
+    assert tui.record_result()["saved_intents"] == [
+        dict(id=4, revision=2),
+        dict(id=6, revision=1),
+    ]
+    select("Home", "Down")
+    request = turn("Read the new test metrics.", "D02")
+    scopes(request, {**test, GLOBAL: None})
+    assert "released_intent" not in context(request)
+    select("Home")
+    validation = turn("Read the new validation metrics.", "D01")
+    scopes(validation, {INTERVALS: ["D01", "D02"], SUGGESTION: None, GLOBAL: None})
+    assert context(validation)["released_intent"] == dict(
+        id="I04", nodes=["D01"], release_quote=DROP
+    )
 
 
 def branch_intent():
@@ -237,6 +287,7 @@ def branch_intent():
         assert not rows[3].get("needs_review")
         assert set(rows) == {1, 2, 3}
     replay_edit()
+    check_project_scope()
     tui.check_exit()
     print(
         "PASS  branch-specific replacement and release, joined context, evidence, compaction, resume and replay"
