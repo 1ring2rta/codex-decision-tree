@@ -1386,14 +1386,21 @@ class Composer:
             self._follow_parents(), work or new, new, keep_unrelated=keep_unrelated
         )
 
+    def first_work(self):
+        """An ordinary prompt can create its own path before the first commit."""
+        return (
+            not self.focus
+            and not self.full
+            and self.received_prompt
+            and bool(self.created)
+            and self.follows_work()
+        )
+
     def model_nodes(self, nodes):
         """Use newly recorded prerequisites without moving the saved position."""
-        if (
-            not nodes
-            or not self.created
-            or not self.follows_work()
-            or nodes != self.focus
-        ):
+        if not nodes:
+            return self._tips(()) if self.first_work() else nodes
+        if not self.created or not self.follows_work() or nodes != self.focus:
             return nodes
         # The initiating card alone is provenance. Keep explicit joins and
         # choices being edited in scope for the rest of the user's request.
@@ -1933,7 +1940,8 @@ class Composer:
         # request. Never label its response with a version it did not see.
         previous = self.sources
         self.sources, self.targets = self.reply_scope(nodes, self.owned)
-        if not nodes:
+        inputs = self.model_nodes(nodes)
+        if not inputs:
             intent = self.project_only(window)
             self.native_pages = (
                 Remainder.attach(
@@ -1950,7 +1958,6 @@ class Composer:
                 key, request, basis=self.input_basis(()) if intent else None
             )
             return request
-        inputs = self.model_nodes(nodes)
         scope = self.review_owners(inputs)
         projection = self.plan(
             inputs,
@@ -2197,7 +2204,11 @@ class Composer:
 
     def read_work(self):
         """Show the current turn's work without consuming a preview or claiming a reply."""
-        if not self.turn or not self.follows_work() or not self.focus:
+        if (
+            not self.turn
+            or not self.follows_work()
+            or not (self.focus or self.first_work())
+        ):
             raise ValueError("No working selection is active for this turn")
         before = self.focus
         version = self.board.refresh(expected_nodes=before)
@@ -2205,7 +2216,8 @@ class Composer:
             version = self.board.refresh(expected_nodes=before)
         reviewing = self.review_changed()
         nodes = self.request_nodes()
-        if not nodes or not self.follows_work():
+        inputs = self.model_nodes(nodes)
+        if not inputs or not self.follows_work():
             raise ValueError("Working selection changed. Wait for the next turn.")
         if nodes != before or reviewing:
             # A transfer can change the saved review even if every current
@@ -2214,7 +2226,6 @@ class Composer:
         read = self.work_read
         current = read and read.nodes == nodes and read.version == version
         key = read.key if current else uuid4().hex
-        inputs = self.model_nodes(nodes)
         data, pages = self.portable_selection(inputs, read.pages if current else ())
         basis = self.input_basis(
             inputs,
@@ -2228,7 +2239,7 @@ class Composer:
 
     def retry_selection(self):
         """Refresh exactly the scope of a portable request after a rejected write."""
-        if self.follows_work() and self.focus:
+        if self.follows_work() and (self.focus or self.first_work()):
             return self.read_work()
         return self.temporary_selection()
 

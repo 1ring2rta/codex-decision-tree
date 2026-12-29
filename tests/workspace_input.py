@@ -1299,6 +1299,103 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c.work, (2,))
         self.assertEqual(self.ui.project.prompt_selection(), (1,))
 
+    async def start_empty_chat(self, *, native=False, full=False):
+        self.open()
+        self.b.native = native
+        self.b.writer = Mock()
+        self.b.writer.is_closing.return_value = False
+        self.b.tool_config = {"command": "/adapter"}
+        if full:
+            self.ui.composer.use([])
+        prompt = "Set up validation. Keep all labels."
+        self.submit(prompt)
+        self.ack("main")
+        self.deliver(prompt)
+        if native:
+            self.assertFalse((await self.native_request("main")).get("context"))
+        return self.ui.composer
+
+    async def first_turn_conflict(self, *, native):
+        c = await self.start_empty_chat(native=native)
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        second = dict(first, decision="Summarize each fold", depends_on=[1])
+        result = await self.tool_call(
+            [first, second], intents=[dict(quote="Keep all labels.", nodes=[1])]
+        )
+        self.assertNotIn("work_cursor", result)
+        if native:
+            self.assertNotIn("decision_context", result)
+            packet = (await self.native_request("main"))["context"]
+        else:
+            packet = result["decision_context"]
+        self.assertEqual(packet["work"], ["D02"])
+        self.assertEqual(packet["dependency_groups"], [["D01"], ["D02"]])
+        self.assertEqual(packet["user_intent"][0]["quote"], "Keep all labels.")
+        self.assertEqual(c.context_nodes, (2,))
+        self.assertFalse(Composer(c.board).work)
+
+        self.change_rule(1)
+        report = dict(first, decision="Report the mean", depends_on=[2])
+        stale = await self.tool_call([report, dict(first, decision="Add a chart")])
+        self.assertIn("Inputs changed", stale["error"])
+        self.assertEqual(len(c.board.rows), 2)
+        if native:
+            current = (await self.native_request("main"))["context"]
+            retry = {}
+        else:
+            current = stale["decision_context"]
+            self.assertIn("error", await self.tool_call([report]))
+            retry = dict(work_cursor=stale["work_cursor"])
+        self.assertEqual(len(current["user_intent"]), 2)
+        self.assertIn("saved", await self.tool_call([report], **retry))
+        self.assertNotIn("derived_from", c.board.rows[3])
+        self.assertFalse(Composer(c.board).work)
+        self.complete()
+        self.assertEqual(Composer(c.board).work, (3,))
+
+    async def test_native_first_request_protects_its_new_prerequisites(self):
+        await self.first_turn_conflict(native=True)
+
+    async def test_portable_first_receipt_protects_its_new_prerequisites(self):
+        await self.first_turn_conflict(native=False)
+
+    async def test_first_receipt_yields_to_full_conversation_in_another_client(self):
+        c = await self.start_empty_chat()
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        await self.tool_call([first])
+        key = (await self.tool_call(work_cursor="current"))["work_cursor"]
+        Composer(self.another_client()).use([])
+        new = dict(first, decision="Publish a report", depends_on=[1])
+        self.assertIn("error", await self.tool_call([new], work_cursor=key))
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
+        self.complete()
+        self.assertTrue(Composer(c.board).full)
+        self.assertEqual(len(c.board.rows), 1)
+
+    async def test_first_turn_keeps_parallel_tips_until_interrupted(self):
+        c = await self.start_empty_chat(native=True)
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        await self.tool_call([first, dict(first, decision="Check labels")])
+        await self.native_request("main")
+        self.assertEqual(c.context_nodes, (1, 2))
+        await self.tool_call([dict(first, decision="Check folds", depends_on=[1])])
+        packet = (await self.native_request("main"))["context"]
+        self.assertEqual(packet["work"], ["D02", "D03"])
+        self.assertFalse(Composer(c.board).work)
+        self.complete(status="interrupted")
+        self.assertFalse(Composer(c.board).work)
+        self.assertFalse(c.history(8).replies)
+
+    async def test_full_conversation_stays_unscoped_on_a_fresh_map(self):
+        c = await self.start_empty_chat(full=True)
+        first = dict(decision="Group by person", reason="Why", impact="New folds")
+        result = await self.tool_call([first])
+        self.assertNotIn("decision_context", result)
+        self.assertIn("error", await self.tool_call(work_cursor="current"))
+        self.assertFalse((await self.native_request("main")).get("context"))
+        self.complete()
+        self.assertTrue(Composer(c.board).full)
+
     async def test_native_next_request_uses_new_work_even_before_follow(self):
         board, c = self.portable_goal()
         self.b.native = True

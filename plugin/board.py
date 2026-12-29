@@ -855,6 +855,18 @@ class Board:
                     self.load(db)
                     self._data_version = version
                 if expected_nodes is not None:
+                    if expected_nodes == ():
+                        # The first turn can read its new choices before it
+                        # saves a position. An explicit full chat has a row,
+                        # even though its list of working cards is also empty.
+                        exists = db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='working'"
+                        ).fetchone()
+                        if exists and db.execute("SELECT 1 FROM working").fetchone():
+                            raise ValueError(
+                                "Working selection changed in another client"
+                            )
+                        return version, None
                     saved = db.execute("SELECT nodes FROM working").fetchone()
                     if not saved or tuple(json.loads(saved[0])) != expected_nodes:
                         raise ValueError("Working selection changed in another client")

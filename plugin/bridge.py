@@ -1277,10 +1277,9 @@ class Bridge:
             changed
             and "saved" in result
             and can_read_work
-            and c.portable
-            and c.focus
             and c.created
             and c.follows_work()
+            and ((c.portable and c.focus) or c.first_work())
         ):
             # The transaction already committed. A failed refresh must not
             # invite a retry of a successful write.

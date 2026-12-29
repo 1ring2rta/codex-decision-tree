@@ -836,7 +836,16 @@ Run the merge scenario again with `--rewind` to compare two histories. Both end 
 
 ### Six turns without touching the graph
 
-In the [interactive replay](https://1ring2rta.github.io/codex-decision-tree/#requests), the first four prompts concern a web export. The fifth asks for an independent log viewer. All four earlier replies still appear in the first request of turn five. After Main records the viewer as an independent choice, the first request of turn six contains all six user prompts in every mode. Stock Codex and portable mode retain all five prior replies. Native mode retains just the reply about the viewer.
+In the [interactive replay](https://1ring2rta.github.io/codex-decision-tree/#requests), the first four prompts concern a web export. The fifth asks for an independent log viewer. The request that carries this new prompt still includes all four export replies. Recording the viewer as D03 changes the very next request, before Codex answers.
+
+| Request | Graph selection | Earlier replies in native mode | Earlier replies in portable mode |
+| --- | --- | --- | --- |
+| Turn 1, after recording the export | D01 and the file order rule | None yet | None yet |
+| Turn 5, when the topic changes | D02, D01 and the file order rule | 1–4 | 1–4 |
+| Turn 5, after recording the viewer | D03 | None | 1–4 |
+| Turn 6, asking about viewer defaults | D03 | 5 | 1–5 |
+
+Each request still includes every user prompt so far. The file order rule drops out of the selected graph context on D03. The original message containing that rule remains in the conversation.
 
 The [test](../tests/plain_chat.py) uses a local scripted provider and a temporary project. It counts the first request of each turn and any follow-up after a decision write, excluding title generation. Three scripted writes produce nine requests instead of six in this example. Use `--quiet-map` with either graph configuration to leave every choice unrecorded. This control retains all five replies and takes six requests.
 
@@ -867,7 +876,9 @@ For the rest of a joint request the host passes `keep_unrelated=True` so that ev
 
 The function finds terminal groups among the new decisions by walking their explicit prerequisites. It keeps parallel tips in creation order and treats a cycle as one group. If new paths include some working decisions as prerequisites, the other parallel working decisions stay selected. If none do, the new tips replace the original working decisions. Selected notes and discussion cards remain attached. A work origin identifies where a new decision came from and adds no prerequisite of its own.
 
-On a fresh graph, the host seeds the first selection with that turn's own decisions. An explicit **Use full conversation** stores an empty selection and prevents this initial step, including after resume.
+On a fresh graph, the first ordinary prompt can create a selection within the turn. Native mode supplies it on the next model request. Portable mode includes it in the write receipt. If an input changes before the next write, Main must reassess that write against the new input. The [first-turn test](../tests/input_change.py) returns a score while Main is about to report it missing.
+
+The selection stays provisional until the turn succeeds. An interrupted turn leaves its saved decisions on the map without moving the working position. **Use full conversation** stores an explicit empty selection and prevents this initial step, including after resume.
 
 ## Graph preview
 

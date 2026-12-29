@@ -746,6 +746,12 @@ class ContextPreview:
             work = "Read-only"
         elif ui.composer and (saved := ui.composer.valid(ui.composer.work)):
             work = "Working · " + joined_names(saved, room - 10)
+        elif ui.composer and ui.composer.first_work():
+            # The first path can reach Main before it becomes a resume target.
+            work = "This turn"
+            current = ui.composer.valid(ui.composer.context_nodes)
+            if current and room >= 15:
+                work += " · " + joined_names(current, room - 12)
         if len(work) > room:
             work = ""
         available = width - len(title) - len(work) - 2

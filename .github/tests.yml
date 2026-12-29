@@ -108,6 +108,8 @@ jobs:
       - name: Exercise the graph and built-in Codex input
         run: |
           python3 tests/demo.py
+          python3 tests/plain_chat.py bin/codex-decision-tree --portable
+          python3 tests/plain_chat.py bin/codex-decision-tree --portable --quiet-map
           python3 tests/workspace.py bin/codex --portable
           python3 tests/steer.py bin/codex --portable
           python3 tests/workspace.py bin/codex --portable --enable code_mode_only

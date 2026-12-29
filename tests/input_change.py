@@ -5,7 +5,7 @@ import sys
 from unittest.mock import patch
 
 import terminal as tui
-from harness import IntentProvider, RECORDS, turn
+from harness import IntentProvider, turn
 from long_project import decision
 from reconnect import saved
 from return_result import assignment
@@ -30,12 +30,47 @@ SCRIPT = {
 }
 
 
+def fresh_context(request):
+    if tui.portable:
+        return tui.record_result(request)["decision_context"]
+    return tui.projection(request)
+
+
+def seed(thread, packet):
+    """Return evidence between two writes in the very first chat turn."""
+    choices = SCRIPT[SEED]["decisions"]
+
+    def submit(provider, request):
+        step = len(tui.requests)
+        if step == 0:
+            return dict(decisions=choices[:2])
+        if step == 1:
+            current = fresh_context(request)
+            assert current["work"] == ["D02"] and "agent_results" not in current
+            result = assignment(thread, "D02", "--attach", packet("D02"), text=SCORE)
+            assert result["status"] == "attached"
+            return dict(decisions=[decision("Omit the missing score", 2)])
+        if step == 2:
+            stale = tui.record_result(request)
+            assert "Inputs changed" in stale["error"] and "saved" not in stale
+            current = fresh_context(request)
+            assert current["work"] == ["D02"]
+            assert current["agent_results"][0]["text"] == SCORE
+            cursor = dict(work_cursor=stale["work_cursor"]) if tui.portable else {}
+            return dict(decisions=choices[2:], **cursor)
+        return None
+
+    with patch.object(IntentProvider, "arguments", submit):
+        tui.send(SEED)
+        tui.wait_for("Local response 4", 20)
+    assert fresh_context(tui.requests[-1])["work"] == ["D03", "D04"]
+    tui.wait_for("Working · D03 + D04")
+
+
 def run():
     tui.start()
     tui.send("/decisions on")
     graph()
-    turn(SEED)
-    tui.wait_for("Working · D03 + D04")
     (thread,) = (tui.home / "decisions").iterdir()
 
     def packet(node):
@@ -43,10 +78,7 @@ def run():
         path.write_text(json.dumps(assignment(thread, node, "--for", node)))
         return path
 
-    assert (
-        assignment(thread, "D02", "--attach", packet("D02"), text=SCORE)["status"]
-        == "attached"
-    )
+    seed(thread, packet)
     score, audit = packet("D02"), packet("D04")
     focus_graph("Home")
     tui.wait_for("┏◇ D01")
@@ -116,12 +148,12 @@ def run():
     assert not mentions_graph(tui.requests[-1]["tools"])
     tui.check_exit()
     print(
-        "PASS  stale batch rejected, new selection, independent write, resume and off"
+        "PASS  first-turn refresh, stale batch rejected, independent write, resume and off"
     )
 
 
 if __name__ == "__main__":
     if "--compose" not in sys.argv:
         raise SystemExit("Pass --compose for the native tool catalog.")
-    with patch.object(tui, "Provider", IntentProvider), patch.dict(RECORDS, SCRIPT):
+    with patch.object(tui, "Provider", IntentProvider):
         tui.run(run)

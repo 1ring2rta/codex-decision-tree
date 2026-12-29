@@ -260,7 +260,9 @@ While Codex is working, **Enter** sends a follow-up with the current preview. If
 
 **Working** shows where you can resume. **Context** can move ahead during a turn. Suppose you start on the cohort description at D03. Main records an overlap check at D05 that needs the validation split at D01. The next request can already use D05, D01 and the path to the split settings. Interrupt here and the saved position stays at D03. [Try it on the validation data](validation/README.md#before-the-first-patch).
 
-On an empty map, the first successful turn with recorded choices establishes a working position. Each successful turn follows new decisions from there. If D03 leads to parallel decisions D05 and D06, the heading changes to **Working · D05 + D06**. A new D07 that depends on both advances the selection to **D07**. If D07 depends only on D05, D06 stays selected alongside D07. The next request uses the updated position, including after resume.
+You can leave the graph alone from your first message. As soon as Main records a choice, the next request can use it and the rules along its path. **This turn** shows that first selection until the turn succeeds. [Compare the requests](context-selector.md#six-turns-without-touching-the-graph) before and after a change of topic.
+
+The working position moves when the turn succeeds. If D03 leads to parallel decisions D05 and D06, the heading changes to **Working · D05 + D06**. A new D07 that depends on both advances the selection to **D07**. If D07 depends only on D05, D06 stays selected alongside D07. The next request uses the updated position, including after resume.
 
 An interrupted turn, **Ask once**, an edit or a review cannot advance you to a new card. If a review retires a working card, you stay on the remaining ones. If all retire, the graph returns to their nearest live prerequisites, even when a restart splits the review across turns. An explicit selection made during a turn wins. Choose **More actions → Use full conversation** to leave the selection empty.
 

@@ -2492,6 +2492,24 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertIn(v.node, v.canvas.cards)
         self.assertEqual(self.composer.work, ())
 
+    def test_first_turn_shows_delivered_tips_before_the_position_is_saved(self):
+        c = self.composer
+        c.project("new", 128000)
+        c.received_prompt = True
+        first = dict(decision="Split by person", reason="Why", impact="Effect")
+        batch = [first, dict(first, decision="Audit folds", depends_on=[1])]
+        result = self.board.record(dict(decisions=batch))
+        c.changed({}, result["saved"])
+        self.assertNotIn("D02", self.screen(16, 83).splitlines()[0])
+        c.project("new", 128000)
+        for width in (37, 79, 148):
+            title = self.screen(18, width).splitlines()[0]
+            self.assertIn("This turn · D02", title)
+            self.assertNotIn("Working", title)
+        self.assertFalse(c.work)
+        c.finish("new", True)
+        self.assertIn("Working · D02", self.screen(18, 79).splitlines()[0])
+
     def test_empty_workspace_reserves_only_visible_rows(self):
         v, ui, b = self.view, self.ui, self.board
         height = v.context_preview.workspace_height

@@ -1,4 +1,4 @@
-"""Compare the first request of six chat turns without interacting with the graph."""
+"""Compare every request in six chat turns without interacting with the graph."""
 
 import json
 import sys
@@ -33,6 +33,53 @@ WRITES = {
 }
 
 
+def snapshot(request, turn, replies, *, after=False):
+    if after:
+        receipt = tui.record_result(request)
+        assert "saved" in receipt and "work_cursor" not in receipt
+        packet = (
+            receipt["decision_context"] if tui.portable else tui.projection(request)
+        )
+    elif RECORDS and turn > 1:
+        packet = context(request)
+    else:
+        assert not any(
+            item.get("name") == "decision_context" for item in request["input"]
+        )
+        assert not any(
+            msg.startswith("<external_decision_context>")
+            for msg in messages(request, "user")
+        )
+        packet = {}
+
+    # At each write the second request should already use the selection
+    # that the next ordinary turn will inherit.
+    stage = turn + int(after)
+    work = packet.get("work", [])
+    choices = [d["id"] for d in packet.get("choices", [])]
+    rules = [d["id"] for d in packet.get("user_intent", [])]
+    if RECORDS and stage > 1:
+        if stage < 4:
+            expected = ["D01"]
+        elif stage < 6:
+            expected = ["D02", "D01"]
+        else:
+            expected = ["D03"]
+        assert choices == expected and work == expected[:1]
+        assert rules == (["I01"] if stage < 6 else [])
+    users = messages(request, "user")
+    delivered = [i for i, text in enumerate(PROMPTS, 1) if text in users]
+    assert delivered == list(range(1, turn + 1))
+    previous = messages(request, "assistant")
+    visible = [n for n, text in replies.items() if text in previous]
+    scoped = RECORDS and not tui.portable and stage == 6
+    expected_replies = [n for n in replies if n == 5] if scoped else list(replies)
+    assert visible == expected_replies
+    return dict(
+        work=work, decisions=choices, rules=rules, assistant=visible, user=delivered
+    )
+
+
 def replay(*, tracking):
     tui.start()
     replies = {}
@@ -45,45 +92,17 @@ def replay(*, tracking):
         assert len(tui.requests) == count
         request = tui.requests[first]
         assert tui.active(request) == tracking
-        if write:
-            assert "saved" in tui.record_result()
-        packet = context(request) if RECORDS and turn > 1 else {}
-        work = packet.get("work", [])
-        choices = [d["id"] for d in packet.get("choices", [])]
-        rules = [d["id"] for d in packet.get("user_intent", [])]
-        if RECORDS and turn > 1:
-            if turn < 4:
-                expected = ["D01"]
-            elif turn < 6:
-                expected = ["D02", "D01"]
-            else:
-                expected = ["D03"]
-            assert choices == expected and work == expected[:1]
-            assert rules == (["I01"] if turn < 6 else [])
-        users = messages(request, "user")
-        delivered = [i for i, text in enumerate(PROMPTS, 1) if text in users]
-        assert delivered == list(range(1, turn + 1))
-        previous = messages(request, "assistant")
-        visible = [n for n, text in replies.items() if text in previous]
-        # The topic change is recorded *after* the fifth prompt arrives.
-        scoped = RECORDS and not tui.portable and turn == 6
-        assert visible == ([5] if scoped else list(replies))
-        replies[turn] = f"Local response {count}"
-        print(
-            json.dumps(
-                dict(
-                    turn=turn,
-                    prompt=prompt,
-                    work=work,
-                    decisions=choices,
-                    rules=rules,
-                    assistant=visible,
-                    user=delivered,
-                    model_requests=count - first,
-                    record_call=write,
-                )
-            )
+        row = dict(
+            turn=turn,
+            prompt=prompt,
+            **snapshot(request, turn, replies),
+            model_requests=count - first,
+            record_call=write,
         )
+        if write:
+            row["after_record"] = snapshot(tui.requests[-1], turn, replies, after=True)
+        replies[turn] = f"Local response {count}"
+        print(json.dumps(row))
     tui.check_exit()
 
 
