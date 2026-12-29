@@ -17,6 +17,7 @@ from compose import Composer, context_budget, projected_bytes
 from components import Components
 from context_pages import reply_cost, tool_bytes
 import questions
+import reconcile
 
 
 def choice(text, *parents):
@@ -304,6 +305,201 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(first["reply_status"], "outdated")
         self.assertEqual(second["reply"], "Recorded legacy")
         self.assertEqual(third["reply"], "Recorded shared")
+
+    def test_reask_rebuilds_only_the_original_targets_and_verified_extra_sources(self):
+        b, c, p = self.board, self.c, self.parts
+        tip = p.add(2, b.rows[2], "Local schema")
+        note = p.add(1, b.rows[1], "Sample names")
+        versions = c.decision_index().answer_versions
+        sources = {n: versions[n] for n in (2, 1, 3)}
+        ask = p.add(
+            tip, b.rows[2], "Which keys?", "sent", [(note, b.rows[1])], sources=sources
+        )
+        p.finish(ask, "done", "Use recordings", turn="first")
+
+        def plan():
+            return questions.reask_plan(p, c.decision_index(), ask)
+
+        self.assertIsNone(plan())
+        b.record(
+            dict(
+                decisions=[
+                    dict(choice("Prepare export"), id=3, revision=1, reason="CSV")
+                ]
+            )
+        )
+        found = plan()
+        self.assertEqual(found.original, (tip, note))
+        self.assertEqual(found.extra, (3,))
+        self.assertEqual(found.changed, (3,))
+        self.assertEqual(found.targets, (tip, note, 3))
+        self.assertEqual(found.text, "Which keys?")
+        self.assertEqual(p.items[ask]["also"], [note])
+        for unknown in (
+            {3: versions[3]},
+            {**sources, 1: ""},
+            {**sources, 4: "unknown"},
+        ):
+            p.finish(ask, "done", "Unknown", turn="first", sources=unknown)
+            self.assertIsNone(plan())
+        p.finish(ask, "done", "Use recordings", turn="first", sources=sources)
+        p.add(3, b.rows[3], "Independent")
+        self.assertEqual(plan(), found)
+        b.correct(b.rows[1], "Group by participant")
+        self.assertIsNone(plan())
+
+    def test_reask_never_silently_drops_targets_to_make_room(self):
+        b, c, p = self.board, self.c, self.parts
+        versions = c.decision_index().answer_versions
+        notes = [p.add(1, b.rows[1], f"Sample {i}") for i in range(8)]
+        ask = p.add(
+            notes[0],
+            b.rows[1],
+            "Join these?",
+            "sent",
+            [(n, b.rows[1]) for n in notes[1:]],
+            sources={1: versions[1], 3: versions[3]},
+        )
+        p.finish(ask, "done", "Combine", turn="first")
+        text = "Keep test samples separate."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=text, nodes=[3])]),
+            texts=(text,),
+            turn="new",
+        )
+        self.assertIsNone(questions.reask_plan(p, c.decision_index(), ask))
+
+    def test_only_the_live_answer_version_can_be_delivered(self):
+        b, c, p = self.board, self.c, self.parts
+        sources = {1: c.decision_index().answer_versions[1]}
+        node = p.add(1, b.rows[1], "Fold unit?", "sent", sources=sources)
+        c.start("first", (1,))
+        c.project("first", 128000, asking=True)
+        c.reply = "By record"
+        p.finish(node, "done", c.reply, turn="first")
+        c.finish("first", True, discussion=node)
+        text = "Use participants."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=text, nodes=[1])]),
+            texts=(text,),
+            turn="rule",
+        )
+        c.start("second", (1,))
+        c.project("second", 128000, asking=True)
+        c.reply = "By participant"
+        sources = {1: c.decision_index().answer_versions[1]}
+        self.assertTrue(
+            p.finish(
+                node, "done", c.reply, previous="first", turn="second", sources=sources
+            )
+        )
+        c.finish("second", True, discussion=node)
+        c.use([node])
+        visible = dict(assistant_turns=["first", "second"], complete_window=True)
+        plan = c.project("next", 128000, 0, **visible)
+        self.assertEqual(plan["omit"], ["first"])
+        self.assertEqual(plan["context"]["material"][0]["reply_turn"], "second")
+        self.assertNotIn("By record", str(plan))
+        cold = Composer(Board(self.home, self.thread))
+        compacted = cold.project("next", 128000, 1)
+        self.assertEqual(compacted["context"]["material"][0]["reply"], "By participant")
+        self.assertNotIn("By record", str(compacted))
+        cold.use([1])
+        self.assertEqual(
+            set(cold.project("parent", 128000, **visible)["omit"]), {"first", "second"}
+        )
+        b.revert_turns({"second", "rule"})
+        reopened = Composer(Board(self.home, self.thread))
+        reopened.use([node])
+        original = reopened.project("return", 128000, 1)
+        self.assertEqual(original["context"]["material"][0]["reply"], "By record")
+        self.assertNotIn("By participant", str(original))
+
+    def test_reask_versions_survive_compaction_fork_and_partial_rewind(self):
+        b, c, p = self.board, self.c, self.parts
+        versions = {1: c.decision_index().answer_versions[1]}
+        node = p.add(1, b.rows[1], "Split how?", "sent", sources=versions)
+        p.finish(node, "done", "By recording", turn="first")
+        tip = p.add(node, b.rows[1], "One row per fold")
+        c.use([tip])
+        quote = "Separate the participants."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=quote, nodes=[1])]),
+            texts=(quote,),
+            turn="rule",
+        )
+        new = {1: c.decision_index().answer_versions[1]}
+        self.assertTrue(
+            p.finish(
+                node,
+                "done",
+                "By participant",
+                previous="first",
+                turn="second",
+                sources=new,
+            )
+        )
+        self.assertFalse(
+            p.finish(
+                node, "done", "Too late", previous="first", turn="racing", sources=new
+            )
+        )
+        self.assertFalse(
+            p.finish(node, "done", "\033", previous="second", turn="empty", sources=new)
+        )
+        self.assertEqual(p.earlier_answers(node), ("By recording",))
+        self.assertEqual(p.items[node]["answer"], "By participant")
+        self.assertTrue(
+            p.finish(
+                node,
+                "done",
+                "By person\033",
+                previous="second",
+                turn="third",
+                sources=new,
+            )
+        )
+        self.assertEqual(p.earlier_answers(node), ("By participant", "By recording"))
+        restored = Composer(Board(self.home, self.thread))
+        plan = restored.project("restore", 128000, 1)
+        self.assertIn("By person", str(plan))
+        self.assertNotIn("By participant", str(plan))
+        self.assertNotIn("By recording", str(plan))
+        with closing(sqlite3.connect(b.db)) as db:
+            self.assertEqual(
+                reconcile.sources(db), {"rule", "first", "second", "third"}
+            )
+        fork = str(uuid4())
+        b.copy_to(fork, excluded={"second", "third"})
+        child = Composer(Board(self.home, fork))
+        self.assertEqual(child.parts.items[node]["answer"], "By recording")
+        material = child.project("fork", 128000)["context"]["material"]
+        self.assertEqual(material[1]["reply_status"], "outdated")
+        self.assertNotIn("reply", material[1])
+        b.revert_turns({"third"})
+        p.refresh()
+        self.assertEqual(p.items[node]["answer"], "By participant")
+        self.assertEqual(p.earlier_answers(node), ("By recording",))
+        self.assertEqual(p.links[node].turn, "second")
+        b.revert_turns({"second", "rule"})
+        p.refresh()
+        self.assertEqual(p.links[node].turn, "first")
+        self.assertEqual(p.earlier_answers(node), ())
+        plan = c.project("restored", 128000)["context"]
+        self.assertEqual(plan["material"][1]["reply"], "By recording")
+        b.revert_turns({"first"})
+        p.refresh()
+        self.assertEqual(p.items[node]["state"], "reverted")
+        self.assertFalse(
+            p.finish(
+                node,
+                "done",
+                "Too late",
+                previous="first",
+                turn="stale",
+                sources=versions,
+            )
+        )
 
     def test_review_withholds_attached_text_then_keeps_only_the_question(self):
         b, c, p = self.board, self.c, self.parts

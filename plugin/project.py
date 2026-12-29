@@ -46,6 +46,7 @@ from compose import MAX_WORK
 from context_selector import source_issue
 from neighbors import card_summary
 from preview import ContextPreview, column_pair, joined_names
+from questions import Reask
 
 from keys import LIST, TRANSCRIPT, PGUP, PGDN, Picker, scroll
 
@@ -875,6 +876,10 @@ class Project:
         row = self.board.rows[n]
         if isinstance(action, ReviewTarget):
             action.open(ui, at=n)
+        elif isinstance(action, Reask):
+            from impact import ReaskPage
+
+            ui.dialog = ReaskPage(self.parts, action)
         elif isinstance(
             action, (BranchTarget, BlockerTarget, InputTarget, OriginTarget)
         ):
@@ -1143,6 +1148,10 @@ class Project:
             lines.extend([("", ""), heading])
             for line in item["answer"].splitlines():
                 lines.extend((TEXT, s) for s in prose(line, width))
+        for answer in self.parts.earlier_answers(self.node):
+            lines.extend([("", ""), (DIM, "Earlier answer")])
+            for line in answer.splitlines():
+                lines.extend((DIM, s) for s in prose(line, width))
         return lines
 
     def detail(self, height, width):

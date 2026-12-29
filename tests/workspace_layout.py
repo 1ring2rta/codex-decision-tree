@@ -715,6 +715,81 @@ class WorkspaceLayout(unittest.TestCase):
                 self.assertIn(answer, text)
             v.key(ESC)
 
+    def test_reask_names_extra_inputs_before_sending_and_keeps_preview_on_cancel(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        index = c.decision_index()
+        part = c.parts.add(2, b.rows[2], "Fold summary")
+        node = c.parts.add(
+            part,
+            b.rows[2],
+            "How should I label this fold?",
+            "sent",
+            sources={2: index.answer_versions[2], 5: index.path_versions[5]},
+        )
+        c.parts.finish(node, "done", "Use the old labels", turn="first")
+        ui.focus = True
+        v.sync()
+        v.select(node)
+        ui.key(ENTER)
+        self.assertNotIn("Ask again", self.screen(12, 79))
+        ui.key(ESC)
+
+        def revise(revision, text):
+            b.record(
+                dict(
+                    decisions=[
+                        dict(
+                            id=5,
+                            revision=revision,
+                            decision=text,
+                            reason="Privacy",
+                            impact="Anonymize the key",
+                        )
+                    ]
+                )
+            )
+
+        revise(1, "Use subject IDs.")
+        v.sync()
+        v.picks[3] = None
+        ui.key(ENTER)
+        self.assertNotIn("Ask again", self.screen(12, 79))
+        ui.key(ESC)
+        v.picks.clear()
+        ui.key(ENTER)
+        self.assertIn("Ask again", self.screen(12, 79))
+        option = next(
+            i for i, row in enumerate(v.menu.picker.rows) if row[1] == "Ask again"
+        )
+        ui.key(option)
+        for height, width in ((12, 79), (7, 32), (22, 155)):
+            text = self.screen(height, width)
+            self.assertIn("Ask again", text)
+            self.assertIn("From      C01", text)
+            self.assertIn("Also use  D05", text)
+            self.assertIn("Changed   D05", text)
+            if height >= 12:
+                self.assertIn("Use subject IDs.", text)
+            self.assertNotIn("Use the old labels", text)
+            self.assertIn("Esc Cancel", text)
+        ui.key(ESC)
+        self.assertIsNone(ui.dialog)
+        self.assertEqual(v.prompt_selection(), (node,))
+        self.assertFalse(ui.bridge.writer)
+        self.assertEqual(c.work, (3, 4))
+        ui.key(ENTER)
+        ui.key(str(option + 1))
+        self.assertIsNotNone(ui.dialog)
+        revise(2, "Use visit IDs.")
+        with patch.object(ui.bridge, "writer") as writer:
+            writer.is_closing.return_value = False
+            ui.key(ENTER)
+            writer.write.assert_not_called()
+        self.assertIn("Inputs changed", self.screen(12, 79))
+        ui.key(ESC)
+        self.assertFalse(c.parts.earlier_answers(node))
+
     def test_open_discussion_updates_after_a_rule_changes_on_another_path(self):
         ui, v, b, c = self.ui, self.view, self.board, self.composer
         b.record(

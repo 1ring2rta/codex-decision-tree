@@ -4,7 +4,7 @@ from functools import lru_cache
 from itertools import islice
 
 from graph import Graph, LiveParents, tag
-from components import plain
+from components import label, plain
 from context_pages import RECORD_LIMIT, revision
 from keys import ENTER, ESC, scroll
 from panel import (
@@ -105,6 +105,47 @@ class Page:
             style + self.fit(pad + text, width, pad=not erase) + RESET
             for style, text in lines[-height:]
         ]
+
+
+class ReaskPage(Page):
+    """Confirm a one-shot scope without changing the stored working selection."""
+
+    def __init__(self, store, plan):
+        super().__init__("Ask again   " + label(plan.node))
+        self.store = store
+        self.plan = plan
+        self.changed = "Changed   " + " + ".join(map(label, plan.changed))
+        rows = store.board.selection_rows
+        self.choices = [(label(n), reference_text(rows.get(n))) for n in plan.changed]
+
+    def content(self, ui):
+        plan = self.plan
+        yield ACCENT, "From      " + " + ".join(map(label, plan.original))
+        if plan.extra:
+            yield ACCENT, "Also use  " + " + ".join(map(label, plan.extra))
+        yield REVIEW, self.changed
+        yield "", ""
+        yield BOLD, plan.text
+        yield "", ""
+        for name, choice in self.choices:
+            yield DIM, f"{name}   {choice}"
+        yield "", ""
+        yield DIM, f"Update {label(plan.node)} only. Earlier answers stay in View details."
+
+    def footer(self, ui, cols):
+        return "Enter Ask   Esc Cancel"
+
+    def key(self, ui, key):
+        if key in (ESC, "\x03"):
+            ui.dialog = None
+        elif key == ENTER:
+            ui.last_node = ui.bridge.reask(self.store, self.plan)
+            ui.dialog = None
+            ui.message = "Sent to Main"
+            if ui.workspace:
+                ui.project.resume_work()
+        else:
+            self.move(key)
 
 
 class ReviewPage(Page):

@@ -41,6 +41,8 @@ def sources(db, *, trial=False):
                     raise ValueError(UNVERIFIED)
                 if turn := meta.get("turn"):
                     local.add(turn)
+        if "answer_history" in tables:
+            local.update(t for t, in db.execute("SELECT turn FROM answer_history"))
     for name in ("trial_origins", "reverted_turns"):
         if name in tables:
             local.difference_update(t for t, in db.execute(f"SELECT turn FROM {name}"))

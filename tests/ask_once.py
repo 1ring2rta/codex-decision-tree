@@ -115,8 +115,34 @@ def run():
     tui.wait_for("Outdated · D02 context changed")
     tui.wait_for(ASK)
     tui.key("Escape")
-    back_to_chat()
-    history = {item["id"]: item for item in current["input"] if item.get("id")}
+    tui.choose("Ask again")
+    page = tui.wait_for("Changed   D02", also=("From      D02", "Esc Cancel"))
+    assert "Also use" not in page.split("Esc Cancel")[0]
+    start = len(tui.requests)
+    Provider.steps[:] = [
+        dict(decisions=[], after_id=0),
+        dict(decisions=[dict(id=2, revision=2, key=True)]),
+    ]
+    end = start + len(Provider.steps) + 1
+    tui.key("Enter")
+    tui.wait_for(f"Local response {end}", 25)
+    tui.wait_for("/decision Graph")
+    assert not Provider.steps and len(tui.requests) == end
+    retry = tui.requests[start]
+    assert messages(retry, "user")[-1] == "Ask D02\n" + ASK
+    selection = context(retry)
+    assert selection["work"] == ["D02"] and "material" not in selection
+    assert selection["choices"][0]["codex_explanation"]["reason"] == NEW
+    assert OTHER not in str(selection)
+    read, edit = map(tui.record_result, tui.requests[start + 1 : end])
+    assert read["total"] == 1 and read["records"][0]["id"] == 2
+    assert "read-only" in edit["error"] and saved(thread) == [-1]
+    history = {
+        item["id"]: item
+        for req in tui.requests
+        for item in req["input"]
+        if item.get("id")
+    }
     tui.send("/decisions off")
     check_stock_turn(thread, history, "Continue with the stock CLI.")
     print(

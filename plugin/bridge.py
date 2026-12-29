@@ -733,7 +733,7 @@ class Bridge:
         # A delivered follow-up can replace a running one-shot question.
         # Its final answer must not be saved under the old question.
         if interrupted := self.answers.pop((self.board.thread, turn), None):
-            interrupted.store.finish(interrupted.node, "interrupted")
+            interrupted.finish("interrupted")
             # A steer can target the same card. None of the question's
             # read receipts or reply ownership belongs to the new input.
             if submitted.path is None and not submitted.review:
@@ -858,7 +858,10 @@ class Bridge:
                     self.composer.start(turn, question.targets)
                     self.composer.input_pages = pages
             else:
-                store.finish(question.node, "failed" if "error" in data else "sent")
+                if not question.finish("failed" if "error" in data else "sent") and (
+                    self.board is question.store.board
+                ):
+                    self.ui.message = "Question not sent. Earlier answer kept."
                 self.ui.repaint()
             return False
         if not method and req in self.submissions:
@@ -980,7 +983,7 @@ class Bridge:
                 for key in tuple(self.answers):
                     if key[0] == token[0] and key != token:
                         previous = self.answers.pop(key)
-                        previous.store.finish(previous.node, "interrupted")
+                        previous.finish("interrupted")
                         if self.board and self.board.thread == key[0]:
                             self.inputs.finish(key[1])
             if question := self.answers.get(token):
@@ -997,13 +1000,15 @@ class Bridge:
                     done = (
                         turn.get("status") == "completed" and not question.interrupted
                     )
-                    question.store.finish(
-                        question.node,
-                        "done" if done else "interrupted",
-                        "" if question.interrupted else question.answer,
-                        turn=token[1],
-                        sources=question.answer_sources() if done else None,
+                    saved = question.finish(
+                        "done" if done else "interrupted", turn=token[1]
                     )
+                    if question.reask and self.board is question.store.board:
+                        self.ui.message = (
+                            f"Updated {label(question.node)}"
+                            if saved
+                            else "No answer replaced. Check the discussion."
+                        )
                     if done and question.answer:
                         discussion = question.node
                     self.ui.repaint()
@@ -1573,7 +1578,20 @@ class Bridge:
         # an entry with the same key. Never claim the client's entry.
         return name, value
 
-    def ask(self, store, parent, row, text, also=()):
+    def reask(self, store, plan):
+        if not self.composer or self.composer.parts is not store:
+            raise ValueError("This discussion belongs to another thread")
+        self.board.refresh()
+        self.board.prepare_results()
+        store.refresh(if_changed=True)
+        if not self.board.enabled or plan != questions.reask_plan(
+            store, self.composer.decision_index(), plan.node
+        ):
+            raise ValueError("Inputs changed. Reopen the discussion.")
+        cards = [(n, self.board.rows[store.root(n)]) for n in plan.targets]
+        return self.ask(store, *cards[0], plan.text, cards[1:], reask=plan)
+
+    def ask(self, store, parent, row, text, also=(), *, reask=None):
         self.ready()
         if self.turn or any(t == self.board.thread for t, _ in self.answers):
             raise ValueError("Main is working · Enter to send when idle")
@@ -1606,8 +1624,13 @@ class Bridge:
             for n in targets:
                 index.include_sources(sources, answer_inputs(index, store.links, n))
         req = "component-" + str(uuid4())
-        node = store.add(parent, row, text, "sent", also, sources=sources)
-        question = questions.Question(store, node, targets, sources)
+        if reask:
+            if not self.native and not packet:
+                raise ValueError("Question context unavailable. Try again later.")
+            node = reask.node
+        else:
+            node = store.add(parent, row, text, "sent", also, sources=sources)
+        question = questions.Question(store, node, targets, sources, reask=reask)
         self.questions[req] = question, packet.pages if packet else ()
         if self.composer:
             self.inputs.add(
@@ -1626,7 +1649,7 @@ class Bridge:
         except (OSError, RuntimeError) as exc:
             self.questions.pop(req)
             self.inputs.pop(req, None)
-            store.finish(node, "failed")
+            question.finish("failed")
             raise ValueError("Send failed. Check the thread.") from exc
         return node
 

@@ -15,6 +15,7 @@ from graph import is_key
 from keys import ENTER, ESC, Picker
 from neighbors import Neighborhood
 from panel import BOLD, RESET, RULE, cell_width, fit, pair, prose
+from questions import reask_plan
 from reviews import ReviewPath
 
 
@@ -615,6 +616,24 @@ class Actions:
                     ),
                 )
             )
+            if (
+                node < 0
+                and view.parts.links[node].sources
+                and len(view.action_nodes) == 1
+                and view.panel.composer
+                and (
+                    plan := reask_plan(
+                        view.parts, view.panel.composer.decision_index(), node
+                    )
+                )
+            ):
+                options.append(
+                    (
+                        plan,
+                        "Ask again",
+                        "Check the current inputs before asking the same question.",
+                    )
+                )
             if repair:
                 options.append(
                     (

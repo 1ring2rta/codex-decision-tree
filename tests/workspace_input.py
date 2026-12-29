@@ -20,6 +20,7 @@ from context_pages import packed
 from handoff import change_result, select
 from keys import ESC, HOME, END, LEFT, RIGHT, ENTER, UP, DOWN, PGUP, PGDN, TRANSCRIPT
 from panel import wording_note
+from questions import reask_plan
 from terminal import Terminal
 from viewport import Viewport
 from wording import quote_spans
@@ -2181,6 +2182,108 @@ class Input(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(row["nodes"] == [1] for row in page["intents"]))
         self.event("turn/completed", turn=dict(id="main", status="interrupted"))
         self.assertIn("error", await self.read_omitted(review))
+
+    def outdated_question(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tool_config = {"command": "/adapter"}
+        index = c.decision_index()
+        node = c.parts.add(
+            1,
+            board.rows[1],
+            "Which grouping?",
+            "sent",
+            sources={1: index.answer_versions[1], 2: index.path_versions[2]},
+        )
+        c.parts.finish(node, "done", "By label", turn="old")
+        self.change_rule(2)
+        board.refresh()
+        return reask_plan(c.parts, c.decision_index(), node)
+
+    async def test_reask_declines_obsolete_scope_and_failed_or_interrupted_replacement(
+        self,
+    ):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        p = c.parts
+        old = p.items[plan.node].copy()
+        self.change_rule(2, "Use one fold per group.")
+        with self.assertRaisesRegex(ValueError, "Inputs changed"):
+            b.reask(p, plan)
+        b.writer.write.assert_not_called()
+        plan = reask_plan(p, c.decision_index(), plan.node)
+        b.writer.write.side_effect = OSError()
+        with self.assertRaisesRegex(ValueError, "Send failed"):
+            b.reask(p, plan)
+        b.writer.write.side_effect = None
+        self.assertFalse(b.questions)
+        self.assertFalse(b.inputs)
+        for native in (False, True):
+            b.native = native
+            for outcome in ("reject", "interrupt", "empty", "steer", "unmatched"):
+                turn = f"{outcome}-{native}"
+                self.assertEqual(b.reask(p, plan), plan.node)
+                message = json.loads(b.writer.write.call_args.args[0])
+                if outcome == "reject":
+                    b.server(encode(dict(id=message["id"], error=dict(code=-1))))
+                else:
+                    self.ack(turn, req=message["id"])
+                    self.deliver(message["params"]["input"][0]["text"], turn=turn)
+                    if native:
+                        await self.native_request(turn)
+                    if outcome == "steer":
+                        self.submit("Change the report", req=12, steering=turn)
+                        self.ack(turn, req=12, steering=True)
+                        self.deliver("Change the report", turn=turn)
+                    elif outcome == "unmatched":
+                        self.deliver("New request", turn=turn)
+                    self.complete(
+                        turn,
+                        status="interrupted" if outcome == "interrupt" else "completed",
+                        reply="" if outcome == "empty" else "Unexpected reply",
+                    )
+                p.refresh()
+                self.assertEqual(p.items, {plan.node: old}, outcome)
+                self.assertFalse(p.earlier_answers(plan.node))
+                self.assertFalse(b.questions or b.answers)
+
+    async def test_reask_updates_only_its_card_and_checks_visible_versions(self):
+        plan = self.outdated_question()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        p = c.parts
+        b.native = True
+        c.use([1])
+        before = board.seq
+        node = b.reask(p, plan)
+        message = json.loads(b.writer.write.call_args.args[0])
+        self.assertEqual(message["method"], "turn/start")
+        self.assertEqual(len(p.items), 1)
+        self.ack("again", req=message["id"])
+        self.deliver("Ask D01 + D02\nWhich grouping?", turn="again")
+        data = await self.native_request("again")
+        self.assertEqual(data["context"]["work"], ["D01", "D02"])
+        self.assertNotIn("By label", str(data))
+        self.assertEqual((await self.tool_call(after_id=0))["total"], 2)
+        result = await self.tool_call([dict(id=1, revision=1, key=True)])
+        self.assertIn("read-only", result["error"])
+        self.complete("again", reply="By household")
+        self.assertEqual((c.work, board.seq), ((1,), before))
+        self.assertEqual(p.earlier_answers(node), ("By label",))
+        self.assertEqual(set(p.links[node].sources), {1, 2})
+        self.assertIsNone(reask_plan(p, c.decision_index(), node))
+        self.assertEqual(p.items[node]["also"], [])
+        self.assertEqual(p.items[node]["parent"], 1)
+        self.assertIn("again", c.project("ordinary", 128000, 7)["omit"])
+        c.use([node])
+        self.assertIn("By household", str(c.project("open", 128000, 8)))
+        self.change_rule(2, "Count only the first session.")
+        board.refresh()
+        after = c.project("new", 128000, 8)
+        self.assertEqual(after["context"]["material"][0]["reply_status"], "outdated")
+        self.assertNotIn("By household", str(after))
+        self.assertNotIn("By label", str(after))
 
     async def test_last_visible_join_controls_answers_after_a_branch_edit(self):
         self.fixture()

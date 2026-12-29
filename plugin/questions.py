@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING
 
 from context_pages import (
     MAX_CONTEXT_BYTES,
+    material_version,
     packed,
     projected_bytes,
     reply_cost,
     tool_bytes,
 )
-from graph import label
+from context_selector import material_order, source_issue
+from graph import MAX_WORK, label
 from record_pages import BODY_BYTES
 from wording import mark_wording
 
@@ -24,6 +26,74 @@ GUIDANCE = """Only for a matching decision_event with action=ask. Answer without
 READ_ONLY = "Ask once is read-only. Use this question's context or decisions=[] with after_id=0 for the selected cards."
 
 
+@dataclass(frozen=True, slots=True)
+class Reask:
+    """The exact question and current inputs offered for one explicit retry."""
+
+    node: int
+    turn: str
+    text: str
+    original: tuple[int, ...]
+    extra: tuple[int, ...]
+    changed: tuple[int, ...]
+    versions: tuple[str, ...]
+    material: tuple[tuple[int, int], ...]
+
+    @property
+    def targets(self):
+        return self.original + self.extra
+
+
+def reask_plan(store, index, node):
+    """Reconstruct the original targets, never the current cursor's selection."""
+    link = store.links.get(node)
+    if not link or not link.turn or not link.sources or len(link.sources) > MAX_WORK:
+        return None
+    issue = source_issue(index, link.sources)
+    if not issue or issue[0] != "superseded":
+        return None
+    item = store.items[node]
+    original = (item["parent"], *item["also"])
+    if len(original) > MAX_WORK or len(set(original)) != len(original):
+        return None
+    if any(
+        n < 0
+        and (n <= node or n not in store.links or store.items[n]["state"] == "reverted")
+        for n in original
+    ):
+        return None
+    owners = {store.root(n) for n in original}
+    if not owners.issubset(link.sources):
+        return None
+    extra = tuple(n for n in link.sources if n not in owners)
+    if len(original) + len(extra) > MAX_WORK:
+        return None
+    rows = store.board.selection_rows
+    for n, version in link.sources.items():
+        if (
+            not version
+            or n not in index.path_versions
+            or n in index.review
+            or n not in rows
+            or rows[n].get("result_hold")
+            or rows[n].get("correction")
+        ):
+            return None
+    return Reask(
+        node,
+        link.turn,
+        item["text"],
+        original,
+        extra,
+        tuple(n for n, v in link.sources.items() if not index.matches_source(n, v)),
+        tuple(index.answer_versions[n] for n in link.sources),
+        tuple(
+            (n, material_version(store.items[n]))
+            for n in material_order(store.links, (node, *original), owners)
+        ),
+    )
+
+
 @dataclass(slots=True)
 class Question:
     store: "Components"
@@ -33,10 +103,25 @@ class Question:
     answer: str = ""
     interrupted: bool = False
     inherited: dict[int, str] | None = None
+    reask: Reask | None = None
 
     def answer_sources(self):
         if self.sources and self.inherited:
             return with_inherited(self.sources, self.inherited)
+
+    def finish(self, state, *, turn=None):
+        if self.reask and state != "done":
+            return False
+        return self.store.finish(
+            self.node,
+            state,
+            self.answer if turn and not self.interrupted else "",
+            turn=turn,
+            sources=(
+                (self.answer_sources() or self.sources) if state == "done" else None
+            ),
+            previous=self.reask.turn if self.reask else None,
+        )
 
     def matches(self, composer, turn):
         return (

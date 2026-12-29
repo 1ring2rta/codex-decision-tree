@@ -11,6 +11,7 @@ from weakref import finalize
 
 import agent_results
 import intent
+from components import revert_answers
 from reviews import (
     EditPath,
     ReviewIndex,
@@ -432,15 +433,7 @@ class Board:
         if "intents" in tables:
             intent.revert(db, tables)
             self.refresh_rule_reviews(db)
-        if "components" in tables and any(
-            r[1] == "reply_meta" for r in db.execute("PRAGMA table_info(components)")
-        ):
-            ids = [
-                (n,)
-                for n, meta in db.execute("SELECT id,reply_meta FROM components")
-                if json.loads(meta).get("turn") in turns
-            ]
-            db.executemany("UPDATE components SET state='reverted' WHERE id=?", ids)
+        revert_answers(db, tables, turns)
 
     def consume_organize(self):
         """Consume the setup request and report whether it can verify history."""

@@ -146,6 +146,8 @@ jobs:
           python3 tests/ask_budget.py bin/codex --compose --portable --enable code_mode_only
           python3 tests/reply_inheritance.py bin/codex --compose --portable
           python3 tests/reply_inheritance.py bin/codex --compose --portable --enable code_mode_only
+          python3 tests/reask.py bin/codex --compose --portable
+          python3 tests/reask.py bin/codex --compose --portable --enable code_mode_only --rewind
           python3 tests/long_project.py bin/codex --portable
           python3 tests/branch_recall.py bin/codex --portable
           python3 tests/reply_sources.py bin/codex --portable

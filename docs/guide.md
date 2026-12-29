@@ -289,6 +289,18 @@ If a turn was interrupted, failed or rolled back, Enter shows its status. You ca
 
 In a narrow pane, **Outdated · D02** identifies the changed source. **Attached to** lists the cards you asked from, which can include an earlier discussion. Click a card ID to visit it without changing the working position.
 
+### Ask the same question after an edit
+
+Suppose C02 asked how to name a row in a report. You changed the validation split in D02 from one recording per fold to one participant per fold.
+
+1. Open `/decision C02` and choose **Enter → Ask again**.
+2. Check **From** for the original cards and **Also use** for any extra sources, such as D02. **Changed** lists the inputs that expired. Press **Esc** to leave without sending.
+3. Press **Enter** to ask the original question with current inputs. The answer updates C02. Open **Explore project → View details** to compare it with the earlier answer.
+
+The working position stays put. Follow-ups keep their own status. For a different question, use **More actions → Ask once**. That creates a new card.
+
+**Ask again** appears on a single outdated discussion when the graph can [verify the sources](context-selector.md#notes-and-discussions) and fit the selection. If a source needs review, check that decision first.
+
 In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. If a follow-up received an answer from a joint discussion, the graph [checks the other sources too](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.
 
 ### What Main sees

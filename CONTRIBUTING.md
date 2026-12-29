@@ -76,6 +76,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Reply excerpts after compaction | `plugin/context_selector.py`, `compose.py`, `preview.py` | `python3 -IS tests/recall.py` and `python3 tests/branch_recall.py bin/codex` |
 | Reply sources across branches | `native/decisions.rs`, `plugin/bridge.py`, `compose.py` | `python3 tests/reply_sources.py bin/codex` and again with `--reverse --diversion` |
 | Following up on a joint answer | `plugin/compose.py`, `questions.py`, `context_selector.py` | `python3 tests/reply_inheritance.py bin/codex --compose` and `python3 tests/ask_budget.py bin/codex --compose`, both with and without `--portable` |
+| Revisiting a discussion after an edit | `plugin/questions.py`, `components.py`, `bridge.py` | `python3 tests/reask.py bin/codex --compose` with native composition and again with `--portable` on a portable installation |
 | More evidence at a join | `plugin/context_selector.py`, `reply_pages.py`, `compose.py` | `python3 -IS tests/recall.py` and `python3 tests/joined_scores.py bin/codex` |
 | Comparing reports across pages | `plugin/context_selector.py`, `reply_pages.py`, `bridge.py` | `python3 tests/compare_replies.py bin/codex` and again with `--enable code_mode_only` |
 | Original answer behind an excerpt | `plugin/reply_detail.py`, `bootstrap.py`, `bridge.py` | `python3 -IS tests/reply_detail_test.py` and `python3 tests/long_reply.py bin/codex` |
