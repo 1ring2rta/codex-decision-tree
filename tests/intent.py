@@ -38,6 +38,13 @@ class Intent(unittest.TestCase):
             dict(decisions=[], intents=list(items)), turn=turn, texts=texts
         )["saved_intents"]
 
+    def withdraw(self, ref, text, *, turn="a", **scope):
+        return self.save(
+            dict(ref, retire=True, release_quote=text, **scope),
+            turn=turn,
+            texts=(text,),
+        )
+
     def read(self, after=0):
         return self.board.record(dict(decisions=[], after_intent_id=after))
 
@@ -123,9 +130,7 @@ class Intent(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.save(invalid)
-        (retired,) = self.save(
-            dict(changed, retire=True), turn="third", texts=("Drop that constraint.",)
-        )
+        (retired,) = self.withdraw(changed, "Drop that constraint.", turn="third")
         self.assertEqual(retired, dict(id=1, revision=3))
         self.assertFalse(self.read()["intents"])
         with self.assertRaises(ValueError):
@@ -162,8 +167,12 @@ class Intent(unittest.TestCase):
         self.board.record(dict(decisions=[dict(CHOICE, decision="Build a preview")]))
         for nodes in ([], [1, 1], [True], [3], [1, 3]):
             with self.subTest(nodes=nodes), self.assertRaises(ValueError):
-                self.save(dict(original, retire=True, nodes=nodes), turn="b")
-        release = dict(original, nodes=[1], retire=True)
+                self.withdraw(
+                    original, "Remove it on the preview.", turn="b", nodes=nodes
+                )
+        release = dict(
+            original, nodes=[1], retire=True, release_quote="Remove it on the preview."
+        )
         with self.assertRaises(ValueError):
             self.save(release, turn="b", texts=())
         self.assertEqual(
@@ -173,8 +182,47 @@ class Intent(unittest.TestCase):
         self.assertEqual(
             self.read()["intents"], [dict(id=1, revision=2, quote=QUOTE, nodes=[2])]
         )
-        self.save(dict(id=1, revision=2, nodes=[2], retire=True), turn="c")
+        self.withdraw(
+            dict(id=1, revision=2), "Drop the other part.", turn="c", nodes=[2]
+        )
         self.assertEqual(self.read()["intents"], [])
+
+    def test_unsubstantiated_withdrawals_roll_back_the_whole_batch(self):
+        shared, project = self.save(SCOPED, PROJECT)
+        version = self.board.intent_version
+        before = self.read()
+        message = "Use the default labels. …。\u200b"
+        for ref in (project, shared, dict(shared, nodes=[1])):
+            for evidence in (
+                {},
+                dict(release_quote="."),
+                dict(release_quote="…。\u200b"),
+            ):
+                with (
+                    self.subTest(ref=ref, evidence=evidence),
+                    self.assertRaisesRegex(ValueError, "requires release_quote"),
+                ):
+                    self.board.record(
+                        dict(
+                            decisions=[dict(CHOICE, decision="Use default labels")],
+                            intents=[
+                                dict(quote=message, nodes=[2]),
+                                dict(ref, retire=True, **evidence),
+                            ],
+                        ),
+                        turn="edit",
+                        texts=(message,),
+                    )
+        with self.assertRaisesRegex(ValueError, "replacement"):
+            self.save(dict(project, quote=".", project=True), texts=(message,))
+        self.assertEqual(self.read(), before)
+        self.assertEqual(self.board.intent_version, version)
+        fresh = Board(self.home, self.board.thread)
+        self.assertFalse(fresh.intent_releases)
+        self.assertEqual(len(fresh.rows), 2)
+        self.assertEqual(fresh.intents, self.board.intents)
+        self.withdraw(shared, "撤销第一项的大小写要求。", nodes=[1])
+        self.assertEqual(self.board.intents[1]["nodes"], [2])
 
     def test_release_uses_only_the_selected_words_of_the_current_input(self):
         (original,) = self.save(SCOPED)
@@ -271,7 +319,9 @@ class Intent(unittest.TestCase):
     def test_repeated_rewinds_across_retirement_replacement_fork_and_another_edit(self):
         (old,) = self.save(SCOPED)
         self.save(dict(old, **PROJECT), turn="replace")
-        self.save(dict(id=1, revision=2, retire=True), turn="withdraw")
+        self.withdraw(
+            dict(id=1, revision=2), "Withdraw the file rule.", turn="withdraw"
+        )
         child = str(uuid4())
         Board.fork(self.home, self.board.thread, child)
         other = Board(self.home, child)
@@ -301,7 +351,9 @@ class Intent(unittest.TestCase):
 
     def test_rewind_respects_the_clear_boundary_and_omits_withdrawn_sources(self):
         (original,) = self.save(SCOPED)
-        self.save(dict(original, retire=True, nodes=[2]), turn="restrict")
+        self.withdraw(
+            original, "Remove the constraint for D02.", turn="restrict", nodes=[2]
+        )
         self.board.clear(self.board.seq)
         self.board.revert_turns({"restrict"})
         self.assertFalse(self.board.intents)
@@ -327,26 +379,30 @@ class Intent(unittest.TestCase):
 
     def test_scope_changes_require_an_explicit_retirement(self):
         (old,) = self.save(PROJECT)
-        for item in (dict(old, **SCOPED), dict(old, retire=True, nodes=[1])):
+        drop = "Withdraw that requirement."
+        release = dict(old, retire=True, release_quote=drop)
+        for item in (dict(old, **SCOPED), dict(release, nodes=[1])):
             with self.subTest(item=item), self.assertRaisesRegex(
                 ValueError, "direct targets"
             ):
-                self.save(item)
+                self.save(item, texts=(*SOURCE, drop))
         self.assertEqual(self.board.intents[1], dict(old, **PROJECT))
-        self.save(dict(old, retire=True), SCOPED)
+        self.save(release, SCOPED, texts=(*SOURCE, drop))
         self.assertEqual(list(self.board.intents), [2])
         self.assertEqual(self.board.intents[2]["nodes"], [1, 2])
 
     def test_narrowing_after_a_full_revision_keeps_the_latest_text_version(self):
         self.board.record(dict(decisions=[dict(CHOICE, decision="Build a preview")]))
         (old,) = self.save(dict(SCOPED, nodes=[1, 2, 3]))
-        self.save(dict(old, retire=True, nodes=[1]))
+        self.withdraw(old, "Remove the constraint for D01.", nodes=[1])
         self.save(
             dict(id=1, revision=2, quote="New quote", nodes=[2, 3]),
             texts=("New quote",),
         )
         self.assertFalse(self.board.intent_text_versions)
-        self.save(dict(id=1, revision=3, retire=True, nodes=[3]))
+        self.withdraw(
+            dict(id=1, revision=3), "Remove the constraint for D03.", nodes=[3]
+        )
         fresh = Board(self.home, self.board.thread)
         self.assertEqual(fresh.intent_text_versions, {1: 3})
         self.assertEqual(
@@ -356,7 +412,7 @@ class Intent(unittest.TestCase):
     def test_multiple_splits_fork_clear_and_full_replacement(self):
         self.board.record(dict(decisions=[dict(CHOICE, decision="Build a preview")]))
         (old,) = self.save(dict(SCOPED, nodes=[1, 2, 3]))
-        self.save(dict(old, retire=True, nodes=[2]))
+        self.withdraw(old, "Remove the constraint for D02.", nodes=[2])
         self.save(dict(id=1, revision=2, nodes=[1], quote=PROJECT["quote"]))
         fresh = Board(self.home, self.board.thread)
         self.assertEqual(fresh.intent_text_versions, {1: 1})
@@ -458,7 +514,7 @@ class Intent(unittest.TestCase):
                 *(dict(quote=s, nodes=[1, 2]) for s in chunk),
                 texts=tuple(chunk),
             )
-        self.save(dict(id=5, revision=1, retire=True))
+        self.withdraw(dict(id=5, revision=1), "Remove rule 5.")
         found = []
         after = 0
         while True:
@@ -486,7 +542,7 @@ class Intent(unittest.TestCase):
         for n in range(26):
             text = f"Rule {n}"
             self.save(dict(quote=text, project=True), texts=(text,))
-        self.save(dict(id=12, revision=1, retire=True))
+        self.withdraw(dict(id=12, revision=1), "Remove rule 12.")
         first = self.read()
         second = self.read(first["next_after_intent_id"])
         third = self.read(second["next_after_intent_id"])

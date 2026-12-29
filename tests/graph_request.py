@@ -500,7 +500,16 @@ class Requests(unittest.TestCase):
         under_rule = c.decision_index().path_versions
         b.record(
             dict(
-                decisions=[], intents=[dict(id=1, revision=1, retire=True, nodes=[1])]
+                decisions=[],
+                intents=[
+                    dict(
+                        id=1,
+                        revision=1,
+                        retire=True,
+                        release_quote="Drop the validation cutoff.",
+                        nodes=[1],
+                    )
+                ],
             ),
             turn="release",
             texts=("Drop the validation cutoff.",),
@@ -536,7 +545,17 @@ class Requests(unittest.TestCase):
             )
             stages.append(c.decision_index().path_versions)
             b.record(
-                dict(decisions=[], intents=[dict(id=number, revision=1, retire=True)]),
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(
+                            id=number,
+                            revision=1,
+                            retire=True,
+                            release_quote="Drop that window.",
+                        )
+                    ],
+                ),
                 turn=f"release-{number}",
                 texts=("Drop that window.",),
             )
@@ -572,7 +591,12 @@ class Requests(unittest.TestCase):
 
             def save(item):
                 intent.save(
-                    db, 0, rows, [item], turn="test", texts=("Original", "Updated")
+                    db,
+                    0,
+                    rows,
+                    [item],
+                    turn="test",
+                    texts=("Original", "Updated", "Withdraw."),
                 )
                 rules, _, versions = intent.read(db, 0, rows)
                 return graph_index(
@@ -586,7 +610,10 @@ class Requests(unittest.TestCase):
                     expected = {
                         n for n, deps in inputs.items() if not deps.isdisjoint(targets)
                     }
-                    for action in (dict(quote="Updated"), dict(retire=True)):
+                    for action in (
+                        dict(quote="Updated"),
+                        dict(retire=True, release_quote="Withdraw."),
+                    ):
                         with self.subTest(targets=targets, action=action):
                             db.execute("SAVEPOINT original")
                             after = save(
@@ -990,10 +1017,26 @@ class Requests(unittest.TestCase):
         c.start("edit", (3,), repair=True)
         self.assertNotIn("UK units", packed(c.project("edit", 128000)))
         b.record(
-            dict(decisions=[], intents=[dict(id=1, revision=1, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[
+                    dict(
+                        id=1,
+                        revision=1,
+                        retire=True,
+                        release_quote="Remove that constraint.",
+                    )
+                ],
+            ),
             turn="two",
             texts=("Remove that constraint.",),
         )
+        # Older boards have a scoped withdrawal without any saved wording.
+        # The old turn must never be used to reconstruct the missing quote.
+        with closing(sqlite3.connect(b.db)) as db, db:
+            db.execute("UPDATE intent_releases SET quote=NULL")
+        c = Composer(Board(self.home, self.thread))
+        c.compacted = ("Use UK units",)
         c.start("edit-again", (4,), repair=True)
         plan = c.project("edit-again", 128000)
         self.assertNotIn("UK units", packed(plan))
@@ -1138,14 +1181,25 @@ class Requests(unittest.TestCase):
                 texts=(rule,),
             )
             b.record(
-                dict(decisions=[], intents=[dict(id=ref, revision=1, retire=True)]),
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(id=ref, revision=1, retire=True, release_quote="Withdraw.")
+                    ],
+                ),
                 turn=f"release-{ref}",
                 texts=("Withdraw.",),
             )
         c.use((3,))
         initial = c.project("read", 128000)["context"]
-        self.assertEqual(initial["earlier_releases"], [dict(project=True, id="I01")])
-        self.assertEqual(initial["released_intent"], dict(nodes=["D01"], id="I02"))
+        self.assertEqual(
+            initial["earlier_releases"],
+            [dict(project=True, id="I01", release_quote="Withdraw.")],
+        )
+        self.assertEqual(
+            initial["released_intent"],
+            dict(nodes=["D01"], id="I02", release_quote="Withdraw."),
+        )
         b.record(
             dict(decisions=[], intents=[dict(quote=rule, project=True)]),
             turn="enable",
@@ -1158,7 +1212,8 @@ class Requests(unittest.TestCase):
         self.assertEqual(data["user_intent"][0]["quote"], rule)
         b.revert_turns({"enable"})
         self.assertEqual(
-            c.project_only(128000)["released_intent"], dict(project=True, id="I01")
+            c.project_only(128000)["released_intent"],
+            dict(project=True, id="I01", release_quote="Withdraw."),
         )
 
     def test_small_packet_never_evicts_active_quotes_for_older_releases(self):
@@ -1307,11 +1362,21 @@ class Requests(unittest.TestCase):
                 0, dict(id="I17", nodes=[f"D{scope[0]:02}"], release_quote=text)
             )
         b.record(
-            dict(decisions=[], intents=[dict(id=18, revision=1, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[
+                    dict(
+                        id=18,
+                        revision=1,
+                        retire=True,
+                        release_quote="Remove the project rule.",
+                    )
+                ],
+            ),
             texts=("Remove the project rule.",),
             turn="drop-project",
         )
-        project = dict(id="I18", project=True)
+        project = dict(id="I18", project=True, release_quote="Remove the project rule.")
 
         def check(nodes, want):
             if nodes:
@@ -2335,7 +2400,12 @@ class Requests(unittest.TestCase):
         self.assertEqual(read(active)["intents"], page["intents"])
         other = Board(self.home, self.thread)
         other.record(
-            dict(decisions=[], intents=[dict(id=1, revision=1, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[
+                    dict(id=1, revision=1, retire=True, release_quote="Remove it.")
+                ],
+            ),
             turn="other",
             texts=("Remove it.",),
         )

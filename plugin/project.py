@@ -41,7 +41,7 @@ from panel import (
 )
 
 from canvas import Canvas, Scrollbar, TEAL, GOLD, PURPLE, TEXT, BG, SELECTED, SKY
-from components import label, plain
+from components import label
 from compose import MAX_WORK
 from preview import ContextPreview, column_pair, joined_names
 
@@ -1053,13 +1053,6 @@ class Project:
         if note and val.get("title"):
             body = note + " · " + body
         lines += [(BOLD, line) for line in prose(body, width)]
-        if self.inspect and ui.composer and self.board.intents:
-            for ref in ui.composer.intent_refs((n,)):
-                item = self.board.intents[ref]
-                scope = "Project" if item.get("project") else ids(item["nodes"])
-                lines.extend([("", ""), (TEAL, f"User intent   I{ref:02} · {scope}")])
-                for text in plain(item["quote"]).splitlines():
-                    lines.extend((TEXT, line) for line in prose(text, width))
         for heading, value in (("Why", val["reason"]), ("Impact", val["impact"])):
             if value:
                 lines.extend([("", ""), (TEAL, heading)])

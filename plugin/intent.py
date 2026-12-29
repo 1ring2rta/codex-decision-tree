@@ -166,7 +166,7 @@ def _release(db, item, nodes):
             item["id"],
             item["revision"] + 1,
             json.dumps(sorted(nodes)),
-            item.get("release_quote"),
+            item["release_quote"],
         ),
     )
 
@@ -884,7 +884,7 @@ def _resolve(db, cutoff, rows, item, nodes, turn, previous, review):
     return dict(placed, pending=True)
 
 
-def _change(db, cutoff, rows, item, quote, nodes, turn, *, has_input, review):
+def _change(db, cutoff, rows, item, quote, nodes, turn, *, review):
     number, revision = item["id"], item["revision"]
     previous = db.execute(
         """SELECT quote,turn,nodes FROM intents
@@ -903,12 +903,21 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, has_input, review):
         if "release_quote" in item:
             raise ValueError("A release quote needs a live rule")
         return _resolve(db, cutoff, rows, item, nodes, turn, previous, review[number])
-    if "release_quote" in item and item["release_quote"].strip() == old_quote.strip():
-        raise ValueError("Quote the withdrawal, not the previous rule")
-    if quote is None and "retire" not in item:
-        raise ValueError("Move only a detached quote from this active review")
-    if not has_input and not reviewing:
-        raise ValueError("No current user message for intent attribution")
+    # Detached rules use the verified review above. A live rule can change
+    # only on evidence from the user, even when the edit also changes a card.
+    if quote is None:
+        if "retire" not in item:
+            raise ValueError("Move only a detached quote from this active review")
+        withdrawal = item.get("release_quote")
+        if not withdrawal or not any(c.isalnum() for c in withdrawal):
+            raise ValueError(
+                f"Withdrawing I{number:02} requires release_quote from the current user message. "
+                "Quote the explicit withdrawal or retry without retiring this rule."
+            )
+        if withdrawal.strip() == old_quote.strip():
+            raise ValueError("Quote the withdrawal, not the previous rule")
+    elif not any(c.isalnum() for c in quote):
+        raise ValueError("Quote the replacement rule from the current user message")
     if "retire" in item and "nodes" in item:
         _nodes(item["nodes"], rows)
     if "nodes" in item:
@@ -965,7 +974,6 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
     create_table(db)
     saved = []
     seen = set()
-    has_input = any(t.strip() for t in texts)
     for item in intents:
         quote, nodes, source_turn = _evidence(
             item, rows, texts, turn, cutoff, review, historical
@@ -986,7 +994,6 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
                 quote,
                 nodes,
                 source_turn,
-                has_input=has_input,
                 review=review,
             )
         )

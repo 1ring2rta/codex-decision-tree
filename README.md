@@ -8,7 +8,7 @@
 
 In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Click **› 11 to review** to see those choices. Leave the other 98 for later.
 
-Open **Context** to see what Codex will read next. [Wording labels](docs/guide.md#whose-words-are-these) show what you agreed to, which suggestions you picked and what Codex rephrased. Picking a suggestion changes the decision. Only your own words can become [standing instructions](docs/context-selector.md#user-intent).
+Open **Context** to see what Codex will read next. [Wording labels](docs/guide.md#whose-words-are-these) show what you agreed to, which suggestions you picked and what Codex rephrased. Picking a suggestion changes the decision. Only your own words can set or [withdraw a standing instruction](docs/context-selector.md#withdrawing-a-requirement).
 
 [Try it](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 

@@ -300,7 +300,10 @@ class PendingConstraints(ReviewProject):
         self.seed(
             *(dict(quote=q, nodes=[3]) for q in rules), dict(quote="Old.", nodes=[3])
         )
-        amend(self.board, dict(id=9, revision=1, retire=True))
+        amend(
+            self.board,
+            dict(id=9, revision=1, retire=True, release_quote="Remove this rule."),
+        )
         receipt = self.open_review()
         tail = self.call(review_id=receipt, after_id=last - 1)
         self.assertNotIn("released_intent", tail)
@@ -705,7 +708,12 @@ class PendingConstraints(ReviewProject):
         seq = b.seq
         amend(b, dict(id=1, revision=1, project=True, quote=OLD), turn="same")
         self.assertEqual(b.seq, seq)
-        amend(b, dict(id=1, revision=1, retire=True), turn="drop", changes=[keep(2, 3)])
+        amend(
+            b,
+            dict(id=1, revision=1, retire=True, release_quote="Remove this rule."),
+            turn="drop",
+            changes=[keep(2, 3)],
+        )
         self.assertFalse(b.rows[2]["needs_review"])
         self.assertEqual(b.rows[4]["revision"], 4)
         self.assertEqual(self.call(review_id=a["review_id"])["total"], 0)

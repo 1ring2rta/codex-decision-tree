@@ -1111,6 +1111,14 @@ class GraphPreview(unittest.TestCase):
         self.view.select(3)
         c.last_window = 8192
         self.assertIn("Withdrawn  I01 · D01 · details on request", self.screen(36, 180))
+        self.view.act("details")
+        partial = self.screen(36, 180)
+        self.assertIn("Withdrawn  I01 · D01", partial)
+        self.assertIn("No wording in this request", partial)
+        self.assertIn("More withdrawal details on request", partial)
+        self.assertNotIn("Drop the old rule", partial)
+        self.assertNotIn("Old rule.", partial)
+        self.ui.key(ESC)
         rules = ("a" * 115, "b" * 102)
         board.record(
             dict(decisions=[], intents=[dict(quote=q, nodes=[1]) for q in rules]),
@@ -1118,6 +1126,12 @@ class GraphPreview(unittest.TestCase):
             texts=rules,
         )
         self.assertIn("Withdrawals on request", self.screen(36, 180))
+        self.view.act("details")
+        missing = self.screen(36, 180)
+        self.assertIn("Withdrawals on request", missing)
+        self.assertNotIn("Withdrawn  I01", missing)
+        self.assertNotIn("Drop the old rule", missing)
+        self.ui.key(ESC)
         self.view.select(6)
         self.assertNotIn("Withdraw", self.screen(36, 180))
         self.assertFalse(c.native_pages or c.input_pages)

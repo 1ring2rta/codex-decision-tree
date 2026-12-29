@@ -210,9 +210,11 @@ The footer lists the selected results that use the highlighted input, in selecti
 
 To start at the card, choose **Enter → Explore project → View details**. With one card, choose **Enter → View details**. Wide terminals show the card and inputs side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
 
-**Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
+**Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. Open **Context** or **Preview** to read the five quotes. Each **User rule** names its scope. Browsing the list leaves the work selection and next input unchanged.
 
-**Withdrawn  I01 · D01** means you dropped rule I01 on D01. If a feature audit still uses the same rule, selecting both paths shows the withdrawal alongside the rule for the audit. **Details on request** means Main can read the missing wording or older withdrawals. **Withdrawals on request** means the active rules left too little space for even one notice. [See what reaches Main after a restart](validation/README.md#drop-a-cutoff-on-one-branch).
+**Withdrawn  I01 · D01** means you dropped rule I01 on D01. If an audit still uses I01, select both paths to see the active rule for the audit and the words you used to drop it on D01. Picking an edit suggestion alone cannot withdraw a rule. Main needs [your own words from this turn](context-selector.md#withdrawing-a-requirement).
+
+**No wording in this request** means only the withdrawal ID and scope were included. Older records can lack a quote. **Details on request** means Main can read more wording or older withdrawals. Opening the list loads no additional pages. [See what reaches Main after a restart](validation/README.md#drop-a-cutoff-on-one-branch).
 
 **Main input** counts the decision texts that fit. **ID only · budget** means only the ID and revision fit. **Decisions on request** counts the remaining texts, including choices awaiting review. Main can [read the rest of the selected path](context-selector.md#reading-a-long-dependency-path) and inspect older choices separately.
 

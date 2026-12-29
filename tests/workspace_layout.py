@@ -274,6 +274,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.fork()
         board = self.board
         old = "Use per-subject scores."
+        drop = "Drop the metric rule on the report."
         board.record(
             dict(decisions=[], intents=[dict(quote=old, nodes=[3, 4])]),
             turn="start",
@@ -281,20 +282,102 @@ class WorkspaceLayout(unittest.TestCase):
         )
         board.record(
             dict(
-                decisions=[], intents=[dict(id=1, revision=1, retire=True, nodes=[3])]
+                decisions=[],
+                intents=[
+                    dict(id=1, revision=1, retire=True, release_quote=drop, nodes=[3])
+                ],
             ),
             turn="release",
-            texts=("Drop the metric rule on the report.",),
+            texts=(drop,),
         )
         joined = self.screen(25, 148)
         self.assertIn("Withdrawn  I01 · D03", joined)
         self.assertIn("D04  " + old, joined)
+        self.assertNotIn(drop, joined)
+        seq = board.seq
+        self.ui.command("")
+        self.view.act("details")
+        for width in (79, 119, 179):
+            frame = self.screen(32, width)
+            self.assertIn("User rule  I01 · D04", frame)
+            self.assertIn("Withdrawn  I01 · D03", frame)
+            self.assertEqual(frame.count(old), 1)
+            self.assertEqual(frame.count(drop), 1)
+            self.assertLess(frame.index(old), frame.index(drop))
+        self.ui.key(ESC)
         self.view.select(3)
         report = self.screen(25, 148)
         self.assertIn("Withdrawn  I01 · D03", report)
         self.assertNotIn(old, report)
+        self.view.act("details")
+        detail = self.screen(26, 148)
+        self.assertIn(drop, detail)
+        self.assertNotIn(old, detail)
+        self.ui.key(ESC)
         self.view.select(4)
         self.assertNotIn("Withdrawn", self.screen(25, 148))
+        self.view.act("details")
+        other = self.screen(26, 148)
+        self.assertNotIn(drop, other)
+        self.assertIn(old, other)
+        self.ui.key(ESC)
+        self.assertEqual(self.composer.work, (3, 4))
+        self.assertEqual(board.seq, seq)
+        self.assertFalse(self.composer.native_pages or self.composer.input_pages)
+        self.assertFalse(self.ui.bridge.writer)
+
+    def test_details_keep_each_withdrawal_with_its_scope_and_follow_rewinds(self):
+        self.fork()
+        b, v = self.board, self.view
+        original = "Include a score for each subject."
+        project = "Round percentages."
+        b.record(
+            dict(
+                decisions=[],
+                intents=[
+                    dict(quote=original, nodes=[3, 4]),
+                    dict(quote=project, project=True),
+                ],
+            ),
+            turn="start",
+            texts=(original, project),
+        )
+        first = "Drop the breakdown for the export."
+        second = "Stop rounding.\nKeep\tthe precision.\x1b[2J\u202e"
+        for n, text in enumerate([first, second], 1):
+            release = dict(id=n, revision=1, retire=True, release_quote=text)
+            if n == 1:
+                release["nodes"] = [4]
+            b.record(
+                dict(decisions=[], intents=[release]), turn=f"drop{n}", texts=(text,)
+            )
+        self.ui.command("")
+        self.assertNotIn(first, self.screen(30, 148))
+        v.act("details")
+        frame = self.screen(30, 148)
+        self.assertIn("User rule  I01 · D03", frame)
+        self.assertIn("Withdrawn  I02 · Project", frame)
+        self.assertIn("Withdrawn  I01 · D04", frame)
+        self.assertNotIn(project, frame)
+        self.assertLess(frame.index(original), frame.index("Stop rounding."))
+        self.assertLess(frame.index("Stop rounding."), frame.index(first))
+        self.assertNotIn("\x1b", frame)
+        self.assertNotIn("\u202e", frame)
+        self.assertRegex(frame, "Keep +the precision")
+        b.revert_turns({"drop2"})
+        reverted = self.screen(30, 148)
+        self.assertNotIn("Stop rounding.", reverted)
+        self.assertIn(project, reverted)
+        self.assertIn(first, reverted)
+        b.record(
+            dict(decisions=[], intents=[dict(quote=original, nodes=[4])]),
+            turn="again",
+            texts=(original,),
+        )
+        restored = self.screen(30, 148)
+        self.assertNotIn("Withdrawn", restored)
+        self.assertNotIn(first, restored)
+        self.assertIn("I03 · D04", restored)
         self.assertEqual(self.composer.work, (3, 4))
         self.assertFalse(self.ui.bridge.writer)
 
@@ -315,10 +398,23 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("1 shown · 7 more on request", full)
         self.assertNotIn("Use row 1.", full)
         self.assertNotIn("intent_cursor", full)
+        self.ui.command("")
+        self.view.act("details")
+        detail = self.screen(42, 148)
+        self.assertIn("User rule  I01 · Project", detail)
+        self.assertIn("7 more user rules on request", detail)
+        self.assertEqual(detail.count("Use row "), 1)
+        self.assertNotIn("Use row 1.", detail)
+        self.ui.key(ESC)
         self.assertFalse(self.composer.native_pages or self.composer.input_pages)
         self.composer.last_window = 8192
         self.assertIn("Rules 0/8", self.screen(12, 79))
         self.assertNotIn("I01→All", self.screen(12, 79))
+        self.view.act("details")
+        detail = self.screen(42, 148)
+        self.assertIn("8 more user rules on request", detail)
+        self.assertNotIn("Use row ", detail)
+        self.ui.key(ESC)
         request = self.composer.project("turn", 8192)["context"]
         self.assertEqual(request["omitted_intent_count"], 8)
         self.assertIn("intent_cursor", request)

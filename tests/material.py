@@ -179,7 +179,17 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(data["material"][0]["reply_status"], "outdated")
         self.assertNotIn("Use the same metric", str(data))
         b.record(
-            dict(decisions=[], intents=[dict(id=1, revision=1, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[
+                    dict(
+                        id=1,
+                        revision=1,
+                        retire=True,
+                        release_quote="Drop the rounding requirement.",
+                    )
+                ],
+            ),
             turn="release",
             texts=("Drop the rounding requirement.",),
         )

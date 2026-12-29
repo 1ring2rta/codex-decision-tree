@@ -218,6 +218,33 @@ class Input(unittest.IsolatedAsyncioTestCase):
         _, data, _ = Composer(Board(self.home, b.thread)).context((2,), 128000)
         self.assertEqual(data["user_intent"][0]["quote"], rule)
 
+    async def test_mixed_edit_needs_the_users_own_withdrawal(self):
+        rule = "Keep the test set frozen."
+        option = "Remove the test restriction."
+        text, event = self.edit_option(option, "1", " Use ten folds.", prior=rule)
+        self.assertEqual(event["edit_source"], "edited_suggestion")
+        self.deliver(text)
+        b = self.ui.board
+        changes = [dict(id=1, revision=3, decision="Use ten folds.")]
+        for extra in ({}, dict(release_quote=option), dict(release_quote=".")):
+            with (
+                self.subTest(extra=extra),
+                self.assertRaisesRegex(ValueError, "current user message"),
+            ):
+                await self.b.record(
+                    b.thread,
+                    dict(
+                        decisions=changes,
+                        intents=[dict(id=1, revision=1, retire=True, **extra)],
+                    ),
+                )
+        self.assertEqual(b.rows[1]["revision"], 3)
+        await self.b.record(b.thread, dict(decisions=changes))
+        resumed = Board(self.home, b.thread)
+        self.assertEqual(resumed.rows[1]["revision"], 4)
+        self.assertEqual(resumed.intents[1]["quote"], rule)
+        self.assertFalse(resumed.intent_releases)
+
     async def test_only_contiguous_typed_characters_in_a_delivered_steer_can_be_quoted(
         self,
     ):

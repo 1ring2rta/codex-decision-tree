@@ -55,8 +55,15 @@ class Provider(IntentProvider):
     def arguments(self, request):
         last = request["input"][-1]
         if last.get("type") in ("function_call_output", "custom_tool_call_output"):
-            if "exact consecutive" in tui.record_result(request).get("error", ""):
-                return RESPONSES["Edit D01\n" + EDIT]
+            error = tui.record_result(request).get("error", "")
+            edit = RESPONSES["Edit D01\n" + EDIT]
+            if "exact consecutive" in error:
+                # Appending text to a suggestion is no proof of withdrawal.
+                bare = dict(edit["intents"][0])
+                del bare["release_quote"]
+                return dict(edit, intents=[bare])
+            if "requires release_quote" in error:
+                return edit
         args = super().arguments(request)
         if args is RESPONSES["Edit D01\n" + EDIT]:
             # Try saving the picked text first. Only the user's appended
@@ -143,10 +150,13 @@ def branch_intent():
     tui.wait_for("Downstream review · 1")
     assert len(tui.requests) == count
     tui.key("Enter")
-    tui.wait_for(f"Local response {count + 3}")
+    tui.wait_for(f"Local response {count + 4}")
     tui.wait_for("Working · D02")
     request = tui.requests[count]
     assert "exact consecutive" in tui.record_result(tui.requests[count + 1])["error"]
+    assert (
+        "requires release_quote" in tui.record_result(tui.requests[count + 2])["error"]
+    )
     event = next(
         json.loads(item["output"])
         for item in reversed(request["input"])
@@ -172,6 +182,16 @@ def branch_intent():
     )
     tui.wait_for("D02  " + INTERVALS)
     assert "D01+D02  " + INTERVALS not in tui.screen()
+    count = len(tui.requests)
+    focus_graph("End")
+    tui.choose("Explore project", "View details")
+    tui.wait_for("User rule  I03 · D02", also=("Withdrawn  I03 · D01", RELEASE))
+    context_view = tui.screen().split("Esc Back")[0]
+    assert context_view.count(INTERVALS) == 1 and context_view.count(RELEASE) == 1
+    tui.key("Escape")
+    tui.wait_for("Esc Chat")
+    back_to_chat()
+    assert len(tui.requests) == count
     with closing(sqlite3.connect(thread / "board.sqlite3")) as db:
         current = dict(db.execute("SELECT id,turn FROM intents"))
         assert current.pop(4) not in original.values()

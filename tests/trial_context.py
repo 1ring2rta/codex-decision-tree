@@ -35,7 +35,12 @@ RECORD = {
         decisions=[],
         intents=[
             dict(id=2, revision=1, quote=UPDATE, nodes=[3]),
-            dict(id=3, revision=1, retire=True),
+            dict(
+                id=3,
+                revision=1,
+                retire=True,
+                release_quote="Drop the scoring requirement.",
+            ),
         ],
     ),
     PRIVATE: dict(decisions=[], intents=[dict(quote=PRIVATE, nodes=[1])]),

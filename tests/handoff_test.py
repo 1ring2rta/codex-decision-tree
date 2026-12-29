@@ -292,7 +292,16 @@ class Handoff(unittest.TestCase):
         self.assertNotEqual(b.rows[5]["revision"], 1)
         b.record(
             dict(
-                decisions=[], intents=[dict(id=2, revision=1, nodes=[2], retire=True)]
+                decisions=[],
+                intents=[
+                    dict(
+                        id=2,
+                        revision=1,
+                        nodes=[2],
+                        retire=True,
+                        release_quote="Release only the draft rule.",
+                    )
+                ],
             ),
             texts=("Release only the draft rule.",),
             turn="draft",

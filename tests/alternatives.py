@@ -341,7 +341,10 @@ class Trials(unittest.TestCase):
         # Dropping the rule is a new instruction. Only rewinding both inputs
         # recovers the earlier answer in the original project.
         b.record(
-            dict(decisions=[], intents=[dict(**hidden, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[dict(**hidden, retire=True, release_quote="Drop the rule.")],
+            ),
             texts=("Drop the rule.",),
             turn="drop",
         )
@@ -354,7 +357,10 @@ class Trials(unittest.TestCase):
         early = self.joint_answer()
         ref = self.quote("Use only the year.", 4)
         self.board.record(
-            dict(decisions=[], intents=[dict(**ref, retire=True)]),
+            dict(
+                decisions=[],
+                intents=[dict(**ref, retire=True, release_quote="Drop the rule.")],
+            ),
             texts=("Drop the rule.",),
             turn="drop",
         )
@@ -514,7 +520,13 @@ class Trials(unittest.TestCase):
         b.record(
             dict(
                 decisions=[dict(id=4, revision=1, depends_on=[2])],
-                intents=[dict(**obsolete, retire=True)],
+                intents=[
+                    dict(
+                        **obsolete,
+                        retire=True,
+                        release_quote="Undo the rule about missing values.",
+                    )
+                ],
             ),
             turn="update",
             texts=("Undo the rule about missing values.",),

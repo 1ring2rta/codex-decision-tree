@@ -689,13 +689,13 @@ Suppose I01 says “Report participant-macro F1.” on both validation (D01) and
 
 The new metric gets its own ID and source turn. The original keeps its ID, source and wording on D02. Its write revision advances so a stale edit cannot overwrite it. The adapter tracks the original text revision separately to keep the version of the test path stable. The tool returns both references in `saved_intents`, with the remaining scope under `retained`. If that scope already has an identical quote, the adapter reuses its reference.
 
-To withdraw only the D01 part of a shared rule, use `{"id":1,"revision":1,"nodes":[1],"retire":true}` against the initial revision. Omitting `nodes` retires the entire quote. A partial change takes the node IDs directly assigned to the quote. To replace the entire scope, Main can retire the previous rule and record a fresh quote in one transaction. The [branch test](../tests/branch_intent.py) exercises chat input, an edit in the graph, compaction and restart.
+For a partial withdrawal, name the affected nodes directly assigned to the rule. Omitting `nodes` withdraws the entire rule. Main can withdraw one rule and record a new one in the same transaction when the user explicitly requests both changes. The [branch test](../tests/branch_intent.py) follows a shared rule through chat, a graph edit, compaction and restart.
 
 ### Withdrawing a requirement
 
 Suppose an early reply reports 341 excluded windows. Later the user sets a cutoff for both validation and audit. After the user drops the validation cutoff, the list of active validation rules looks just as it did before either instruction. Reusing the first count could give the wrong answer.
 
-Main can quote the withdrawal from the current user message.
+To withdraw a live rule, Main must quote the user's explicit withdrawal from this turn. For example, the user appends “Drop the five-second cutoff for validation only.” to a suggestion. Main can then submit the following change.
 
 ```json
 {
@@ -707,7 +707,9 @@ Main can quote the withdrawal from the current user message.
 }
 ```
 
-The adapter checks up to 240 consecutive characters against one plain user message. Omit `release_quote` when the user supplied no suitable wording. This field applies only to a live rule. A placement or a release in a detached quote review has its own evidence.
+The adapter checks that `release_quote` is a continuous passage of up to 240 characters that the user wrote and sent this turn. Picking a suggestion supplies no quotation. A missing quote, a punctuation-only edit or a copy of the old rule fails the whole write. Main can retry the decision change with the rule intact.
+
+Main still has to judge whether the words revoke the rule and which paths the user meant. If either is unclear, Main should keep the rule in force. A [detached quote](#when-a-scope-retires) has its own review procedure.
 
 The [validation request](../tests/release_history.py) carries a separate historical record.
 

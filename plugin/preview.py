@@ -95,6 +95,31 @@ def patch_notice(paths):
     return "Patched  " + plain(paths[0]["path"]) + more
 
 
+@dataclass(frozen=True, slots=True)
+class RuleLine:
+    ref: str
+    scope: str
+    quote: str
+    other: int
+
+    @classmethod
+    def projected(cls, row, field):
+        scope = "All" if row.get("project") else "+".join(row["nodes"])
+        quote = plain(row.get(field, ""), keep_tabs=True).expandtabs(4)
+        return cls(row["id"], scope, quote, row.get("other_node_count", 0))
+
+    def details(self, style, title):
+        scope = "Project" if self.scope == "All" else self.scope
+        if self.other:
+            scope += f" · {self.other} elsewhere"
+        yield style, f"{title}  {self.ref} · {scope}"
+        if self.quote:
+            for line in self.quote.splitlines():
+                yield TEXT, line
+        else:
+            yield DIM, "No wording in this request"
+
+
 @dataclass(frozen=True)
 class Summary:
     items: list
@@ -102,6 +127,8 @@ class Summary:
     notices: list
     rules: tuple
     omitted_rules: int
+    withdrawals: tuple
+    detail_notices: list
     total: int
     omit: int
     recall: int
@@ -132,7 +159,7 @@ class Summary:
             self.rules,
             width - len(prefix),
             "  ",
-            format_id=lambda item: f"{item[0]}→{item[1]}",
+            format_id=lambda item: f"{item.ref}→{item.scope}",
         )
         if labels.startswith("+"):
             return title if self.omitted_rules else f"Rules {len(self.rules)}"
@@ -349,25 +376,12 @@ class ContextPreview:
         if count := data.get("recoverable_count"):
             noun = "rule" if count == 1 else "rules"
             notices.append(f"{count} {noun} to review")
-        if release := data.get("released_intent"):
-            scope = "All" if release.get("project") else "+".join(release["nodes"])
-            more = len(data.get("earlier_releases", ()))
-            suffix = f" · {more} more" if more else ""
-            if data.get("more_releases"):
-                suffix += " · details on request"
-            notices.append(f"Withdrawn  {release['id']} · {scope}{suffix}")
-        elif data.get("more_releases"):
-            notices.append("Withdrawals on request")
+        rule_position = len(notices)
         if count := data.get("omitted_reply_count"):
             noun = "reply" if count == 1 else "replies"
             notices.append(f"{count} more {noun} on request")
         rules = tuple(
-            (
-                item["id"],
-                "All" if item.get("project") else "+".join(item["nodes"]),
-                " ".join(plain(item["quote"]).split()),
-            )
-            for item in data.get("user_intent", ())
+            RuleLine.projected(row, "quote") for row in data.get("user_intent", ())
         )
         sent = sum(bool(item.decision) for item in entries)
         material = data.get("material", ())
@@ -391,6 +405,28 @@ class ContextPreview:
             )
         elif more_files:
             notices.append(FILES_AVAILABLE)
+        # The map has room for one withdrawal notice. Keep the individual
+        # scopes and only the wording that actually fit in this request.
+        withdrawals = ()
+        detail_notices = notices
+        if first := data.get("released_intent"):
+            withdrawals = tuple(
+                RuleLine.projected(row, "release_quote")
+                for row in (first, *data.get("earlier_releases", ()))
+            )
+            notices = notices.copy()
+            latest = withdrawals[0]
+            line = f"Withdrawn  {latest.ref} · {latest.scope}"
+            if len(withdrawals) > 1:
+                line += f" · {len(withdrawals) - 1} more"
+            if data.get("more_releases"):
+                line += " · details on request"
+                detail_notices.insert(
+                    rule_position, "More withdrawal details on request"
+                )
+            notices.insert(rule_position, line)
+        elif data.get("more_releases"):
+            notices.insert(rule_position, "Withdrawals on request")
         targets = plan.selection.recall_targets
         excerpts = [targets[turn] for turn, _ in plan.recalled if turn in targets]
         return Summary(
@@ -399,6 +435,8 @@ class ContextPreview:
             notices,
             rules,
             data.get("omitted_intent_count", 0),
+            withdrawals,
+            detail_notices,
             (
                 plan.indexed
                 if plan.selection.window_count is None
@@ -447,9 +485,14 @@ class ContextPreview:
             yield item.style, item
         if s.missing:
             yield DIM, f"{s.missing} more on request"
-        if s.rules or s.omitted_rules:
-            yield SKY, s.rule_line(width)
-        for notice in s.notices:
+        for rule in s.rules:
+            yield from rule.details(SKY, "User rule")
+        if s.omitted_rules:
+            noun = "rule" if s.omitted_rules == 1 else "rules"
+            yield DIM, f"{s.omitted_rules} more user {noun} on request"
+        for rule in s.withdrawals:
+            yield from rule.details(REVIEW, "Withdrawn")
+        for notice in s.detail_notices:
             yield SKY, notice
         if history := self.reply_line():
             yield TEAL, history
@@ -581,10 +624,11 @@ class ContextPreview:
                     )
                 line(SKY, "User rules", count)
                 budget = spare - bool(omitted)
-                for i, (_, scope, quote) in enumerate(rules[:shown]):
+                for i, rule in enumerate(rules[:shown]):
+                    scope = rule.scope
                     if len(scope) > width - 10:
                         scope = names(scope.split("+"), width - 10, "+", format_id=str)
-                    text = f"{scope}  {quote}"
+                    text = f"{scope}  {' '.join(rule.quote.split())}"
                     limit = min(3, budget - (shown - i - 1))
                     lines = (
                         excerpt(
