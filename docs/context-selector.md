@@ -861,6 +861,21 @@ python3 tests/plain_chat.py bin/codex-decision-tree --portable
 python3 tests/plain_chat.py bin/codex-decision-tree  # matching private server installed
 ```
 
+### Returning to a task in the same chat
+
+Append `--round-trip` to any command above to continue the conversation. Turn 7 asks for a way to dismiss the export preview. Turn 9 asks for search in the log viewer. The scripted agent records the relevant dependency each time. Nobody opens the graph.
+
+| Request | Selected decisions | Earlier replies in native mode | Earlier replies in portable mode |
+| --- | --- | --- | --- |
+| Turn 7, before the write | D03 | 5–6 | 1–6 |
+| Turn 7, after recording dismissal | D04, D02, D01 | 1–4 | 1–6 |
+| Turn 9, before the write | D04, D02, D01 | 1–4, 7–8 | 1–8 |
+| Turn 9, after recording search | D05, D03 | 5–6 | 1–8 |
+
+The viewer answer on turn 5 belongs to D03. Its first request saw the preview on D02, so the native adapter keeps the version of D02 for a freshness check. Returning to D02 leaves the viewer answer out. After compaction, D03 alone can recover the answer while both versions are current. Changing the file order rule on D01 changes the inputs to D02 and also invalidates that answer.
+
+This applies to new replies when an ordinary turn starts from one decision and the next request moves to an independent branch. Explicit dependencies, joint selections, edits and previously saved replies keep their existing attribution. The [file test](../tests/branch_input.py) also checks the reply after a restart and compaction.
+
 ### When the working position advances
 
 `follow_work(parents, work, created)` computes the new tips from live decisions created on the current path. The host uses them to prepare the next request during ordinary work. At the end of a successful turn it checks the saved position again, then commits the new tips alongside any reply attribution. Temporary questions, edits and reviews never advance it.

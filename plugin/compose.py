@@ -249,6 +249,13 @@ def reply_targets(scope):
     return targets, evidence
 
 
+def decision_targets(sources, tips):
+    """Keep off-path versions for validation without giving them the reply."""
+    nodes = {n: n for n in tips if n in sources}
+    evidence = {n: v for n, v in sources.items() if n not in nodes}
+    return dict(nodes=nodes, evidence=dict.fromkeys(nodes, evidence))
+
+
 def recent_sources(selection, assistant_turns, space):
     """Align a suffix with the assistant messages left in this request.
 
@@ -1347,19 +1354,22 @@ class Composer:
         # An ordinary turn can start a new branch before implementing it.
         # Do not make the card it came from an extra prerequisite. Explicit
         # joins, notes, repairs and edits to existing choices stay intact.
-        if (
+        if self._only_new_choices() and self.focus[0] not in dependency_order(
+            self._follow_parents(), self.created
+        ):
+            return tuple(self.owned)
+        return tuple(dict.fromkeys((*self.focus, *self.owned)))
+
+    def _only_new_choices(self):
+        if not (
             self.created
             and self.follows_work()
             and len(self.focus) == 1
             and self.focus[0] > 0
             and not self.repair
             and self.owned.keys() == self.created.keys()
-            and self._origin_only()
         ):
-            return tuple(self.owned)
-        return tuple(dict.fromkeys((*self.focus, *self.owned)))
-
-    def _origin_only(self):
+            return False
         origin = self.focus[0]
         for n in (origin, *self.created):
             row = self.board.rows.get(n)
@@ -1367,7 +1377,7 @@ class Composer:
                 return False
             if n != origin and fingerprint(row) != self.owned[n]:
                 return False
-        return origin not in dependency_order(self._follow_parents(), self.created)
+        return True
 
     def _follow_parents(self):
         if self.index_seq == (self.board.seq, self.board.input_version):
@@ -1534,14 +1544,9 @@ class Composer:
                     owners = basis.paths if basis else {}
                     if epoch is None:
                         epoch = UNKNOWN_WINDOW
-                evidence = {
-                    n: version for n, version in owners.items() if n not in tips
-                }
-                owners = {n: owners[n] for n in tips if n in owners}
-                targets = dict(
-                    nodes={n: n for n in owners},
-                    evidence=dict.fromkeys(owners, evidence),
-                )
+                targets = decision_targets(owners, tips)
+            if owners and targets:
+                owners = {n: owners[n] for n in targets["nodes"].values()}
             advance = success and self.created
             save_paths = self.patches.finish(success)
             if (
@@ -1983,6 +1988,8 @@ class Composer:
             origin = nodes[0]
             if origin in previous and origin not in projection.selection.order:
                 self.sources[origin] = previous[origin]
+                if self._only_new_choices():
+                    self.targets = decision_targets(self.sources, self.owned)
         distances = self.page_distances(inputs, projection.selection)
         self.native_pages = Remainder.attach(
             self.board,

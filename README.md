@@ -56,7 +56,7 @@ Click **Context** or **Preview** to see [what Main will receive](docs/guide.md#p
 <details>
 <summary>How Codex picks up the work</summary>
 
-You can leave the graph alone. The working position follows new choices as you chat. [Compare six turns](https://1ring2rta.github.io/codex-decision-tree/#requests) to see what reaches the model when you change topics.
+You can leave the graph alone. The working position follows new choices as you chat. [Compare six turns](https://1ring2rta.github.io/codex-decision-tree/#requests) to see what reaches the model when you change topics, then [switch back](docs/context-selector.md#returning-to-a-task-in-the-same-chat).
 
 The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 

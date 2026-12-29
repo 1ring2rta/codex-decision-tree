@@ -18,7 +18,7 @@ def pause_request(*work):
     tui.wait_for("Next input · D01")
 
 
-def check_saved(thread, number, origin, *work):
+def check_saved(thread, number, origin, *work, independent=False):
     with sqlite3.connect(thread / "board.sqlite3") as db:
         (raw,) = db.execute(
             "SELECT payload FROM events WHERE id=? ORDER BY seq DESC LIMIT 1", (number,)
@@ -28,10 +28,24 @@ def check_saved(thread, number, origin, *work):
         (nodes,) = db.execute("SELECT nodes FROM working").fetchone()
         assert json.loads(nodes) == list(work), nodes
         if not tui.portable:
-            (owners,) = db.execute(
-                "SELECT owners FROM turn_sources ORDER BY rowid DESC LIMIT 1"
+            owners, targets = db.execute(
+                "SELECT owners,targets FROM turn_sources ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
-            assert set(map(int, json.loads(owners))) == {origin, *work}, owners
+            actual = set(map(int, json.loads(owners)))
+            if independent:
+                # The consumed steer started on D01. It supplied a version
+                # for validation, but only D08 received the new answer.
+                assert actual == set(work), owners
+                (first,) = db.execute(
+                    "SELECT owners FROM turn_sources ORDER BY rowid LIMIT 1"
+                ).fetchone()
+                basis = {str(origin): json.loads(first)[str(origin)]}
+                assert json.loads(targets) == dict(
+                    nodes={str(n): n for n in work},
+                    evidence={str(n): basis for n in work},
+                )
+            else:
+                assert actual == {origin, *work} and targets is None, (owners, targets)
 
 
 def steer():
@@ -65,7 +79,7 @@ def steer():
     reply(8, followup, "D01", tool=True, after=("D08",))
     tui.wait_for("Working · D08")
     tui.wait_for("Next input · D07")
-    check_saved(thread, 8, 1, 8)
+    check_saved(thread, 8, 1, 8, independent=True)
     text = "Use the newer preview"
     tui.send(text)
     reply(9, text, "D07")

@@ -1455,6 +1455,29 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.change_rule(1, "Verify the spelling.")
         self.assertIn("saved", await self.tool_call([new]))
 
+    async def test_recalled_branch_reply_checks_the_starting_rule_on_write(self):
+        self.fixture()
+        self.b.native = True
+        self.event("turn/started", turn=dict(id="branch"))
+        await self.native_request("branch")
+        new = dict(decision="Preview the labels", reason="Why", impact="Display")
+        self.assertIn("saved", await self.tool_call([new]))
+        branch = await self.native_request("branch")
+        self.assertEqual(branch["context"]["work"], ["D03"])
+        self.complete("branch", reply="Show the first ten labels.")
+
+        self.event("turn/started", turn=dict(id="next"))
+        read = await self.native_request("next", epoch=8, assistant_turns=[])
+        self.assertEqual(read["reply_nodes"], {"branch": ["D03"]})
+        self.assertNotIn("D02", str(read["context"]))
+        self.change_rule(2)
+        update = dict(new, decision="Save the label preview", depends_on=[3])
+        self.assertIn("Inputs changed", (await self.tool_call([update]))["error"])
+        self.assertNotIn(4, self.ui.board.rows)
+        fresh = await self.native_request("next", epoch=8, assistant_turns=[])
+        self.assertFalse(fresh["recalled"])
+        self.assertIn("saved", await self.tool_call([update]))
+
     async def test_project_only_context_checks_project_rules(self):
         self.open()
         self.b.native = True

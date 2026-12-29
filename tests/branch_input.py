@@ -133,6 +133,11 @@ def run():
         "D05": folder.name + "/overlap.py",
         "D01": folder.name + "/settings.py",
     }
+    if not tui.portable:
+        restored = {
+            reply["text"]: reply["nodes"] for reply in reopened["prior_replies"]
+        }
+        assert restored[f"Local response {start + 5}"] == ["D05"]
     tui.check_exit()
     print(
         "PASS  used the split before implementation, saved the branch only on success"

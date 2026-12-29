@@ -1,4 +1,4 @@
-"""Compare every request in six chat turns without interacting with the graph."""
+"""Compare ordinary chat requests. Use --round-trip to revisit both tasks."""
 
 import json
 import sys
@@ -29,6 +29,20 @@ WRITES = {
     ),
     PROMPTS[4]: dict(
         decisions=[decision("Use a scrollable log viewer in the terminal")]
+    ),
+}
+RETURN = (
+    "Back to the dashboard. Add a way to dismiss the file export preview.",
+    "What does dismissing the preview do?",
+    "Make the log viewer searchable.",
+    "Which shortcuts search the log viewer?",
+)
+RETURN_WRITES = {
+    RETURN[0]: dict(
+        decisions=[decision("Dismiss the web preview by clicking outside it", 2)]
+    ),
+    RETURN[2]: dict(
+        decisions=[decision("Search the log viewer with a slash prompt", 3)]
     ),
 }
 
@@ -63,18 +77,26 @@ def snapshot(request, turn, replies, *, after=False):
             expected = ["D01"]
         elif stage < 6:
             expected = ["D02", "D01"]
-        else:
+        elif stage < 8:
             expected = ["D03"]
+        elif stage < 10:
+            expected = ["D04", "D02", "D01"]
+        else:
+            expected = ["D05", "D03"]
         assert choices == expected and work == expected[:1]
-        assert rules == (["I01"] if stage < 6 else [])
+        assert rules == (["I01"] if "D01" in expected else [])
     users = messages(request, "user")
     delivered = [i for i, text in enumerate(PROMPTS, 1) if text in users]
     assert delivered == list(range(1, turn + 1))
     previous = messages(request, "assistant")
     visible = [n for n, text in replies.items() if text in previous]
-    scoped = RECORDS and not tui.portable and stage == 6
-    expected_replies = [n for n in replies if n == 5] if scoped else list(replies)
-    assert visible == expected_replies
+    expected_replies = list(replies)
+    if RECORDS and not tui.portable:
+        # Turns 5, 6, 9 and 10 concern only the log viewer. Check both
+        # directions, including the request immediately after a write.
+        viewer = "D03" in choices
+        expected_replies = [n for n in replies if (n in (5, 6, 9, 10)) == viewer]
+    assert visible == expected_replies, (turn, after, visible, expected_replies)
     return dict(
         work=work, decisions=choices, rules=rules, assistant=visible, user=delivered
     )
@@ -107,6 +129,10 @@ def replay(*, tracking):
 
 
 if __name__ == "__main__":
+    if "--round-trip" in sys.argv[2:]:
+        sys.argv.remove("--round-trip")
+        PROMPTS += RETURN
+        WRITES.update(RETURN_WRITES)
     flags = {"--stock", "--quiet-map"}.intersection(sys.argv[2:])
     for flag in flags:
         sys.argv.remove(flag)

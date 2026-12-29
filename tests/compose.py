@@ -106,7 +106,7 @@ class TestCompose(unittest.TestCase):
         self.assertEqual(c.patch_scope(), (7,))
         self.assertEqual(c.focus, (4,))
         self.assertEqual(Composer(b).work, (4,))
-        # The answer still spans two paths. It cannot claim an edit
+        # The earlier prompt is still evidence. It cannot claim an edit
         # to the old path made after that path left the request.
         b.correct(b.rows[4], "New report")
         self.assertNotIn("New report", packed(c.project("check", 128000, 1)))
@@ -115,6 +115,98 @@ class TestCompose(unittest.TestCase):
         c.finish("check", True)
         self.assertEqual(Composer(b).work, (7,))
         self.assertNotIn("Joint conclusion", packed(c.project("later", 128000, 2)))
+
+    def test_branch_reply_follows_the_delivered_branch_and_checks_its_origin(self):
+        c, b = self.c, self.board
+        c.use([4])
+        c.project("viewer", 128000)
+        version = c.sources[4]
+        branch = self.add("Log viewer", 6)
+        c.project("viewer", 128000)
+        c.reply = "Show the newest log entries first."
+        c.finish("viewer", True)
+
+        # The branch can recover its own answer without importing D04.
+        current = Composer(b)
+        plan = current.project("defaults", 128000, 1, complete_window=True)
+        self.assertEqual(plan["reply_nodes"], {"viewer": ["D07"]})
+        self.assertEqual(
+            plan["recalled"], [["viewer", "Show the newest log entries first."]]
+        )
+        self.assertNotIn("D04", packed(plan))
+        self.assertEqual(current.cache.delivered_basis(plan).paths[4], version)
+        current.use([4])
+        back = current.project("export", 128000, 1, assistant_turns=["viewer"])
+        self.assertEqual(back["omit"], ["viewer"])
+        self.assertFalse(back["recalled"])
+
+        # A change to the earlier prompt must still invalidate the answer.
+        current.use([branch])
+        b.correct(b.rows[4], "Revise the report")
+        changed = current.project("later", 128000, 1, assistant_turns=["viewer"])
+        self.assertEqual(changed["omit"], ["viewer"])
+        self.assertFalse(current.project("later", 128000, 1)["recalled"])
+
+    def test_independent_parallel_choices_share_the_reply_only_with_each_other(self):
+        c = self.c
+        c.use([4])
+        c.project("two", 128000)
+        left = self.add("Search logs")
+        c.project("two", 128000)
+        right = self.add("Filter entries", 5)
+        current = c.project("two", 128000)
+        self.assertEqual(current["context"]["work"], ["D07", "D08"])
+        c.reply = "Both tools accept standard input."
+        c.finish("two", True)
+
+        def check(work, omit, labels):
+            c.use(work)
+            self.assertEqual(
+                c.project("visible", 128000, 1, assistant_turns=["two"])["omit"], omit
+            )
+            recalled = c.project("after", 128000, 1)
+            self.assertEqual(recalled.get("reply_nodes", {}).get("two"), labels)
+
+        check([4], ["two"], None)
+        check([left], [], None)
+        check([right], [], None)
+        check([left, right], [], ["D07", "D08"])
+
+    def test_real_dependency_and_explicit_join_keep_their_original_owners(self):
+        c = self.c
+        for turn, work, parents in (
+            ("direct", [4], [4]),
+            ("transitive", [5], [6]),
+            ("join", [4, 5], []),
+        ):
+            c.use(work)
+            c.project(turn, 128000)
+            tip = self.add(f"Export {turn}", *parents)
+            c.project(turn, 128000)
+            c.reply = turn
+            c.finish(turn, True)
+            reply = c.history(1).replies[0]
+            self.assertEqual(reply.ref, turn)
+            self.assertEqual(list(reply.owners), [*work, tip])
+            self.assertFalse(reply.evidence)
+            c.use(work)
+            visible = c.project("again", 128000, 1, assistant_turns=[turn])
+            self.assertNotIn(turn, visible["omit"])
+            self.assertNotIn(turn, c.project("again", 128000, 1).get("reply_nodes", {}))
+
+    def test_reply_uses_the_last_request_even_if_work_moves_before_completion(self):
+        c = self.c
+        c.use([4])
+        c.project("answer", 128000)
+        branch = self.add("Log viewer")
+        c.project("answer", 128000)
+        c.use([6])
+        c.reply = "Show recent errors."
+        c.finish("answer", True)
+        self.assertEqual(Composer(self.board).work, (6,))
+        reply = c.history(1).replies[0]
+        self.assertEqual(list(reply.owners), [branch])
+        self.assertEqual(list(reply.evidence[branch]), [4])
 
     def test_request_keeps_joint_and_private_material_then_cancels_follow(self):
         c, b = self.c, self.board
