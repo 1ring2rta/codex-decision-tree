@@ -80,6 +80,11 @@ class Provider(IntentProvider):
                     return dict(
                         decisions=[], intents=[dict(quote=VALIDATION, project=True)]
                     )
+                if "node scope" in error:
+                    return dict(
+                        decisions=[],
+                        intents=[dict(id=4, revision=1, retire=True, release_quote="F1")],
+                    )
                 return None
             if prompt == REPLAY:
                 return None
@@ -139,9 +144,10 @@ def check_project_scope():
     select("Home")
     count = len(tui.requests)
     tui.send(REPEAT)
-    tui.wait_for(f"Local response {count + 3}")
+    tui.wait_for(f"Local response {count + 4}")
     assert "direct targets" in tui.record_result(tui.requests[count + 1])["error"]
-    assert "node scope" in tui.record_result()["error"]
+    assert "node scope" in tui.record_result(tui.requests[count + 2])["error"]
+    assert "previous rule" in tui.record_result()["error"]
     select("Home", "Down")
     test = {SCORE: ["D02"], INTERVALS: ["D01", "D02"], SUGGESTION: None}
     scopes(turn("Verify test scoring.", "D02"), test)

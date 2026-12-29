@@ -536,6 +536,80 @@ class Intent(unittest.TestCase):
         self.assertEqual(self.board.intents[1]["quote"], original)
         self.assertFalse(self.board.intent_releases)
 
+    def test_words_inside_a_repeated_rule_are_not_a_withdrawal(self):
+        previous = "“Drop incomplete rows.”"
+        (ref,) = self.save(dict(quote=previous, project=True), texts=(previous,))
+        before = self.board.seq
+        for text, fragment in (
+            (previous, "Drop"),
+            (previous, "D"),
+            ("What does “Drop incomplete rows” mean?", "incomplete"),
+            ("Drop incomplete rows。", "rows。"),
+            ("Drop incomplete rows. Drop incomplete rows.", "Drop"),
+            ("Drop incomplete rows. Drop incomplete rows.", "rows. Drop"),
+            (previous, "“Drop"),
+            (previous, "rows.”"),
+        ):
+            with self.subTest(text=text, fragment=fragment):
+                with self.assertRaisesRegex(ValueError, "previous rule"):
+                    self.save(
+                        dict(quote="Separate request.", nodes=[1]),
+                        dict(ref, retire=True, release_quote=fragment),
+                        turn="repeat",
+                        texts=(text, "Separate request."),
+                    )
+                self.assertEqual(self.board.seq, before)
+        fresh = Board(self.home, self.board.thread)
+        self.assertEqual(fresh.intents, self.board.intents)
+        self.assertFalse(fresh.intent_releases)
+        self.assertEqual(fresh.intents[1]["quote"], previous)
+
+    def test_withdrawal_can_requote_the_rule_or_repeat_its_words_elsewhere(self):
+        previous = "Drop incomplete rows."
+        full = "Stop following “Drop incomplete rows.”"
+        cases = (
+            ((full,), full),
+            ((previous + " Drop this requirement.",), "Drop"),
+            (("Drop this requirement. " + previous,), "Drop"),
+            ((previous, "Drop this requirement."), "Drop"),
+            (("Drop this requirement.", previous), "Drop"),
+            (("Drop",), "Drop"),
+        )
+        for n, (sources, proof) in enumerate(cases):
+            with self.subTest(sources=sources):
+                turn = f"release-{n}"
+                (ref,) = self.save(dict(quote=previous, nodes=[1, 2]), texts=(previous,))
+                self.save(
+                    dict(ref, retire=True, nodes=[1], release_quote=proof),
+                    turn=turn,
+                    texts=sources,
+                )
+                fresh = Board(self.home, self.board.thread)
+                self.assertEqual(fresh.intent_releases[1].quote, proof)
+                self.assertEqual(fresh.intents[ref["id"]]["nodes"], [2])
+                self.board.revert_turns({turn})
+                self.assertEqual(self.board.intents[ref["id"]]["nodes"], [1, 2])
+
+    def test_overlapping_repetitions_and_independent_occurrences(self):
+        (ref,) = self.save(dict(quote="aba", project=True), texts=("aba",))
+        with self.assertRaisesRegex(ValueError, "previous rule"):
+            self.withdraw(ref, "ababa")
+        # The same fragment also occurs separately after the repeated rule.
+        self.save(
+            dict(ref, retire=True, release_quote="ba"), texts=("ababa ba",), turn="end"
+        )
+        self.assertEqual(self.board.intent_releases[None].quote, "ba")
+
+    def test_repeated_rule_can_be_part_of_explicit_withdrawal(self):
+        rule = "取消自动上传。"
+        (ref,) = self.save(dict(quote=rule, project=True), texts=(rule,))
+        release = dict(ref, retire=True, release_quote="取消")
+        with self.assertRaisesRegex(ValueError, "previous rule"):
+            self.save(release, texts=("「取消自动上传」指的是什么？",))
+        instruction = "撤销“取消自动上传”这条要求。"
+        self.withdraw(ref, instruction, turn="change")
+        self.assertEqual(self.board.intent_releases[None].quote, instruction)
+
     def test_scope_comparison_keeps_distinct_technical_requirements(self):
         quote = "Use --mode V1.2"
         self.save(dict(quote=quote, nodes=[1]), texts=(quote,))

@@ -731,6 +731,8 @@ To withdraw a live rule, Main must quote the user's explicit withdrawal from thi
 
 The adapter checks that `release_quote` is a continuous passage of up to 240 characters that the user wrote and sent this turn. Picking a suggestion supplies no quotation. A missing quote, a punctuation-only edit or a copy of the old rule fails the whole write. Main can retry the decision change with the rule intact.
 
+Suppose the rule is “Drop incomplete rows.” The user asks “What does ‘Drop incomplete rows’ mean?” Quoting just “Drop” would remove the very rule under discussion. The adapter checks whether those words also occur outside the repeated rule in the user's own text. A full instruction such as “Stop following ‘Drop incomplete rows’” can include the old rule. In a mixed edit, the adapter uses the delivered sentence to locate repetitions and only the handwritten spans to verify the withdrawal.
+
 Main still has to judge whether the words revoke the rule and which paths the user meant. If either is unclear, Main should keep the rule in force. A [detached quote](#when-a-scope-retires) has its own review procedure.
 
 The [validation request](../tests/release_history.py) carries a separate historical record.

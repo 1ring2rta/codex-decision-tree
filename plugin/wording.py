@@ -5,6 +5,24 @@ import json
 import re
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class TypedEdit:
+    """One delivered edit. Only the typed spans may supply evidence this turn."""
+
+    body: str
+    spans: tuple[tuple[int, int], ...]
+
+
+def quote_spans(messages):
+    """Keep surrounding text available to recognize a repeated rule."""
+    for message in messages:
+        if isinstance(message, str):
+            yield message, 0, len(message)
+        else:
+            for start, end in message.spans:
+                yield message.body, start, end
+
+
 @dataclass(frozen=True, slots=True)
 class EditSource:
     """A transient map of the submitted edit. Never store the draft or its ranges."""
@@ -37,10 +55,12 @@ class EditSource:
                 if len(self.typed) > 8:
                     event["more_typed_ranges"] = len(self.typed) - 8
 
-    def fragments(self, delivered):
+    def evidence(self, delivered):
         if not self.kind:
-            return (delivered,)
-        return tuple(delivered[i:j] for i, j in self.typed if delivered[i:j].strip())
+            return delivered
+        spans = tuple((i, j) for i, j in self.typed if delivered[i:j].strip())
+        if spans:
+            return TypedEdit(delivered, spans)
 
 
 def replacement(row, decision):

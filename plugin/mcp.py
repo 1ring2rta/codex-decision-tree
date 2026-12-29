@@ -38,7 +38,7 @@ INTENT = {
         "type": "string",
         "minLength": 1,
         "maxLength": 240,
-        "description": "Required to retire a live rule. Quote the user's explicit withdrawal from this turn. Keep the rule if evidence is missing. Omit for detached quotes in review.",
+        "description": "Required to retire a live rule. Quote this turn's explicit withdrawal, including words outside the repeated rule. Keep the rule if unclear. Omit for detached quotes in review.",
     },
     "retire_nodes": {
         "type": "array",

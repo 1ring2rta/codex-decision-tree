@@ -22,15 +22,6 @@ def signature(texts):
     return tuple(sha256(text.encode()).digest() for text in texts)
 
 
-def quote_sources(messages):
-    """Split a mixed edit only at attribution time. It uses one message slot."""
-    for item in messages:
-        if isinstance(item, str):
-            yield item
-        else:
-            yield from item
-
-
 @dataclass(frozen=True, slots=True)
 class ReviewInput:
     """A temporary selection bound to the edit or merge that requested it."""
@@ -48,9 +39,8 @@ class ReviewInput:
         """Called only for the exact user item matching this request and turn."""
         if self.edit_source and composer.review == self.receipt:
             body = texts[0].partition("\n")[2]
-            parts = self.edit_source.fragments(body)
-            if parts:
-                composer.user_texts.append(parts[0] if len(parts) == 1 else parts)
+            if evidence := self.edit_source.evidence(body):
+                composer.user_texts.append(evidence)
 
 
 @dataclass

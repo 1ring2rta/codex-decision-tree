@@ -33,7 +33,7 @@ from compose import (
     StaleInputs,
     continuity,
 )
-from inputs import ReviewInput, SubmittedInputs, quote_sources, text_parts
+from inputs import ReviewInput, SubmittedInputs, text_parts
 from registration import CONTEXT, Registration
 from reviews import StaleReview, UnreadReplacement
 from wording import EditSource, mark_wording
@@ -1220,9 +1220,7 @@ class Bridge:
                 args,
                 origins=c.focus if scoped else (),
                 turn=self.turn if live else None,
-                texts=tuple(quote_sources(c.user_texts))
-                if live and args.get("intents")
-                else (),
+                texts=tuple(c.user_texts) if live and args.get("intents") else (),
                 review=c.review if live and c.repair else None,
                 review_path=path,
                 chat_receipts=c.chat_receipts if live else None,

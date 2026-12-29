@@ -22,6 +22,7 @@ from keys import ESC, HOME, END, LEFT, RIGHT, ENTER, UP, DOWN, PGUP, PGDN, TRANS
 from panel import wording_note
 from terminal import Terminal
 from viewport import Viewport
+from wording import quote_spans
 
 
 class Screen(unittest.TestCase):
@@ -245,6 +246,41 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.intents[1]["quote"], rule)
         self.assertFalse(resumed.intent_releases)
 
+    async def test_typed_end_of_repeated_rule_cannot_withdraw_it(self):
+        rule = "Keep raw labels."
+        text, _ = self.edit_option(
+            "Keep raw values.",
+            "1",
+            *(["\x7f"] * 7),
+            "labels. Drop it.",
+            steering=True,
+            prior=rule,
+        )
+        self.assertEqual(text, "Edit D01\n" + rule + " Drop it.")
+        self.deliver(text)
+        b = self.ui.board
+        release = dict(id=1, revision=1, retire=True)
+        before = b.seq
+        for proof, reason in (("Keep raw", "consecutive"), ("labels.", "previous rule")):
+            with self.subTest(proof=proof), self.assertRaisesRegex(ValueError, reason):
+                await self.b.record(
+                    b.thread,
+                    dict(decisions=[], intents=[dict(release, release_quote=proof)]),
+                )
+            self.assertEqual(b.seq, before)
+        await self.b.record(
+            b.thread,
+            dict(decisions=[], intents=[dict(release, release_quote="Drop it.")]),
+        )
+        fresh = Board(self.home, b.thread)
+        self.assertFalse(fresh.intents)
+        self.assertEqual(fresh.intent_releases[None].quote, "Drop it.")
+
+    def typed_parts(self):
+        messages = self.b.composer.user_texts
+        self.assertEqual(len(messages), 1)
+        return tuple(body[i:j] for body, i, j in quote_spans(messages))
+
     async def test_only_contiguous_typed_characters_in_a_delivered_steer_can_be_quoted(
         self,
     ):
@@ -260,7 +296,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         )
         b = self.ui.board
         self.deliver(text)
-        self.assertEqual(list(self.b.composer.user_texts), [(left, right)])
+        self.assertEqual(self.typed_parts(), (left, right))
         for bad in (option, left + right, "Résumé Use", "folds." + right, "Edit D01"):
             with (
                 self.subTest(bad=bad),
@@ -319,7 +355,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(event["edit_source"], "edited_suggestion")
         self.deliver(text)
-        self.assertEqual(list(self.b.composer.user_texts), ["new "])
+        self.assertEqual(self.typed_parts(), ("new ",))
 
     async def test_edit_hint_is_bounded_but_all_fragments_share_one_message_slot(self):
         words = [f"section-{n}" for n in range(10)]
@@ -328,7 +364,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(event["typed_ranges"]), 8)
         self.assertEqual(event["more_typed_ranges"], 2)
         self.deliver(text)
-        self.assertEqual(list(self.b.composer.user_texts), [tuple(words)])
+        self.assertEqual(self.typed_parts(), tuple(words))
         args = dict(decisions=[], intents=[dict(quote=words[-1], nodes=[1])])
         result = await self.b.record(self.ui.board.thread, args)
         self.assertIn("saved_intents", result)

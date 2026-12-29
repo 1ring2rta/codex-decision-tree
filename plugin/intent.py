@@ -13,7 +13,7 @@ from context_selector import (
     replacement_choices,
 )
 from reviews import live_sources, read_receipt
-from wording import mark_wording
+from wording import TypedEdit, mark_wording, quote_spans
 
 INLINE_CANDIDATES = 32
 REVIEW_PAGE_BYTES = 4096
@@ -643,11 +643,39 @@ def _check_quote(quote, texts):
         not isinstance(quote, str)
         or not quote.strip()
         or len(quote) > 240
-        or not any(quote in text for text in texts)
+        or not any(text.find(quote, a, b) >= 0 for text, a, b in quote_spans(texts))
     ):
         raise ValueError(
             "Quote up to 240 exact consecutive characters of a current user message"
         )
+
+
+def _withdrawal_words(quote, old_quote, texts):
+    """Require a letter or number outside all copies of the previous rule."""
+    rule = _rule_words(old_quote)
+    width = len(rule)
+    if not width:
+        return True
+    if _rule_words(quote) == rule:
+        return False
+    for text, start, end in quote_spans(texts):
+        pos = start
+        while (at := text.find(quote, start, end)) >= 0:
+            # Look beyond the typed span for an old rule completed by editing
+            # a suggestion. Only the exact typed passage can supply new words.
+            pos = max(at, pos)
+            while pos < at + len(quote):
+                if not text[pos].isalnum():
+                    pos += 1
+                    continue
+                # Skip to the end of the rightmost copy covering this character.
+                match = text.rfind(rule, max(0, pos - width + 1), pos + width)
+                if match < 0:
+                    return True
+                pos = match + width
+            # The next occurrence must reach at least one unchecked character.
+            start = pos - len(quote) + 1
+    return False
 
 
 def _validate(item, rows, texts):
@@ -905,7 +933,7 @@ def _resolve(db, cutoff, rows, item, nodes, turn, previous, review):
     return dict(placed, pending=True)
 
 
-def _change(db, cutoff, rows, item, quote, nodes, turn, *, review):
+def _change(db, cutoff, rows, item, quote, nodes, turn, *, review, texts):
     number, revision = item["id"], item["revision"]
     previous = db.execute(
         """SELECT quote,turn,nodes FROM intents
@@ -935,8 +963,11 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, review):
                 f"Withdrawing I{number:02} requires release_quote from the current user message. "
                 "Quote the explicit withdrawal or retry without retiring this rule."
             )
-        if _rule_words(withdrawal) == _rule_words(old_quote):
-            raise ValueError("Quote the withdrawal, not the previous rule")
+        if not _withdrawal_words(withdrawal, old_quote, texts):
+            raise ValueError(
+                "Quote the user's withdrawal outside the previous rule. "
+                "The full withdrawal may include the rule."
+            )
     elif not any(c.isalnum() for c in quote):
         raise ValueError("Quote the replacement rule from the current user message")
     if scopes and item.get("project"):
@@ -1018,7 +1049,7 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
         not isinstance(turn, str)
         or not turn.strip()
         or not isinstance(texts, tuple)
-        or not all(isinstance(t, str) for t in texts)
+        or not all(isinstance(t, (str, TypedEdit)) for t in texts)
     ):
         raise ValueError("No current user message for intent attribution")
     create_table(db)
@@ -1047,6 +1078,7 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
                 nodes,
                 source_turn,
                 review=review,
+                texts=texts,
             )
         )
         # A partial withdrawal reports the remaining nodes, even when it
