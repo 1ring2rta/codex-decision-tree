@@ -1299,6 +1299,7 @@ class TestGraph(unittest.TestCase):
                 id=3,
                 revision=3,
                 previous="Option 3",
+                previous_aligned=True,
                 review=[
                     dict(id=4, revision=2),
                     dict(id=5, revision=2),

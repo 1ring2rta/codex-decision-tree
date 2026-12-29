@@ -91,6 +91,67 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertEqual(read.call_count, 1)
         self.assertFalse(self.ui.bridge.writer)
 
+    def test_request_shows_the_origin_of_wording_without_changing_the_edit(self):
+        self.fork()
+        v, b, c = self.view, self.board, self.composer
+        b.change(b.rows[1], aligned=True, processed=True)
+        b.change(b.rows[2], key_override=True, processed=True)
+        b.correct(b.rows[3], "By subject")
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=3, revision=2, decision="Write one row per subject."),
+                ]
+            )
+        )
+        b.correct(b.rows[4], "Retain the predictions.")
+        b.record(
+            dict(
+                decisions=[
+                    dict(id=4, revision=2, decision="Retain the predictions."),
+                ]
+            )
+        )
+        sequence = b.seq
+        self.screen(12, 79)
+        self.ui.command("D03+D04")
+        v.act("details")
+        for width in (79, 119, 179):
+            frame = self.screen(24, width)
+            self.assertIn("D01 · You agreed", frame)
+            self.assertIn("D02  Fit a classifier.", frame)
+            self.assertIn("D03 · Main reworded", frame)
+            self.assertIn("D04 · Edit as sent", frame)
+            self.assertNotIn("By subject", frame)
+            self.assertNotIn("D02 · You agreed", frame)
+        v.mouse(0, *self.point("↳ D01", 24, 179), False)
+        self.assertIn("Enter Edit D01", self.screen(24, 179))
+        self.ui.key(ENTER)
+        self.assertEqual(self.ui.target, 1)
+        self.assertEqual(self.ui.text, "")
+        self.ui.key(ESC)
+        self.assertEqual(c.work, (3, 4))
+        self.assertEqual(b.seq, sequence)
+        self.assertFalse(self.ui.bridge.writer)
+
+    def test_empty_or_pending_request_rows_never_borrow_agreement(self):
+        self.fork()
+        v, b, c = self.view, self.board, self.composer
+        b.change(b.rows[1], aligned=True, processed=True)
+        b.correct(b.rows[2], "Use a different model.")
+        v.sync()
+        v.act("details")
+        self.assertIn("D02 · Edit pending", self.screen(18, 137))
+        packet = c.project("working", 128000)["context"]
+        self.assertTrue(any(item.get("aligned") for item in packet["choices"]))
+        self.assertIn("D01 · You agreed", self.screen(18, 137))
+        b.change(b.rows[1], needs_review=True)
+        c.project("working", 128000)
+        frame = self.screen(18, 137)
+        self.assertIn("D01  Review", frame)
+        self.assertNotIn("You agreed", frame)
+        self.assertNotIn("Split by participant.", frame)
+
     def test_clear_and_undo_cover_a_project_release_before_the_first_card(self):
         b, c = self.board, self.composer
 

@@ -613,6 +613,14 @@ Ordinary replies on a note path carry a `targets` mapping from the cards in the 
 
 Complete cards share the request budget with decisions and user rules. When a packet has `omitted_material_count`, pass `decisions=[]` and its `material_cursor` to `record_decision`. Each page carries up to 12 entries within 8 KiB. Follow the returned cursor until absent. A long answer has a `reply_parts` count on the question and numbered `reply_part` entries under the same ID. Local storage keeps up to 16,000 characters of a reply and flags longer answers with `reply_truncated`. A changed card invalidates its pending page. The [material test](../tests/material_budget.py) follows 24 notes and an answer through compaction, restart and a change to the split.
 
+## Decision wording
+
+The adapter can verify actions on a particular version of a choice. For example, you submit “Group by person” and Main records “Use one fold per person.” The request carries `edit: "reworded"` beside that decision. The label contains no copy of the edit. An exact match, including a picked suggestion, carries `edit: "as_submitted"`. Local agreement adds `aligned: true`. These fields describe wording only. They grant no permissions.
+
+The text and its labels share the [same budget and page](#reading-a-long-dependency-path). An ID or pending status alone carries neither. When you edit an earlier choice, `previous_aligned` and `previous_edit` refer to the `previous` text in the edit event. History pages attach the evidence to `previous_decision`. Changing a title, star or link preserves the evidence. Rewriting the decision clears it, even if Main later returns to the same words.
+
+Older maps can recover a label from a submitted edit and its matching acknowledgement in the local log. The adapter checks up to 16 earlier revisions of that choice and leaves ambiguous cases unlabeled. It never rewrites the log on read. [Tests](../tests/graph_request.py) cover reload, failed delivery, review and pagination.
+
 ## User intent
 
 Main can associate a short, exact quotation with specific decisions or the project. For example, the user may require “Score every participant equally” while leaving the split strategy open. This requirement belongs in `user_intent` and the split choice belongs in `choices`. The launcher checks ordinary text against both the input sent by the client and the user item Codex reports for that turn. A confirmed edit can also supply its own correction.

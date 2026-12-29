@@ -36,6 +36,7 @@ from compose import (
 from inputs import ReviewInput, SubmittedInputs, text_parts
 from registration import CONTEXT, Registration
 from reviews import StaleReview, UnreadReplacement
+from wording import mark_wording
 from resume_flags import ResumeError
 import reconcile
 
@@ -1485,6 +1486,8 @@ class Bridge:
             revision=source["revision"],
             review=[dict(id=r["id"], revision=r["revision"]) for r in batch],
         )
+        if "decision" in event:
+            mark_wording(event, source)
         if number in self.board.reviews.at_source:
             event.update(
                 review_inputs(source, self.board.rows, self.board.review_losses)
@@ -1533,10 +1536,11 @@ class Bridge:
             intent["opened_from"] = dict(
                 id=node, revision=revision, decision=row["value"]["decision"]
             )
+            mark_wording(intent["opened_from"], row)
             if projected_bytes(intent) > REPAIR_BYTES - 256:
                 # A long user edit can exceed the entire continuity budget.
                 # Its full text is available from the decision list.
-                del intent["opened_from"]["decision"]
+                intent["opened_from"] = dict(id=node, revision=revision)
         if c and not path and self.board.pending_intents(number):
             review = number, source["review_span"][0]
             intent["intent_review"] = self.board.review_page(
@@ -1705,6 +1709,8 @@ class Bridge:
             else:
                 affected = (self.board.rows[r["id"]] for r in before[1:])
                 pending = [r for r in affected if r.get("review_owner") == owner]
+            previous = {}
+            mark_wording(previous, before[0])
             review = self.repair_event(
                 params,
                 source,
@@ -1712,6 +1718,7 @@ class Bridge:
                 path=bound,
                 action="edit",
                 previous=before[0]["value"]["decision"],
+                **{"previous_" + k: v for k, v in previous.items()},
             )
         except Exception:
             self.board.rollback(before)

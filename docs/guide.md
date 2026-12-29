@@ -48,6 +48,19 @@ The editor shows the decision you’re changing above the chat. On smaller scree
 
 Once submitted, the correction replaces the choice under the same ID in **Processed**. Its previous reason, impact and suggested replacements disappear. The original stays in local history.
 
+### Whose words are these?
+
+Open **Context** or **View details** and look beside the decision text.
+
+| Label | What happened |
+| --- | --- |
+| **You agreed** | You accepted this wording locally. |
+| **Edit as sent** | Main kept the edit you submitted, including a suggestion you picked. |
+| **Main reworded** | Main rewrote your edit. Check whether it still says what you meant. |
+| **Edit pending** | Main has yet to apply the edit. |
+
+Each label covers one version of the text. A later rewrite clears the earlier label. An unlabeled choice has no verified attribution here. **Processed** tracks what you’ve handled. The star marks importance. To check what you asked for, read [User intent](context-selector.md#user-intent) on the card.
+
 ### Find a saved branch
 
 After an interruption, **Working** still shows the starting card. Press **Enter** there. The right side includes decisions that came from this card under **Derived**. If a result also depends on this card, it appears once under **Downstream**. Earlier turns can share the same starting point.

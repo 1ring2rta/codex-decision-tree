@@ -423,6 +423,21 @@ class IntentReview(unittest.TestCase):
             review=review,
         )
 
+    def test_recovery_distinguishes_the_previous_wording_from_each_candidate(self):
+        b = self.b
+        b.change(b.rows[3], processed=True, aligned=True)
+        self.seed()
+        self.edit()
+        self.changes[2]["revision"] = b.rows[3]["revision"]
+        self.finish()
+        b.change(b.rows[2], processed=True, aligned=True)
+        page = self.compare(self.review, dict(intent_id=1, former_id=3))
+        self.assertEqual(page["former"]["previous_decision"], "Tabulate by window")
+        self.assertTrue(page["former"]["aligned"])
+        cards = {row["id"]: row for row in page["candidates"]}
+        self.assertTrue(cards[2]["aligned"])
+        self.assertNotIn("aligned", cards[5])
+
     def test_compare_current_choices_against_old_edges_without_browsing_the_map(self):
         self.seed()
         self.edit()
@@ -650,7 +665,12 @@ class IntentReview(unittest.TestCase):
         data = json.loads(context["value"])
         self.assertEqual(
             data["opened_from"],
-            dict(id=3, revision=b.rows[3]["revision"], decision="Tabulate by window"),
+            dict(
+                id=3,
+                revision=b.rows[3]["revision"],
+                decision="Tabulate by window",
+                aligned=True,
+            ),
         )
         self.assertNotIn("Only for the report.", str(data))
         self.assertNotIn("user_intent", data)

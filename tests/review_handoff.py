@@ -78,6 +78,7 @@ def run(resume_with=None, *, approved=False):
         before = context(turn("Read the approved report.", "D03"))
         assert before["choices"][0]["decision"] == REPORT
         assert before["choices"][0]["revision"] == 4
+        assert before["choices"][0]["aligned"] is True
         answer = f"Local response {len(tui.requests)}"
     # The new split and the later withdrawal both change D03's inputs.
     revision = 5 if approved else 4
@@ -148,6 +149,7 @@ def run(resume_with=None, *, approved=False):
     assert [r["id"] for r in final["choices"]] == ["D03", "D01"]
     report = final["choices"][0]
     assert report["decision"] == REPORT and report["depends_on"] == ["D01"]
+    assert report.get("aligned", False) == approved
     assert final["user_intent"][0]["quote"] == RULE
     assert "review_cursor" not in final and saved(thread) == [3]
     tui.check_exit(inline=inline)

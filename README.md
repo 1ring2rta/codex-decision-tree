@@ -8,7 +8,7 @@
 
 In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Click **› 11 to review** to see those choices. Leave the other 98 for later.
 
-Our goal is to make a model's assumption easy to question even after work has built up around it. You can [inspect your original words alongside the decisions](docs/context-selector.md#user-intent) and check which ones shape the next request.
+Open **Context** to see what Codex will read next. [Wording labels](docs/guide.md#whose-words-are-these) show where you agreed, where your edit went in as sent and where Codex rephrased it. You can check the result against [your original instructions](docs/context-selector.md#user-intent).
 
 [Try it](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 

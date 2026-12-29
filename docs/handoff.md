@@ -190,6 +190,8 @@ Run from the project directory so historical file hints match the working direct
 
 The graph must be enabled under the current `CODEX_HOME`. The command reads the thread’s local board, leaves the working position alone and exits without launching Codex. It follows the same decision and quotation selector used by Main. A pending edit or review holds dependent paths. A note brings its ancestors. A discussion with sources outside the selection gets a status in place of its contents. Joint patch hints require all their sources.
 
+Saved decisions can include [wording labels](context-selector.md#decision-wording). Accepting wording locally leaves an existing assignment valid. A worker can still return its original packet after a launcher upgrade adds labels. Changes to the decision text or its applicable instructions still require a fresh check.
+
 Suppose someone [moves the reference ahead of the metric](../tests/return_order.py) while a worker draws a chart. Main and new workers see the reference first. The original assignment still passes `--check`. The check rebuilds it from the live graph in the order the worker saw. Removing the reference, changing a score or moving the output directory still requires a fresh check. Standalone JSON plans keep their declared order.
 
 To save a result for Main, send a **decision** assignment. A note or discussion can contain narrower material, so a `C` assignment cannot publish a result to its parent. Use the following example only on a thread where D04 actually represents the calculation.

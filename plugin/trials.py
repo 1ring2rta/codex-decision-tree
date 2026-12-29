@@ -10,13 +10,14 @@ import subprocess
 from uuid import UUID
 
 import intent
-from board import Board, clean, replacement
+from board import Board, clean
 from components import plain, read_items, reference
 from compose import graph_index
 from context_pages import material_version
 from context_selector import dependency_order, select_context
 from graph import Graph, tag, validate
 from reconcile import mark_inherited
+from wording import read_row, replacement
 
 
 def git(directory, *args, data=None):
@@ -202,12 +203,13 @@ class Trial:
     def snapshot(self):
         with closing(sqlite3.connect(self.board.db, timeout=0.35)) as db:
             rows = db.execute(
-                """SELECT payload FROM events WHERE seq IN
+                """SELECT seq,payload FROM events WHERE seq IN
                 (SELECT MAX(seq) FROM events WHERE id>0 AND seq>? AND seq<=? GROUP BY id)
                 ORDER BY id""",
                 (self.data["cutoff"], self.data["seq"]),
             )
-            return {r["id"]: r for r in (json.loads(p) for p, in rows)}
+            cards = (read_row(db, self.data["cutoff"], *event) for event in rows)
+            return {r["id"]: r for r in cards}
 
     def update(self, db, **updates):
         new = dict(self.data, **updates)
@@ -339,6 +341,7 @@ class Trial:
                 row = rows[n]
                 row.update(review_owner=owner, revision=row["revision"] + 1)
                 if n == self.root:
+                    row.pop("edit", None)
                     row.update(
                         value=replacement(row, self.data["text"]),
                         processed=True,
@@ -491,6 +494,10 @@ class Merge:
                 processed=row.get("processed", row["aligned"]),
                 correction=None,
             )
+            if "edit" in row:
+                updated["edit"] = row["edit"]
+            else:
+                updated.pop("edit", None)
             if not old and row.get("derived_from"):
                 origins = [
                     mapping.get(p, p)

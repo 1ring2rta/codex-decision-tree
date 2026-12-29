@@ -12,6 +12,8 @@ from review_path import event_for
 from stock_handoff import mentions_graph, wait_for_stock
 from workspace import back_to_chat, context, focus_graph, graph
 
+RESTATED = "Keep each household in one fold"
+
 
 class Provider(IntentProvider):
     def arguments(self, request):
@@ -24,7 +26,7 @@ class Provider(IntentProvider):
             if result.get("records"):
                 return dict(decisions=keep(2, 6))
             if "review path" in result.get("error", ""):
-                return dict(decisions=[dict(id=1, revision=2, decision=SPLIT)])
+                return dict(decisions=[dict(id=1, revision=2, decision=RESTATED)])
             if result.get("saved") == [dict(id=1, revision=3)]:
                 return dict(decisions=[], review_cursor="current")
             if result.get("open_reviews"):
@@ -63,6 +65,9 @@ def run():
     assert [r["id"] for r in event["review"]] == PATH
     projection = context(first)
     assert projection["work"] == ["D07", "D01"]
+    pending = next(item for item in projection["choices"] if item["id"] == "D01")
+    assert pending["status"] == "user_edit" and pending["decision"] == SPLIT
+    assert "edit" not in pending and "aligned" not in pending
     continuity = next(
         json.loads(r["output"])
         for r in reversed(first["input"])
@@ -77,6 +82,7 @@ def run():
     (item,) = recovered["open_reviews"]
     assert item["review_id"] == event["review_id"]
     assert item["review_path"] == 7 and item["review_count"] == 4
+    assert item["edit"] == "reworded" and item["decision"] == RESTATED
     assert accepted["saved"] == [dict(id=n, revision=3) for n in reversed(PATH)]
     material = str((event, projection, continuity, records, ack, recovered, accepted))
     assert SIBLING not in material and QUOTE not in material
@@ -85,6 +91,9 @@ def run():
     assert saved(thread) == [6]
     selected = context(turn("Continue the other report.", "D06"))
     assert selected["choices"][0]["review_from"] == "D01"
+    split = next(item for item in selected["choices"] if item["id"] == "D01")
+    assert split["edit"] == "reworded" and split["decision"] == RESTATED
+    assert "aligned" not in split and SPLIT not in str(selected)
     assert QUOTE in str(selected)
     focus_graph()
     tui.choose("Review from D01")

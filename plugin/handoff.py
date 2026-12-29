@@ -781,10 +781,13 @@ def comparable(packet):
             isinstance(row, dict) for row in result[field]
         ):
             raise ValueError("Expected a saved endpoint packet")
-        # A link can bump a write revision. The selected path versions
-        # still cover causal changes, releases and active quote versions.
+        # Accepting wording adds context for a reader, without changing
+        # the task or invalidating assignments from an earlier adapter.
+        ignored = ("revision", "key")
+        if field == "choices":
+            ignored += ("aligned", "edit")
         result[field] = [
-            {key: value for key, value in row.items() if key not in ("revision", "key")}
+            {key: value for key, value in row.items() if key not in ignored}
             for row in result[field]
         ]
     return result

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import json
 
 from context_selector import dependency_order
+from wording import mark_wording, read_row
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,13 +276,13 @@ def opening_change(db, cutoff, row, workspace):
     if not cutoff < base <= owner:
         return
     event = db.execute(
-        "SELECT payload FROM events WHERE id=? AND seq>? AND seq<? "
+        "SELECT seq,payload FROM events WHERE id=? AND seq>? AND seq<? "
         "ORDER BY seq DESC LIMIT 1",
         (row["id"], cutoff, base),
     ).fetchone()
     if not event:
         return
-    old = json.loads(event[0])
+    old = read_row(db, cutoff, *event)
     if old.get("id") != row["id"] or not old.get("value"):
         return
     for item in (old, root):
@@ -292,6 +293,7 @@ def opening_change(db, cutoff, row, workspace):
     change = dict(previous_revision=old["revision"])
     if previous != row["value"]["decision"]:
         change["previous_decision"] = previous
+        mark_wording(change, old)
     inputs = root.get("review_input_change")
     if not inputs:
         # A text rewrite can also swap inputs. Input-only receipts above

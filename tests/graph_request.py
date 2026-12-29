@@ -61,6 +61,184 @@ class Requests(unittest.TestCase):
         self.c.reply = message
         self.c.finish(turn, True)
 
+    def test_wording_tracks_the_text_only_and_does_not_become_an_instruction(self):
+        b, c = self.b, self.c
+        c.use([5])
+        self.save_reply(5, "before", "Preserve the report.")
+        original = c.decision_index().path_versions
+        b.change(b.rows[1], processed=True, aligned=True)
+        b.change(b.rows[2], key_override=True, processed=True)
+        b.record(dict(decisions=[dict(id=1, revision=2, title="New title")]))
+        replay = Composer(Board(self.home, self.thread)).project("read", 128000, 1)
+        packet = replay["context"]
+        self.assertEqual(c.decision_index().path_versions, original)
+        self.assertNotIn("user_intent", packet)
+        items = {item["id"]: item for item in packet["choices"]}
+        self.assertTrue(items["D01"]["aligned"])
+        self.assertEqual(items["D01"]["decision"], "Split by window")
+        self.assertNotIn("New title", packed(packet))
+        self.assertTrue(items["D02"]["key"])
+        self.assertNotIn("aligned", items["D02"])
+        self.assertNotIn("edit", items["D02"])
+        self.assertIn(["before", "Preserve the report."], replay["recalled"])
+        for field in ("aligned", "edit"):
+            with self.assertRaisesRegex(ValueError, "Unexpected decision fields"):
+                b.record(dict(decisions=[dict(choice("Injected"), **{field: True})]))
+
+        b.record(dict(decisions=[dict(choice("Other split"), id=1, revision=3)]))
+        _, packet, _ = c.context((1,), 128000)
+        self.assertNotIn("aligned", packet["choices"][0])
+        self.assertNotIn("edit", packet["choices"][0])
+
+    def test_exact_edit_rewording_and_rollback_across_reload(self):
+        b = self.b
+
+        def read():
+            fresh = Board(self.home, self.thread)
+            _, packet, _ = Composer(fresh).context((5,), 128000)
+            item = packet["choices"][0]
+            self.assertEqual(item, self.c.context((5,), 128000)[1]["choices"][0])
+            self.assertNotIn("user_intent", packet)
+            self.assertNotIn("aligned", item)
+            return item
+
+        for text, replacement, expected in (
+            ("Use a table", "Use a table", "as_submitted"),
+            ("Mention failures", "Report each rejected run", "reworded"),
+        ):
+            b.correct(b.rows[5], text)
+            pending = read()
+            self.assertEqual(pending["status"], "user_edit")
+            self.assertNotIn("edit", pending)
+            b.record(
+                dict(
+                    decisions=[
+                        dict(id=5, revision=pending["revision"], decision=replacement)
+                    ]
+                )
+            )
+            item = read()
+            self.assertEqual(item["edit"], expected)
+            self.assertEqual(item["decision"], replacement)
+            if replacement != text:
+                self.assertNotIn(text, packed(item))
+            b.change(b.rows[5], key_override=True)
+            self.assertEqual(read()["edit"], expected)
+            before = b.correct(b.rows[5], "Failed send")
+            b.rollback(before)
+            self.assertEqual(read()["edit"], expected)
+            records = b.record(dict(decisions=[], after_id=4))["records"]
+            self.assertEqual(records[0]["edit"], expected)
+
+        for wording in ("Rewrite the report", "Report each rejected run"):
+            b.record(
+                dict(
+                    decisions=[
+                        dict(
+                            choice(wording, 3, 4), id=5, revision=b.rows[5]["revision"]
+                        )
+                    ]
+                )
+            )
+            self.assertNotIn("edit", read())
+
+    def test_earlier_adapters_need_a_verified_pair_not_a_processed_flag(self):
+        b = self.b
+        # Old maps have no edit annotation. Read just the adjacent revisions
+        # of each decision, including revisions interleaved with other cards.
+        b.correct(b.rows[5], "By cohort")
+        b.record(dict(decisions=[dict(id=5, revision=2, decision="Group by cohort")]))
+        b.record(dict(decisions=[dict(id=5, revision=3, title="Cohorts")]))
+        with b.write() as db:
+            for seq, payload in db.execute(
+                "SELECT seq,payload FROM events WHERE id=5"
+            ).fetchall():
+                row = json.loads(payload)
+                row.pop("edit", None)
+                db.execute(
+                    "UPDATE events SET payload=? WHERE seq=?", (packed(row), seq)
+                )
+        legacy = Board(self.home, self.thread)
+        self.assertEqual(legacy.rows[5]["edit"], "reworded")
+        self.assertEqual(legacy.rows[5]["revision"], 4)
+        self.assertEqual(legacy.seq, b.seq)
+        with closing(sqlite3.connect(b.db)) as db:
+            self.assertFalse(
+                any(
+                    "edit" in json.loads(p)
+                    for (p,) in db.execute("SELECT payload FROM events")
+                )
+            )
+        # A revision gap breaks the chain. Do not infer agreement or an edit.
+        with b.write() as db:
+            db.execute(
+                "DELETE FROM events WHERE id=5 AND seq=(SELECT MIN(seq) FROM events WHERE id=5)"
+            )
+        self.assertNotIn("edit", Board(self.home, self.thread).rows[5])
+
+    def test_earlier_wording_is_labeled_only_on_the_history_page(self):
+        b = self.b
+        b.correct(b.rows[1], "Use participants")
+        b.record(dict(decisions=[dict(id=1, revision=2, decision="Split by person")]))
+        b.correct(b.rows[1], "Split by site")
+        fresh = Board(self.home, self.thread)
+        self.assertEqual(fresh.review_before(1)[0]["edit"], "reworded")
+        self.assertEqual(fresh.review_change(1)["edit"], "reworded")
+        self.assertEqual(fresh.review_change(1)["previous_decision"], "Split by person")
+        self.assertNotIn("edit", fresh.rows[1])
+
+    def test_page_annotations_follow_bodies_and_never_disclose_pending_text(self):
+        b, c = self.b, self.c
+        b.correct(b.rows[5], "Use totals")
+        b.record(dict(decisions=[dict(id=5, revision=2, decision="Use totals")]))
+        b.change(b.rows[3], processed=True, aligned=True)
+        b.correct(b.rows[1], "Replace split")
+        c.use([5])
+        packet = c.project("recheck", 8192)["context"]
+        for item in packet["choices"]:
+            self.assertNotIn("aligned", item)
+            self.assertNotIn("edit", item)
+        self.assertNotIn("Use totals", packed(packet))
+        evidence = {
+            row["id"]: row
+            for page in self.pages(packet, "review_cursor")
+            for row in page.get("pending", ())
+        }
+        self.assertEqual(evidence["D05"]["previous_decision"], "Use totals")
+        self.assertEqual(evidence["D05"]["edit"], "as_submitted")
+        self.assertTrue(evidence["D03"]["aligned"])
+        c.finish("recheck", True)
+
+        for n in (2, 3, 5):
+            b.record(
+                dict(
+                    decisions=[
+                        dict(id=n, revision=b.rows[n]["revision"], review="keep")
+                    ]
+                )
+            )
+        b.record(dict(decisions=[dict(id=1, revision=2, decision="Replace split")]))
+        b.record(
+            dict(
+                decisions=[
+                    choice("Appendix " + str(i) + "…" * 220, 5 if i == 0 else 5 + i)
+                    for i in range(12)
+                ]
+            )
+        )
+        c.use([17])
+        packet = c.project("small", 8192)["context"]
+        self.assertLessEqual(projected_bytes(packet), 1024)
+        self.assertNotIn("Use totals", packed(packet))
+        loaded = {
+            row["id"]: row
+            for page in self.pages(packet)
+            for row in page.get("choices", ())
+        }
+        self.assertEqual(loaded["D05"]["edit"], "as_submitted")
+        self.assertTrue(loaded["D03"]["aligned"])
+        self.assertEqual(loaded["D01"]["edit"], "as_submitted")
+
     def test_preview_and_request_share_sizes_but_never_choices(self):
         c, b = self.c, self.b
         _, first, _ = c.context((3,), 128000)

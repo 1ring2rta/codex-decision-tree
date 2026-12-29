@@ -105,6 +105,21 @@ class Branches(unittest.TestCase):
             dict(navigation_only=True, from_work=["D03"], branch_count=0, branches=[]),
         )
 
+    def test_branch_text_keeps_the_origin_of_the_current_wording(self):
+        b, c = self.b, self.c
+        b.record(dict(decisions=[choice("Report"), choice("Format")]), origins=(1,))
+        b.change(b.rows[4], aligned=True, processed=True)
+        b.correct(b.rows[5], "Use percentages")
+        b.record(
+            dict(decisions=[dict(id=5, revision=2, decision="Report percentages")])
+        )
+        c.start("inspect")
+        edited, accepted = lookup(c)["branches"]
+        self.assertEqual(edited["edit"], "reworded")
+        self.assertNotIn("aligned", edited)
+        self.assertTrue(accepted["aligned"])
+        self.assertNotIn("edit", accepted)
+
     def test_pending_retired_and_held_rows(self):
         b, c = self.b, self.c
         b.record(

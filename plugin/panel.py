@@ -132,6 +132,19 @@ def fit(text, limit, *, pad=True):
     return line + " " * max(0, limit - cell_width(line)) if pad else line
 
 
+def wording_note(item):
+    """A submitted edit can be a picked suggestion, not a user quotation."""
+    if item.get("status") == "user_edit" or item.get("correction"):
+        return "Edit pending"
+    if item.get("aligned"):
+        return "You agreed"
+    if item.get("edit") == "as_submitted":
+        return "Edit as sent"
+    if item.get("edit") == "reworded":
+        return "Main reworded"
+    return ""
+
+
 class ChoiceLine(NamedTuple):
     number: str
     title: str
@@ -141,9 +154,14 @@ class ChoiceLine(NamedTuple):
     style: str = ""
 
     @property
+    def prefix(self):
+        note = " · " + self.relation if self.marker and self.relation else ""
+        return self.marker + self.number + note + "  "
+
+    @property
     def heading(self):
         if self.marker:
-            return self.marker + self.number + "  " + self.title
+            return self.prefix + self.title
         return self.number.ljust(5) + " " + self.title
 
     def lines(self, cols, room):
@@ -175,7 +193,7 @@ class ChoiceList:
                 if not text.decision:
                     self.rows.extend((style, s) for s in prose(text.heading, cols))
                     continue
-                prefix = text.marker + text.number + "  "
+                prefix = text.prefix
                 if text.marker and len(prefix) + cell_width(text.decision) <= cols:
                     self.rows.append((style, prefix + text.decision))
                     continue
@@ -230,7 +248,7 @@ class ChoiceList:
             lines[i] = (BOLD + ACCENT if selected else style, text)
         if reading:
             title = "── " + choice.number
-            if choice.relation:
+            if choice.relation and not choice.marker:
                 title += " · " + choice.relation
             lines.append((DIM, title))
             body = list(prose(choice.decision, self.cols))

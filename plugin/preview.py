@@ -25,6 +25,7 @@ from panel import (
     names,
     pair,
     prose,
+    wording_note,
 )
 
 BRIEF_CHOICES = 6
@@ -293,7 +294,11 @@ class ContextPreview:
             marker = "● " if n in roots else "↳ "
             # Keep references to projected strings, never the packet, cursors
             # or the board's copy of a choice that did not fit this request.
-            entries.append(ChoiceLine(item["id"], text, body, marker=marker, style=shade))
+            note = wording_note(item) if body else ""
+            if note:
+                # Titles are editable separately. Agreement covers the body.
+                text = body
+            entries.append(ChoiceLine(item["id"], text, body, note, marker, shade))
             if n in roots:
                 selected.append(entries[-1])
             elif status in ("needs_review", "unavailable"):

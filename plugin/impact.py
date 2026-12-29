@@ -19,6 +19,7 @@ from panel import (
     fit,
     pair,
     prose,
+    wording_note,
 )
 
 
@@ -398,16 +399,22 @@ class Impact(ReviewPage):
                         text = reference_text(rows.get(ids[0]))
                         line += "   " + fit(text, space).rstrip()
                     yield "", line
-        elif inline:
-            yield DIM, "Previous   " + self.before[0]["value"]["decision"]
         else:
-            yield DIM, "Previous"
-            yield "", self.before[0]["value"]["decision"]
+            previous = self.before[0]
+            note = wording_note(previous)
+            title = "Previous · " + note if note else "Previous"
+            if inline:
+                yield DIM, title + "   " + previous["value"]["decision"]
+            else:
+                yield DIM, title
+                yield "", previous["value"]["decision"]
         title = "Proposed" if preview else "Current"
         if not preview and top.get("correction"):
             title += " · awaiting Main"
         elif not preview and self.number in ui.board.reviews.at_source:
             title += " · pending"
+        elif not preview and (note := wording_note(top)):
+            title += " · " + note
         text = self.proposed if preview else top["value"]["decision"]
         if inline:
             yield BOLD, title + "   " + text
@@ -483,10 +490,13 @@ class Impact(ReviewPage):
                     yield DIM, "Open in the original working directory"
                 continue
             text = row["value"]["decision"]
+            if note := wording_note(row):
+                suffix += " · " + note
+                heading += " · " + note
             if compact:
                 title = row["value"].get("title") or text
                 yield "", ChoiceLine(tag(n), title, text, status + suffix)
-            elif self.path and status == "pending" and not via:
+            elif self.path and status == "pending" and not via and not note:
                 yield REVIEW, f"{tag(n)}   {text}"
             else:
                 yield style, heading

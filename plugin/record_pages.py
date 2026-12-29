@@ -12,6 +12,7 @@ from context_pages import (
     tool_bytes as size,
 )
 from graph import LiveParents, is_key, label, processed, related_links
+from wording import mark_wording
 
 
 PAGE_BYTES = 8192
@@ -60,6 +61,7 @@ def describe(rows, number, review, losses):
         aligned=row["aligned"],
         key=is_key(row),
     )
+    mark_wording(result, row)
     for field in ("needs_review", "retired"):
         if row.get(field):
             result[field] = True
@@ -183,6 +185,8 @@ class OpenReviews:
                 text = row["value"]["decision"]
                 field = "decision" if len(text) <= 240 else "decision_preview"
                 item[field] = text[:240]
+                if field == "decision":
+                    mark_wording(item, row)
             room -= size(item) + 2
             if room < 0:
                 break

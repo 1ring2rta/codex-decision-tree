@@ -82,6 +82,11 @@ def check_turn(start, *, edit):
     assert [r["id"] for r in event["review"]] == ([4, 6, 3, 5, 2] if edit else [6, 5])
     (item,) = opened["open_reviews"]
     assert item["review_id"] == event["review_id"]
+    if not edit:
+        split = next(row for row in plan["choices"] if row["id"] == "D01")
+        for source in (event, item, split):
+            assert source["edit"] == "as_submitted" and source["decision"] == EDIT
+            assert "aligned" not in source
     for row in (event, item):
         assert row["review_targets"] == [4, 6]
         assert row.get("read_only_targets", []) == ([] if edit else [4])
@@ -163,6 +168,10 @@ def run(*, working=False):
         tui.wait_for("Working · D07")
     other = context(turn("Continue the export.", "D07"))
     assert other["choices"][0]["review_from"] == "D01"
+    assert (
+        next(row for row in other["choices"] if row["id"] == "D01")["edit"]
+        == "as_submitted"
+    )
     assert LATER in str(other) and SHARED not in str(other)
     tui.send("/decisions off")
     wait_for_stock(thread)

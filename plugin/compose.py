@@ -65,6 +65,7 @@ from patch_paths import PatchPages, TurnPatches
 from record_pages import OpenReviews, REVIEW_BYTES, listed_count
 import reply_detail
 from reply_pages import REPLY_METADATA, ReplyPages
+from wording import mark_wording
 
 
 PORTABLE_WINDOW = 32000
@@ -328,8 +329,7 @@ def continuity(
         value = row["value"]
         entry = dict(id=row["id"], decision=value["decision"])
         entry.update(review_inputs(row, rows, losses))
-        if row.get("aligned"):
-            entry["aligned"] = True
+        mark_wording(entry, row)
         if is_key(row):
             entry["key"] = True
         return entry

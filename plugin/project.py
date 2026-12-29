@@ -37,6 +37,7 @@ from panel import (
     fit,
     pair,
     prose,
+    wording_note,
 )
 
 from canvas import Canvas, Scrollbar, TEAL, GOLD, PURPLE, TEXT, BG, SELECTED, SKY
@@ -1030,20 +1031,28 @@ class Project:
         row = self.board.rows[n]
         val = row["value"]
         group = " / ".join(val["group"])
+        note = wording_note(row) if not row.get("needs_review") else ""
         state = (
             "Review"
             if row.get("needs_review")
-            else "Processed" if processed(row) else ""
+            else "Processed"
+            if processed(row)
+            else ""
         )
         title = tag(n) + (" ★" if is_key(row) else "")
         if val.get("title") and val["title"] != val["decision"]:
             title += "  " + val["title"]
+        if note and not val.get("title"):
+            state = note
         if state and width > len(state) + 5:
             title = fit(title, width - len(state) - 1) + " " + state
         lines = [(GOLD if is_key(row) else ACCENT, title)]
         if group:
             lines.append((DIM, group))
-        lines += [(BOLD, line) for line in prose(val["decision"], width)]
+        body = val["decision"]
+        if note and val.get("title"):
+            body = note + " · " + body
+        lines += [(BOLD, line) for line in prose(body, width)]
         if self.inspect and ui.composer and self.board.intents:
             for ref in ui.composer.intent_refs((n,)):
                 item = self.board.intents[ref]

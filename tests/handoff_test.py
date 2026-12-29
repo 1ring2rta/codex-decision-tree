@@ -281,6 +281,13 @@ class Handoff(unittest.TestCase):
         previous = self.invoke("-", json.dumps(plan), endpoint="D05")
         self.assertEqual(previous["thread"], self.thread)
         self.assertEqual(set(previous["path_versions"]), {"D01", "D04", "D05"})
+        b.change(b.rows[1], processed=True, aligned=True)
+        updated = self.invoke("-", json.dumps(plan), endpoint="D05")
+        self.assertTrue(
+            next(r for r in updated["choices"] if r["id"] == "D01")["aligned"]
+        )
+        self.verify(plan, previous, "current")
+        self.assertEqual(updated["path_versions"], previous["path_versions"])
         b.record(dict(decisions=[dict(id=5, revision=1, links=[2])]))
         self.assertNotEqual(b.rows[5]["revision"], 1)
         b.record(

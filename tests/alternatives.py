@@ -157,6 +157,25 @@ class Trials(unittest.TestCase):
         panel.dialog = Alternatives(panel, panel.board.rows[1])
         return panel
 
+    def test_a_trial_replaces_only_the_source_of_its_own_wording(self):
+        b = self.board
+        for n, text in ((1, "Use local files"), (3, "Stream rows")):
+            b.correct(b.rows[n], text)
+            b.record(dict(decisions=[dict(id=n, revision=2, decision=text)]))
+            b.record(dict(decisions=[dict(id=n + 1, revision=2, review="keep")]))
+        # Simulate a snapshot from before edits carried an explicit marker.
+        with b.write() as db:
+            db.execute(
+                "UPDATE events SET payload=json_remove(payload,'$.edit') WHERE id IN (1,3)"
+            )
+        self.board = Board(self.home, b.thread)
+        trial = self.save()
+        self.assertEqual(trial.snapshot(), self.board.rows)
+        child = self.attach(trial)
+        self.assertNotIn("edit", child.rows[1])
+        self.assertEqual(child.rows[3]["edit"], "as_submitted")
+        self.assertNotIn("edit", Merge(trial).updates[1])
+
     def test_branch_snapshots_and_independence(self):
         note = self.parts.add(3, self.board.rows[3], "Selected note")
         self.parts.add(3, self.board.rows[3], "Unselected note")

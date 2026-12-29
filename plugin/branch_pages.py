@@ -6,6 +6,7 @@ from context_pages import tool_bytes
 from context_selector import dependency_order, direct_branches
 from graph import LiveParents, is_key, label
 from record_pages import PAGE_BYTES
+from wording import mark_wording
 
 
 def branches(rows, work, candidates):
@@ -67,6 +68,7 @@ def describe(n, row):
     if is_key(row):
         item["key"] = True
     item["decision"] = row["value"]["decision"]
+    mark_wording(item, row)
     return item
 
 

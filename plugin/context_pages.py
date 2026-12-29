@@ -11,6 +11,7 @@ from agent_results import cited, identity, public_result, received
 from components import read_items
 from context_selector import dependency_schedule, intent_order, review_prerequisites
 from graph import LiveParents, is_key, label
+from wording import mark_wording
 
 if TYPE_CHECKING:
     from intent import Release
@@ -150,8 +151,7 @@ def review_reference(row, rows):
         return item
     item["decision"] = row["value"]["decision"]
     item.update(review_inputs(row, rows))
-    if row.get("aligned"):
-        item["aligned"] = True
+    mark_wording(item, row)
     if is_key(row):
         item["key"] = True
     return item
@@ -240,8 +240,7 @@ def review_summaries(rows, groups, *, losses=None):
                     revision=row["revision"],
                     decision=row["value"]["decision"],
                 )
-                if row.get("aligned"):
-                    item["aligned"] = True
+                mark_wording(item, row)
                 item.update(review_inputs(row, rows, losses))
             size = tool_bytes(item) + 2
             if not limit or size > remaining:
@@ -429,12 +428,11 @@ def choice(
         if not evidence:
             return item
         item["previous_decision"] = row["value"]["decision"]
-        if row.get("aligned"):
-            item["aligned"] = True
     else:
         item["decision"] = row["value"]["decision"]
         if sources := cited(row):
             item["uses_results"] = list(map(label, sources))
+    mark_wording(item, row)
     mark_result(item, result_status, refresh)
     if row.get("correction"):
         item["status"] = "user_edit"
@@ -1082,8 +1080,6 @@ class Remainder:
                 result_status=result_status,
                 refresh=refresh,
             )
-            if self.review_id is not None and row.get("aligned"):
-                item["aligned"] = True
             if evidence and row.get("result_refs"):
                 # A citation may have lost its last edge on this path.
                 # Only the full review can name the unselected sources.

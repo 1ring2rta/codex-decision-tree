@@ -13,6 +13,7 @@ from context_selector import (
     replacement_choices,
 )
 from reviews import live_sources, read_receipt
+from wording import mark_wording
 
 INLINE_CANDIDATES = 32
 REVIEW_PAGE_BYTES = 4096
@@ -283,6 +284,7 @@ class FormerScope:
     revision: int
     decision: str
     relations: dict
+    wording: dict = field(default_factory=dict)
 
     @cached_property
     def nodes(self):
@@ -395,7 +397,10 @@ class Recovery:
         )
         if former is not None:
             result["former"] = dict(
-                id=former, revision=origin.revision, previous_decision=origin.decision
+                id=former,
+                revision=origin.revision,
+                previous_decision=origin.decision,
+                **origin.wording,
             )
         # Allow for the continuation including a former node and 64-bit IDs.
         room = (
@@ -411,6 +416,7 @@ class Recovery:
                 decision=row["value"]["decision"],
                 relation=relations[n],
             )
+            mark_wording(card, row)
             if paths := self.paths.get(ref):
                 card["replaces"] = [
                     old for old, choices in paths.items() if n in choices
@@ -515,8 +521,10 @@ def replacements(pending, routes, rows, *, db, cutoff, snapshot, index=None):
             and not rows[node].get("correction")
         }
         if index is not None:
+            wording = {}
+            mark_wording(wording, old)
             index.former[n] = FormerScope(
-                old["revision"], old["value"]["decision"], eligible
+                old["revision"], old["value"]["decision"], eligible, wording
             )
         return eligible
 
