@@ -600,6 +600,7 @@ python3 -IS tests/patch_page_test.py
 python3 tests/implementation.py bin/codex
 python3 tests/implementation.py bin/codex --long --portable
 python3 tests/patch_ownership.py bin/codex --compose
+python3 tests/inline_file.py bin/codex --compose
 python3 tests/shared_file.py bin/codex
 python3 tests/shared_file.py bin/codex --separate --portable
 python3 tests/derived_file.py bin/codex --portable

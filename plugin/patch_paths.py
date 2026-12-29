@@ -29,6 +29,8 @@ MAX_TURN = 64
 MAX_OWNERS = 16
 MAX_ITEM = 1024 * 1024
 MAX_HISTORY = 1024
+PATH_HEADER = len(',"past_patches":[]')
+SHARED_HEADER = len(',"also_patched_by":[]')
 
 
 def included(packet):
@@ -492,6 +494,7 @@ class PathIndex:
         # A completed replacement hides historical names immediately, even
         # before the turn's withdrawal records reach the database.
         self.generation = object()
+        self._scope = None
 
     def refresh(self, db):
         if not self.root:
@@ -596,7 +599,7 @@ class PathIndex:
     def work_bytes(self, work, nearby, hidden, limit):
         """Price distinct visible files with at least one working owner."""
         owners = set(map(label, work))
-        header = size = len(',"past_patches":[]')
+        header = size = PATH_HEADER
         seen = set()
         for (path, group), cost in self._entries(nearby, hidden):
             if path in seen or owners.isdisjoint(group) or header + cost > limit:
@@ -618,13 +621,24 @@ class PathIndex:
                 ):
                     yield ref
 
+    def _owners(self, selection):
+        # Pricing, rendering and pagination all inspect the same selection.
+        # Keep one set of labels only. In-flight path changes are checked
+        # separately on every pass.
+        key = selection.order, selection.material, selection.review
+        if key != self._scope:
+            self._allowed = {
+                self.names[n]
+                for n in chain(selection.order, selection.material)
+                if n in self.names and n not in selection.review
+            }
+            self._scope = key
+        return self._allowed
+
     def _active(self, selection, hidden, beyond):
-        allowed = {
-            self.names[n]
-            for n in chain(selection.order, selection.material)
-            if n in self.names and n not in selection.review
-        }
-        return self._eligible(allowed, hidden, included(beyond) if beyond else ())
+        return self._eligible(
+            self._owners(selection), hidden, included(beyond) if beyond else ()
+        )
 
     def added_paths(self, current, extra, hidden):
         """One pass counts distinct new paths even when a file has several edits."""
@@ -771,9 +785,39 @@ class PathIndex:
         packet["patch_cursor"] = page.cursor()
         return (page,)
 
-    def attach(self, packet, room, *, review=(), hidden=()):
+    def _fits(self, owners, hidden, shown, limit):
+        """Price the whole active scope, including groups on later choice pages."""
+        remaining = min(limit, MAX_BYTES) - PATH_HEADER
+        seen = {}
+        for name in owners:
+            for (path, nodes), cost in self.by_node.get(name, ()):
+                if path in hidden or not owners.issuperset(nodes):
+                    continue
+                if not shown.issuperset(nodes):
+                    return False
+                if path not in seen:
+                    if cost > remaining or len(seen) == MAX_PATHS:
+                        return False
+                    remaining -= cost
+                    seen[path] = nodes
+        # Every group is encoded once. The total does not depend on which
+        # group is first, so no file ranking or serialization is needed.
+        for path, primary in seen.items():
+            overhead = SHARED_HEADER
+            for group, size in self.shared.get(path, ()):
+                if group != primary and owners.issuperset(group):
+                    remaining -= overhead + size
+                    if remaining < 0:
+                        return False
+                    overhead = 1
+        return bool(seen)
+
+    def attach(self, packet, room, *, review=(), hidden=(), selection=None, extra=0):
         """Fit whole paths after decision text, quotes, material and reply excerpts."""
-        if not self.by_node or room < 48:
+        if not self.by_node or room + extra < 48:
+            return
+        owners = self._owners(selection) if selection is not None else None
+        if owners is not None and not owners:
             return
         if review:
             # The source already receives its own locations in decision_context.
@@ -781,10 +825,18 @@ class PathIndex:
         else:
             shown = [c["id"] for c in packet["choices"] if "decision" in c]
             shown.extend(c["id"] for c in packet.get("material", ()))
-        allowed = set(shown)
+        allowed = set(shown) if owners is None else owners.intersection(shown)
+        if (
+            owners
+            and room < MAX_BYTES
+            and self._fits(owners, hidden, allowed, room + extra)
+        ):
+            room += extra
+        if room < 48:
+            return
         skip = (shown[0],) if review else ()
         queues = deque(iter(self.by_node[n]) for n in shown if n in self.by_node)
-        remaining = min(room, MAX_BYTES) - len(',"past_patches":[]')
+        remaining = min(room, MAX_BYTES) - PATH_HEADER
         seen = set()
         while queues and len(seen) < MAX_PATHS and remaining > 24:
             entries = queues.popleft()
@@ -811,7 +863,7 @@ class PathIndex:
             return
         for ref in packet.get("past_patches", ()):
             primary = tuple(ref["nodes"])
-            overhead = len(',"also_patched_by":[]')
+            overhead = SHARED_HEADER
             for nodes, size in self.shared.get(ref["path"], ()):
                 if overhead + len('["D01"]') > remaining:
                     return

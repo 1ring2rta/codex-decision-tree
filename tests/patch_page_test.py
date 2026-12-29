@@ -1,6 +1,7 @@
 """Access to historical files follows the selection, even when the text is paged."""
 
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from patch_path_test import FileProject, changed, choice
 from bridge import encode
 from components import Components
-from context_pages import inline_nodes, projected_bytes, reply_cost
+from context_pages import cursor_bytes, inline_nodes, projected_bytes, reply_cost
 from context_selector import evidence_distances
 from mcp import TOOL
 from patch_paths import TurnPatches
@@ -267,6 +268,102 @@ class Locations(FileProject):
         with patch.object(files, "work_bytes", return_value=0):
             original = self.c.project("read", 270000, 2)["context"]
         self.assertEqual(first["choices"], original["choices"])
+
+    def test_keep_the_working_file_without_changing_the_decision_or_reply_budget(self):
+        tip = self.chain(56)
+        self.board.change(self.board.rows[1], key_override=True)
+        rule = "Count incomplete folds."
+        self.board.record(
+            dict(decisions=[], intents=[dict(quote=rule, project=True)]),
+            texts=(rule,),
+            turn="rule",
+        )
+        self.begin("edit", (tip,))
+        path = "runs/validation/rolling-mean-report.py"
+        self.patch_file("score", path)
+        self.c.reply = "Confirm the denominator."
+        self.finish()
+        self.begin("read", (tip,), project=False)
+
+        def regular(data, room, selection, **options):
+            self.board.files.attach(data, room)
+
+        saw_cursor = False
+        for window in (32000, 96000, 128000, 258400):
+            with patch.object(self.c, "attach_files", regular):
+                old, _ = self.c.portable_selection((tip,), window=window)
+                history = self.c.request_history(2)
+                prior = self.c.plan((tip,), window, history, parts=self.c.parts)
+            current, pages = self.c.portable_selection((tip,), window=window)
+            plan = self.c.plan((tip,), window, history, parts=self.c.parts)
+            self.assertEqual(plan.recalled, prior.recalled)
+            self.assertEqual(plan.reply_nodes, prior.reply_nodes)
+            self.assertFalse(any(page.field == "patch_cursor" for page in pages))
+            saw_cursor |= "patch_cursor" in old
+            for before, after in ((old, current), (prior.context, plan.context)):
+                for field in ("work", "choices", "dependency_groups", "user_intent"):
+                    self.assertEqual(after[field], before[field])
+                self.assertEqual(after["user_intent"][0]["quote"], rule)
+            self.assertEqual(groups(current), [(path, (f"D{tip}",))])
+            self.assertNotIn("patch_cursor", current)
+            self.assertLessEqual(projected_bytes(current), min(16384, window // 12))
+        self.assertTrue(saw_cursor)
+
+    def test_partial_file_history_cannot_spend_the_cursor(self):
+        self.save("input.py")
+        self.save("score.py", "score", (2,))
+        self.save("private.py", "private", (2, 3))
+        self.board.refresh()
+        selection, data, _ = self.c.context((2,), 32000)
+        data["choices"] = [r for r in data["choices"] if r["id"] == "D02"]
+        # D01 is eligible but on a later decision page. The current file
+        # alone could fit in the reserved space, leaving no cursor for D01.
+        self.c.attach_files(data, 0, selection)
+        self.assertNotIn("past_patches", data)
+        self.c.patches.replaced.add("input.py")
+        hidden = data.copy()
+        self.c.attach_files(hidden, 0, selection)
+        self.assertEqual(groups(hidden), [("score.py", ("D02",))])
+        self.c.patches.replaced.clear()
+        self.c.attach_files(data, 0, selection)
+        self.assertNotIn("past_patches", data)
+        # Pending inputs have a separate review receipt. Neither this file
+        # nor a joint file with a sibling can ride along with active work.
+        review = data.copy()
+        self.c.attach_files(review, 0, replace(selection, review=frozenset({1})))
+        self.assertEqual(groups(review), [("score.py", ("D02",))])
+        review = dict(choices=[*data["choices"], dict(id="D01", status="review")])
+        self.c.attach_files(review, 1024, replace(selection, review=frozenset({1})))
+        self.assertEqual(groups(review), [("score.py", ("D02",))])
+        self.c.attach_files(data, 0, selection)
+        self.assertNotIn("past_patches", data)
+
+    def test_all_shared_owners_must_fit_before_the_cursor_can_be_removed(self):
+        path = 'reports/<β>"summary.py'
+        for key, owners in enumerate(((1,), (1, 2), (2,), (2, 3))):
+            self.save(path, f"file-{key}", owners)
+        self.board.refresh()
+        selection, packet, _ = self.c.context((2,), 32000)
+        files = self.board.files
+        full = packet.copy()
+        files.attach(full, 1024)
+        self.assertCountEqual(
+            groups(full), [(path, ("D01",)), (path, ("D02",)), (path, ("D01", "D02"))]
+        )
+        cost = projected_bytes(dict(past_patches=full["past_patches"]))
+        reserve = cursor_bytes("patch_cursor")
+        for room in range(cost + 1):
+            current, expected = packet.copy(), packet.copy()
+            self.c.attach_files(
+                current, room, selection, page_replies=True, replies=["kept"]
+            )
+            files.attach(expected, room)
+            if room + reserve < cost:
+                self.assertEqual(current, expected)
+                self.assertTrue(files.has_active(selection, (), beyond=current))
+            else:
+                self.assertEqual(current, full)
+                self.assertFalse(files.has_active(selection, (), beyond=current))
 
     def test_replaced_file_index_is_rejected_before_deferred_ranking(self):
         self.many([f"score-{i}.py" for i in range(30)])

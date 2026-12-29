@@ -70,6 +70,8 @@ from wording import mark_wording
 
 
 PORTABLE_WINDOW = 32000
+BASE_FRAME = 100
+REPLY_HEADER = len(',"prior_replies":[]')
 # The stock server does not expose a native window number. A subsequent
 # compaction notification is evidence that this reply predates a new window.
 UNKNOWN_WINDOW = (1 << 63) - 1
@@ -602,6 +604,10 @@ def reserve_work_files(
     return available
 
 
+def frame_bytes(count):
+    return len(f',"dependency_groups":[],"omitted_count":{count}') + REPLY_HEADER
+
+
 def packet(
     rows,
     roots,
@@ -627,15 +633,8 @@ def packet(
     # Keep the complete selection locally and bound even the list of IDs.
     # Charge the same framing before and after compaction. A newly eligible
     # answer must never evict a decision or change a dependency page.
-    frame = 100
-    if page_replies:
-        frame = (
-            len(
-                f',"dependency_groups":[],"prior_replies":[],"omitted_count":{len(rows)}'
-            )
-            + REPLY_METADATA
-        )
-    room = budget // 4 - (frame - 100)
+    frame = frame_bytes(len(rows)) + REPLY_METADATA if page_replies else BASE_FRAME
+    room = budget // 4 - (frame - BASE_FRAME)
     if selection and selection.recoverable:
         # A small window may need all cursors at once. Trim only
         # the displayed tips, keeping every path in the selector.
@@ -1766,7 +1765,13 @@ class Composer:
             if recent := recent_sources(selection, assistant_turns, available):
                 context["recent_assistant_nodes"] = recent
                 available -= projected_bytes(dict(recent_assistant_nodes=recent))
-        self.board.files.attach(context, available, hidden=self.patches.replaced)
+        self.attach_files(
+            context,
+            available,
+            selection,
+            page_replies=assistant_turns is not None,
+            replies=recalled,
+        )
         return Projection(
             selection, context, recalled, len(history.replies), reply_nodes
         )
@@ -2125,6 +2130,21 @@ class Composer:
 
         return distances
 
+    def attach_files(self, packet, room, selection, *, page_replies=False, replies=()):
+        """Spend unused framing only if it removes the file lookup entirely."""
+        files = self.board.files
+        if not files.by_node:
+            return
+        # Decisions and replies have already been selected. The fixed frame
+        # can exceed the largest header, and an empty reply list is omitted.
+        extra = cursor_bytes("patch_cursor")
+        if not page_replies:
+            extra += max(0, BASE_FRAME - frame_bytes(len(selection.order)))
+        if not replies:
+            extra += REPLY_HEADER
+        hidden = self.patches.replaced
+        files.attach(packet, room, hidden=hidden, selection=selection, extra=extra)
+
     def portable_selection(
         self,
         nodes,
@@ -2149,7 +2169,7 @@ class Composer:
                 allow_recovery=allow_recovery,
                 intent_scope=intent_scope,
             )
-            self.board.files.attach(data, room, hidden=self.patches.replaced)
+            self.attach_files(data, room, selection)
             distances = self.page_distances(nodes, selection)
             refs = selection.intents
         else:

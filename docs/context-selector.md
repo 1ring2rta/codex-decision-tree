@@ -225,6 +225,10 @@ Each initial list fits up to eight complete names in 1 KiB, using the remaining 
 
 ### Finding files on a long path
 
+In the [working file test](../tests/inline_file.py), Main implements a report at D52. Someone edits it while Codex is closed. After compaction and resume, the first request includes the path, so Main can read the current report immediately.
+
+The selector reserves room for a file lookup whenever the selection has file history. Once it has placed the decisions, requirements and replies, it can spend that reservation and unused header space on the files themselves. Every eligible path and source group must fit within the file limits, with all its owners visible. If any group still needs a lookup, the selector keeps the cursor and the original file allocation.
+
 In the [D52 example](../tests/patch_pages.py), Main needs the split settings from D01 after compaction. If the first packet omits the path, Main can pass its initial `patch_cursor` to `record_decision` with a literal, case-sensitive fragment of the relative path.
 
 ```json
