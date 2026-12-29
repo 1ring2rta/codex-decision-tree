@@ -659,6 +659,62 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.graph.parents[6], [3])
         self.assertEqual(self.composer.work, (3, 4))
 
+    def test_unfinished_and_reverted_answers_are_only_in_history_and_details(self):
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        self.fork()
+        ui.focus = True
+        question = "How many folds?"
+        for state in ("interrupted", "failed", "reverted"):
+            with self.subTest(state=state):
+                answer = f"Old count for {state}"
+                node = c.parts.add(
+                    2,
+                    b.rows[2],
+                    question,
+                    "sent",
+                    sources={2: c.decision_index().answer_versions[2]},
+                )
+                c.parts.finish(node, state, answer)
+                v.sync()
+                v.select(node)
+                self.assertEqual(v.canvas.body(v, node), question)
+                v.key(ENTER)
+                text = self.screen(20, 148)
+                self.assertIn(question, text)
+                self.assertIn(state.capitalize(), text)
+                self.assertNotIn(answer, text)
+                v.key(ESC)
+                v.act("details")
+                info = self.screen(25, 148)
+                self.assertLess(info.index("Earlier answer"), info.index(answer))
+                self.assertIn(state.capitalize(), info)
+                v.key(ESC)
+                history = " ".join(v.reading_lines(120))
+                self.assertIn(state.capitalize() + " · Earlier answer", history)
+                self.assertIn(answer, history)
+
+    def test_questions_waiting_for_a_reply_and_older_unverified_answers(self):
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        self.fork()
+        ui.focus = True
+        node = c.parts.add(2, b.rows[2], "Which split?", "sent")
+        for label, answer in (
+            ("Awaiting answer", None),
+            ("No answer", ""),
+            ("Unverified", "By group"),
+        ):
+            if answer is not None:
+                c.parts.finish(node, "done", answer)
+            v.sync()
+            v.select(node)
+            v.key(ENTER)
+            text = self.screen(20, 148)
+            self.assertIn("Which split?", text)
+            self.assertIn(label, text)
+            if answer:
+                self.assertIn(answer, text)
+            v.key(ESC)
+
     def test_open_discussion_updates_after_a_rule_changes_on_another_path(self):
         ui, v, b, c = self.ui, self.view, self.board, self.composer
         b.record(

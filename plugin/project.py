@@ -156,6 +156,11 @@ class Project:
 
     def answer_notice(self, node):
         """Use the same version check as Main, only for visible discussions."""
+        # A final message can arrive before a turn fails, or remain on disk
+        # after a rewind. Neither case still has live source versions.
+        item = self.parts.items.get(node)
+        if item and item["state"] in ("interrupted", "failed", "reverted"):
+            return item["state"].capitalize()
         link = self.parts.links.get(node)
         if not link or not link.sources:
             return ""

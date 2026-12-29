@@ -730,7 +730,7 @@ class Canvas:
                     "interrupted": "!",
                     "reverted": "↶",
                 }.get(item["state"], "")
-                if notice:
+                if notice and item["state"] == "done":
                     status = "!"
                 shade = REVIEW if notice else SKY
             else:

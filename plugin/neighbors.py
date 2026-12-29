@@ -95,7 +95,11 @@ def card_summary(view, node, body, cols, height, *, heading="", color=TEAL, work
         if notice:
             fields = [("Question", item["text"]), ("Status", notice)]
         elif item["answer"]:
-            fields = [("Question", item["text"]), ("Answer", item["answer"])]
+            name = "Answer" if view.parts.links[node].sources else "Unverified"
+            fields = [("Question", item["text"]), (name, item["answer"])]
+        elif item["state"] != "local":
+            status = "Awaiting answer" if item["state"] == "sent" else "No answer"
+            fields = [("Question", item["text"]), ("Status", status)]
         else:
             fields = [("Material", item["text"])]
     elif node in view.panel.held:

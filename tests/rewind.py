@@ -94,6 +94,15 @@ def check_after_restart(kept, removed, answer, resume_with=None):
     for text in (OLD, RULE, EXTRA, ASK, removed, answer):
         assert text not in str(packet), text
     focus_graph("Down")
+    tui.key("Enter")
+    display = tui.wait_for("Reverted", also=(ASK, "Esc Map"))
+    assert answer not in display.split("Esc Map")[0]
+    tui.key("Escape")
+    tui.wait_for("Esc Chat")
+    tui.choose("Explore project", "View details")
+    tui.wait_for("Earlier answer", also=(answer, "Esc Back"))
+    tui.key("Escape")
+    tui.wait_for("Esc Chat")
     back_to_chat()
     tui.wait_for("Next input · C01")
     material = context(turn("Check this discussion.", "C01"))["material"]
