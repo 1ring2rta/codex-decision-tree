@@ -4,9 +4,9 @@
 
 **What did Codex decide for you?** A choice the model made on turn one can look like your requirement by turn fifty. Type `/decision` in Codex CLI to find it, change it and keep working in the same chat.
 
-[![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](#quick-start)
+[![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](https://1ring2rta.github.io/codex-decision-tree/)
 
-In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Click **› 11 to review** to see those choices. Leave the other 98 for later.
+[Try the map in your browser](https://1ring2rta.github.io/codex-decision-tree/). In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. In the CLI, click **› 11 to review** to see those choices. Leave the other 98 for later.
 
 Open **Context** to see what Codex will read next. [Wording labels](docs/guide.md#whose-words-are-these) show what you agreed to, which suggestions you picked and what Codex rephrased. Picking a suggestion changes the decision. Only your own words can set or [withdraw a standing instruction](docs/context-selector.md#withdrawing-a-requirement).
 
@@ -55,6 +55,8 @@ Click **Context** or **Preview** to see [what Main will receive](docs/guide.md#p
 
 <details>
 <summary>How Codex picks up the work</summary>
+
+You can leave the graph alone. The working position follows new choices as you chat. [Compare six turns](https://1ring2rta.github.io/codex-decision-tree/#requests) to see what reaches the model when you change topics.
 
 The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 

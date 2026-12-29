@@ -629,6 +629,8 @@ Older maps can recover a label from a submitted edit and its matching acknowledg
 
 Main can associate a short, exact quotation with specific decisions or the project. For example, the user may require “Score every participant equally” while leaving the split strategy open. This requirement belongs in `user_intent` and the split choice belongs in `choices`. For ordinary messages and edits, the launcher checks both the input sent by the client and the user item Codex reports for that turn.
 
+Suppose a validation report has the rule “For validation only, keep all labels.” If you ask what that sentence means, Main cannot save “keep all labels” as a project rule from that quotation. The same words in a separate instruction such as “On every report, keep all labels” can supply their own evidence. This check uses the message you wrote, including the verified original when you start a map from chat history. Main still judges what the instruction means.
+
 Picking a suggestion or applying a saved trial supplies no new quotation. In a mixed edit, each quote must fit inside one continuous span entered by the user. The editor tracks the origin of characters through deletion, cutting and pasting with Ctrl+Y. Clearing the suggestion and typing a replacement works like **Other**, even when the words match the original suggestion.
 
 For mixed edits, `decision_event.typed_ranges` shows up to eight eligible spans as zero-based `[start, end)` offsets in Unicode code points, relative to the delivered body after the `Edit Dxx` header. The adapter checks all spans locally, including any counted in `more_typed_ranges`. The map keeps the source label without the offsets. [The branch test](../tests/branch_intent.py) follows a picked suggestion and a handwritten withdrawal through separate reports.
@@ -831,6 +833,22 @@ The review receipt stores the original card IDs, including notes and discussions
 Run the merge scenario again with `--rewind` to compare two histories. Both end with the same active requirements. An explicit withdrawal leaves the earlier scoring answer out of the merge. Editing the transcript to remove both the requirement and its withdrawal restores that answer. In both runs, the separate answer about participant groups remains out of date.
 
 ## Following new work
+
+### Six turns without touching the graph
+
+In the [interactive replay](https://1ring2rta.github.io/codex-decision-tree/#requests), the first four prompts concern a web export. The fifth asks for an independent log viewer. All four earlier replies still appear in the first request of turn five. After Main records the viewer as an independent choice, the first request of turn six contains all six user prompts in every mode. Stock Codex and portable mode retain all five prior replies. Native mode retains just the reply about the viewer.
+
+The [test](../tests/plain_chat.py) uses a local scripted provider and a temporary project. It counts the first request of each turn and any follow-up after a decision write, excluding title generation. Three scripted writes produce nine requests instead of six in this example. Use `--quiet-map` with either graph configuration to leave every choice unrecorded. This control retains all five replies and takes six requests.
+
+Run from the checkout on Linux with tmux and the [test dependencies](guide.md#tests). Choose the launcher command matching your installation.
+
+```sh
+python3 tests/plain_chat.py /absolute/path/to/official/bin/codex --stock
+python3 tests/plain_chat.py bin/codex-decision-tree --portable
+python3 tests/plain_chat.py bin/codex-decision-tree  # matching private server installed
+```
+
+### When the working position advances
 
 `follow_work(parents, work, created)` computes the new tips from live decisions created on the current path. The host uses them to prepare the next request during ordinary work. At the end of a successful turn it checks the saved position again, then commits the new tips alongside any reply attribution. Temporary questions, edits and reviews never advance it.
 
