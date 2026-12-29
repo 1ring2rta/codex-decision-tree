@@ -500,6 +500,80 @@ class Intent(unittest.TestCase):
         self.assertEqual(self.save(project, turn="repeat"), [global_ref])
         self.assertEqual(self.board.intent_version, version)
 
+    def test_requoting_part_of_a_local_rule_cannot_set_a_project_rule(self):
+        rule = "For validation only, keep all labels."
+        scoped = dict(quote=rule, nodes=[1])
+        short = dict(quote="keep all labels", project=True)
+        question = f"What did “{rule}” mean?"
+        for items in ((scoped, short), (short, scoped)):
+            with self.assertRaisesRegex(ValueError, "independent"):
+                self.save(*items, texts=(question,))
+            self.assertFalse(self.board.intents)
+        local, other = self.save(scoped, PROJECT, texts=(rule, *SOURCE))
+        for item in (short, dict(other, **short), dict(short, quote="labels.")):
+            with (
+                self.subTest(item=item),
+                self.assertRaisesRegex(ValueError, "independent"),
+            ):
+                self.save(item, texts=(question,))
+        self.assertEqual(self.board.intents[1], dict(local, **scoped))
+        self.assertEqual(self.board.intents[2], dict(other, **PROJECT))
+        # A separate occurrence can supply exact words, even in the same message.
+        new = "On every report, keep all labels."
+        (ref,) = self.save(short, texts=(f"{question} {new}",))
+        self.assertEqual(self.board.intents[ref["id"]], dict(ref, **short))
+        # Repeating an established project quote remains a no-op.
+        self.assertEqual(self.save(short, texts=(question,)), [ref])
+
+    def test_all_quoted_owners_count_until_a_whole_rule_is_withdrawn(self):
+        first = "On validation, retain IDs."
+        second = "On test, retain IDs."
+        shared = dict(quote=first, nodes=[1, 2])
+        other = dict(quote=second, nodes=[2])
+        short = dict(quote="retain IDs", project=True)
+        ref, _ = self.save(shared, other, texts=(first, second))
+        drop = "Remove the first rule."
+        release = dict(ref, retire=True, release_quote=drop)
+        for group in ((short,), (short, dict(release, nodes=[1]))):
+            with self.assertRaisesRegex(ValueError, "independent"):
+                self.save(*group, texts=(first, second, drop))
+            self.assertFalse(self.board.intent_releases)
+        # The first occurrence is now independent of the remaining node rule.
+        self.save(short, release, texts=(first, second, drop), turn="change")
+        self.assertEqual(self.board.intents[2]["nodes"], [2])
+        self.assertTrue(self.board.intents[3]["project"])
+        self.board.revert_turns({"change"})
+        self.assertEqual(self.board.intents[1]["nodes"], [1, 2])
+        self.assertNotIn(3, self.board.intents)
+
+    def test_exact_fragment_needs_an_independent_occurrence_with_its_own_punctuation(
+        self,
+    ):
+        rule = "仅验证集用「V1.2+」。"
+        self.save(dict(quote=rule, nodes=[2]), texts=(rule,))
+        short = dict(quote="「V1.2+」", project=True)
+        with self.assertRaisesRegex(ValueError, "independent"):
+            self.save(short, texts=(rule, "V1.2+", "V1.2"))
+        self.save(short, texts=(rule, "默认用「V1.2+」。"))
+
+    def test_overlapping_occurrences_include_the_first_independent_match(self):
+        local = dict(quote="ababa", nodes=[2])
+        short = dict(quote="aba", project=True)
+        self.save(local, texts=("ababa",))
+        with self.assertRaisesRegex(ValueError, "independent"):
+            self.save(short, texts=("abababa",))
+        # The last match crosses the end of the local rule.
+        short = dict(quote="aa", project=True)
+        self.save(dict(quote="baa", nodes=[1]), texts=("baa",))
+        self.save(short, texts=("baaa",))
+
+    def test_explicit_new_rule_with_its_own_scope_is_allowed_in_full(self):
+        rule = "Keep all labels for validation."
+        project = dict(quote="Keep all labels for validation and test.", project=True)
+        self.save(dict(quote=rule, nodes=[1]), texts=(rule,))
+        self.save(project, texts=(rule, project["quote"]))
+        self.assertEqual(self.board.intents[2]["quote"], project["quote"])
+
     def test_quote_boundaries_cannot_expand_or_cancel_an_existing_rule(self):
         original = "“Keep V1.2 labels.”"
         (ref,) = self.save(dict(quote=original, nodes=[1]), texts=(original,))

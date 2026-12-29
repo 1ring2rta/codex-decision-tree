@@ -132,12 +132,19 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ui.composer.work, (2,))
         self.term.send.reset_mock()
 
-    def edit_option(self, option, *keys, steering=False, prior=None):
+    def edit_option(self, option, *keys, steering=False, prior=None, nodes=None):
         self.fixture()
         b, ui = self.b, self.ui
         if prior:
             ui.board.record(
-                dict(decisions=[], intents=[dict(quote=prior, project=True)]),
+                dict(
+                    decisions=[],
+                    intents=[
+                        dict(quote=prior, nodes=nodes)
+                        if nodes
+                        else dict(quote=prior, project=True)
+                    ],
+                ),
                 turn="prior",
                 texts=(prior,),
             )
@@ -218,6 +225,32 @@ class Input(unittest.IsolatedAsyncioTestCase):
                 await self.b.record(b.thread, args)
         _, data, _ = Composer(Board(self.home, b.thread)).context((2,), 128000)
         self.assertEqual(data["user_intent"][0]["quote"], rule)
+
+    async def test_typed_suffix_in_a_local_rule_needs_separate_project_evidence(self):
+        rule = "For validation only, keep all labels."
+        # The suggestion contains a second match that was never typed.
+        text, _ = self.edit_option(
+            "All labels. For validation only, keep all values.",
+            "1",
+            *(["\x7f"] * 7),
+            "labels.",
+            steering=True,
+            prior=rule,
+            nodes=[1],
+        )
+        self.deliver(text)
+        self.assertEqual(self.typed_parts(), ("labels.",))
+        b = self.ui.board
+        args = dict(decisions=[], intents=[dict(quote="labels.", project=True)])
+        with self.assertRaisesRegex(ValueError, "independent"):
+            await self.b.record(b.thread, args)
+        _, data, _ = Composer(Board(self.home, b.thread)).context((2,), 128000)
+        self.assertNotIn("user_intent", data)
+        extra = "For every split, preserve labels."
+        self.submit(extra, req=12, steering="main")
+        self.ack("main", req=12, steering=True)
+        self.deliver(extra)
+        self.assertTrue((await self.b.record(b.thread, args))["saved_intents"])
 
     async def test_mixed_edit_needs_the_users_own_withdrawal(self):
         rule = "Keep the test set frozen."

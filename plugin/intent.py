@@ -650,11 +650,17 @@ def _check_quote(quote, texts):
         )
 
 
+def _covered_until(text, rule, at, size):
+    """End of the rightmost copy containing text[at:at+size], or zero."""
+    width = len(rule)
+    match = text.rfind(rule, max(0, at + size - width), at + width)
+    return match + width if match >= 0 else 0
+
+
 def _withdrawal_words(quote, old_quote, texts):
     """Require a letter or number outside all copies of the previous rule."""
     rule = _rule_words(old_quote)
-    width = len(rule)
-    if not width:
+    if not rule:
         return True
     if _rule_words(quote) == rule:
         return False
@@ -669,10 +675,10 @@ def _withdrawal_words(quote, old_quote, texts):
                     pos += 1
                     continue
                 # Skip to the end of the rightmost copy covering this character.
-                match = text.rfind(rule, max(0, pos - width + 1), pos + width)
-                if match < 0:
+                covered = _covered_until(text, rule, pos, 1)
+                if not covered:
                     return True
-                pos = match + width
+                pos = covered
             # The next occurrence must reach at least one unchecked character.
             start = pos - len(quote) + 1
     return False
@@ -840,13 +846,14 @@ def _evidence(item, rows, texts, turn, cutoff, review, historical):
             or review
         ):
             raise ValueError("A historical quote needs a verified original message")
-        source_turn = historical[proposal]
+        source = historical[proposal]
+        source_turn = source.turn
         if not isinstance(source_turn, str) or not source_turn or source_turn == turn:
             raise ValueError("Expected an earlier source turn")
-        evidence = (proposal,)
+        evidence = (source.text,)
         item = {k: v for k, v in item.items() if k != "source"}
     quote, nodes = _validate(item, rows, evidence)
-    return quote, nodes, source_turn
+    return quote, nodes, source_turn, evidence
 
 
 def _store(
@@ -1010,33 +1017,63 @@ def _change(db, cutoff, rows, item, quote, nodes, turn, *, review, texts):
 
 
 def _project_changes(db, cutoff, batch):
-    """Find node rules that must be released before their words go project-wide."""
+    """Snapshot possible owners before a split or edit can obscure their scope."""
     # Repeating an existing project rule is a no-op, including on older maps
     # with both scopes. The unique index covers the exact lookup.
-    proposals = {q for item, q, _, _ in batch if item.get("project")}
-    new = {
-        _rule_words(q)
-        for q in proposals
-        if not db.execute(
+    new = [
+        (q, _rule_words(q), evidence)
+        for item, q, _, _, evidence in batch
+        if item.get("project")
+        and not db.execute(
             "SELECT 1 FROM intents WHERE cutoff=? AND quote=? AND nodes='[]'",
             (cutoff, q),
         ).fetchone()
-    }
+    ]
     if not new:
-        return set()
-    for item, quote, _, _ in batch:
-        if quote and item.get("nodes") and _rule_words(quote) in new:
-            raise ValueError("This quote has a node scope. " + SCOPE_CHANGE)
-    # One pass for all proposed project rules, only during a write. Check the
-    # original owners before a split or rewording could obscure their scope.
-    return {
-        ref
+        return new, {}
+    # One scan, with at most eight literal substrings. Keep unrelated rules in SQLite.
+    matches = " OR ".join("instr(quote, ?)" for _ in new)
+    owners = {
+        ref: _rule_words(quote)
         for ref, quote in db.execute(
-            "SELECT id,quote FROM intents WHERE cutoff=? AND quote IS NOT NULL AND nodes!='[]'",
-            (cutoff,),
+            "SELECT id,quote FROM intents WHERE cutoff=? AND quote IS NOT NULL "
+            f"AND nodes!='[]' AND ({matches})",
+            (cutoff, *(words for _, words, _ in new)),
         )
-        if _rule_words(quote) in new
     }
+    return new, owners
+
+
+def _check_project_quote(quote, words, evidence, scoped):
+    """A fragment needs one exact occurrence outside all remaining node rules."""
+    if words in scoped:
+        raise ValueError("This quote has a node scope. " + SCOPE_CHANGE)
+    rules = [rule for rule in scoped if words and words in rule]
+    if not rules:
+        return
+    offset = quote.index(words)
+    previous = None
+    for text, start, end in quote_spans(evidence):
+        while (at := text.find(quote, start, end)) >= 0:
+            if text is not previous:
+                # Short words can match many stored rules. Only look for
+                # complete copies once per message, even across typed spans.
+                present = [rule for rule in rules if rule in text]
+                previous = text
+            # Match the exact typed quote, including its punctuation. Compare
+            # its core against the full message, even for an edited suggestion.
+            for rule in present:
+                covered = _covered_until(text, rule, at + offset, len(words))
+                if covered:
+                    # Skip only matches whose entire core is inside this copy.
+                    start = covered - len(words) - offset + 1
+                    break
+            else:
+                return
+    raise ValueError(
+        "This passage occurs only inside node rules. "
+        "Quote an independent project instruction or keep the original scope."
+    )
 
 
 def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None):
@@ -1057,10 +1094,10 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
         (item, *_evidence(item, rows, texts, turn, cutoff, review, historical))
         for item in intents
     ]
-    required_releases = _project_changes(db, cutoff, batch)
+    projects, owners = _project_changes(db, cutoff, batch)
     saved = []
     seen = set()
-    for item, quote, nodes, source_turn in batch:
+    for item, quote, nodes, source_turn, _ in batch:
         if "id" not in item:
             saved.append(_store(db, cutoff, quote, nodes, source_turn))
             continue
@@ -1084,7 +1121,12 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
         # A partial withdrawal reports the remaining nodes, even when it
         # reused an identical rule with a different ID.
         if "release_quote" in item and "nodes" not in saved[-1]:
-            required_releases.discard(number)
-    if required_releases:
-        raise ValueError("This quote has a node scope. " + SCOPE_CHANGE)
+            owners.pop(number, None)
+    if projects:
+        scoped = set(owners.values())
+        scoped.update(
+            _rule_words(q) for item, q, *_ in batch if q and item.get("nodes")
+        )
+        for quote, words, evidence in projects:
+            _check_project_quote(quote, words, evidence, scoped)
     return saved

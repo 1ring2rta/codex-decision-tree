@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import defaultdict
+from dataclasses import dataclass, field
 import json
 import re
 from uuid import uuid4
@@ -61,12 +62,16 @@ def ordinary_text(item):
     return text
 
 
-async def verify(quotes, current, read):
-    """Use summaries to find candidates. Verify the actual item before saving.
+@dataclass(frozen=True, slots=True)
+class VerifiedQuote:
+    """The matched item is private to this write. Only its turn is stored."""
 
-    Return just quote -> turn. Never pass a history page to the model or
-    retain any transcript text outside this bounded lookup.
-    """
+    turn: str
+    text: str = field(repr=False)
+
+
+async def verify(quotes, current, read):
+    """Locate candidates in summaries and verify each quote in its original item."""
     matches = {}
     cursor = None
     for _ in range(4):
@@ -125,7 +130,7 @@ async def verify(quotes, current, read):
                 continue
             for quote, target in matches.items():
                 if target == (ref, item.get("id")) and quote in text:
-                    verified[quote] = ref
+                    verified[quote] = VerifiedQuote(ref, text)
     if len(verified) != len(quotes):
         raise ValueError(UNVERIFIED)
     return verified

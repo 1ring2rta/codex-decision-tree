@@ -22,7 +22,7 @@ INTENT = {
     "project": {
         "type": "boolean",
         "enum": [True],
-        "description": "Only for an explicit project rule. To switch between nodes and project, retire the old rule with release_quote and add the new quote in one batch.",
+        "description": "Quote a project instruction independently of node rules. To switch scope, retire with release_quote and add the new rule in one batch.",
     },
     "source": {
         "type": "string",

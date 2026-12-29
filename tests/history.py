@@ -139,9 +139,12 @@ class Evidence(unittest.IsolatedAsyncioTestCase):
                 dict(data=[dict(turnId="new", item=m) for m in (first, second)]),
             ]
         )
+        found = await verify({LOCAL, QUOTE}, "now", read)
         self.assertEqual(
-            await verify({LOCAL, QUOTE}, "now", read), {QUOTE: "new", LOCAL: "new"}
+            {q: v.turn for q, v in found.items()}, {QUOTE: "new", LOCAL: "new"}
         )
+        self.assertEqual(found[QUOTE].text, "Intro. " + QUOTE)
+        self.assertNotIn("Intro.", repr(found))
         self.assertEqual(read.await_count, 2)
         read.assert_awaited_with(
             "thread/items/read", turnId="new", itemIds=["a", "b"], deferImages=True
@@ -274,6 +277,38 @@ class Activation(unittest.IsolatedAsyncioTestCase):
         self.deliver()
         self.assertIn("first map", (await self.record(HISTORY))["error"])
         self.b.writer.write.assert_not_called()
+
+    async def test_history_fragment_needs_its_own_source_in_the_verified_item(self):
+        self.start()
+        short = dict(quote="participants equally", project=True, source="history")
+        original = message("Private remark. " + QUOTE)
+        extra = message("Elsewhere, weight participants equally.", "other")
+        summary = message(QUOTE + " Also weight participants equally.")
+
+        def answer(raw):
+            request = json.loads(raw)
+            if request["method"] == "thread/turns/list":
+                data = [completed(extra, summary)]
+            else:
+                data = [dict(turnId="earlier", item=m) for m in (extra, original)]
+            self.assertFalse(
+                self.b.server(encode(dict(result=dict(data=data), id=request["id"])))
+            )
+
+        self.b.writer.write.side_effect = answer
+        failed = await self.record(short, HISTORY)
+        self.assertIn("independent", failed["error"])
+        self.assertNotIn("Private", str(failed))
+        self.assertFalse(self.b.board.rows)
+        self.assertFalse(self.b.board.intents)
+        original = message(
+            "Private remark. " + QUOTE + " Also weight participants equally."
+        )
+        result = await self.record(HISTORY, short)
+        self.assertEqual(len(result["saved_intents"]), 2)
+        self.assertNotIn("Private", str(result))
+        self.assertNotIn(b"Private remark", self.b.board.db.read_bytes())
+        self.assertTrue(self.b.board.intents[2]["project"])
 
     async def test_private_reads_and_mixed_atomic_attribution(self):
         self.start()
