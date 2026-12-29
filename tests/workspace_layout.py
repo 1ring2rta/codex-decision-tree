@@ -1017,6 +1017,13 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertNotIn("baseline 24", "".join(lines))
             return lines
 
+        # On a tall screen the reader follows the last row of the list.
+        tall = frame(60)
+        last = next(i for i, line in enumerate(tall) if "D02   Choice 2" in line)
+        self.assertIn("D23 · indirect", tall[last + 1])
+        ui.key(DOWN)
+        self.assertIn("D22 · indirect", frame(60)[last + 1])
+        ui.key(UP)
         lines = frame()
         self.assertIn("22 to review · 1 left for later", lines[0])
         self.assertIn("› D23", "".join(lines))

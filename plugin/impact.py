@@ -154,7 +154,6 @@ class ReviewPage(Page):
         if not self.top <= self.cursor < self.top + self.page:
             self.top = max(0, self.cursor - self.page // 2)
         visible = super().viewport(rows)
-        visible.extend([("", "")] * (self.page - len(visible)))
         i = self.cursor - self.top
         if choice := self.details.get(self.cursor):
             visible[i] = (ACCENT + BOLD, "› " + visible[i][1][2:])
