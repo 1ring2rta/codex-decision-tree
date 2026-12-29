@@ -1,0 +1,411 @@
+{
+  "build": "be9dd6c16937",
+  "versions": [
+    "0.179.0",
+    "0.180.0"
+  ],
+  "source": "Local scripted provider. Each mode returned the same measurements with both CLI versions. Assistant and user arrays list original plain chat turns in the first model request of each turn. Excludes title generation. No graph UI operations.",
+  "runs": {
+    "stock": [
+      {
+        "turn": 1,
+        "prompt": "Plan a file export for users of the web dashboard. Preserve file order in the web export.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [],
+        "user": [
+          1
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 2,
+        "prompt": "Explain how the web export handles empty rows.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [
+          1
+        ],
+        "user": [
+          1,
+          2
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 3,
+        "prompt": "Add a web export preview.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [
+          1,
+          2
+        ],
+        "user": [
+          1,
+          2,
+          3
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 4,
+        "prompt": "What will users see in that preview?",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [
+          1,
+          2,
+          3
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 5,
+        "prompt": "Now design an independent command-line log viewer.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 6,
+        "prompt": "Explain the log viewer defaults.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "model_requests": 1,
+        "record_call": false
+      }
+    ],
+    "native": [
+      {
+        "turn": 1,
+        "prompt": "Plan a file export for users of the web dashboard. Preserve file order in the web export.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [],
+        "user": [
+          1
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 2,
+        "prompt": "Explain how the web export handles empty rows.",
+        "work": [
+          "D01"
+        ],
+        "decisions": [
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1
+        ],
+        "user": [
+          1,
+          2
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 3,
+        "prompt": "Add a web export preview.",
+        "work": [
+          "D01"
+        ],
+        "decisions": [
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2
+        ],
+        "user": [
+          1,
+          2,
+          3
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 4,
+        "prompt": "What will users see in that preview?",
+        "work": [
+          "D02"
+        ],
+        "decisions": [
+          "D02",
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2,
+          3
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 5,
+        "prompt": "Now design an independent command-line log viewer.",
+        "work": [
+          "D02"
+        ],
+        "decisions": [
+          "D02",
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 6,
+        "prompt": "Explain the log viewer defaults.",
+        "work": [
+          "D03"
+        ],
+        "decisions": [
+          "D03"
+        ],
+        "rules": [],
+        "assistant": [
+          5
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "model_requests": 1,
+        "record_call": false
+      }
+    ],
+    "portable": [
+      {
+        "turn": 1,
+        "prompt": "Plan a file export for users of the web dashboard. Preserve file order in the web export.",
+        "work": [],
+        "decisions": [],
+        "rules": [],
+        "assistant": [],
+        "user": [
+          1
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 2,
+        "prompt": "Explain how the web export handles empty rows.",
+        "work": [
+          "D01"
+        ],
+        "decisions": [
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1
+        ],
+        "user": [
+          1,
+          2
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 3,
+        "prompt": "Add a web export preview.",
+        "work": [
+          "D01"
+        ],
+        "decisions": [
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2
+        ],
+        "user": [
+          1,
+          2,
+          3
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 4,
+        "prompt": "What will users see in that preview?",
+        "work": [
+          "D02"
+        ],
+        "decisions": [
+          "D02",
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2,
+          3
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "model_requests": 1,
+        "record_call": false
+      },
+      {
+        "turn": 5,
+        "prompt": "Now design an independent command-line log viewer.",
+        "work": [
+          "D02"
+        ],
+        "decisions": [
+          "D02",
+          "D01"
+        ],
+        "rules": [
+          "I01"
+        ],
+        "assistant": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "model_requests": 2,
+        "record_call": true
+      },
+      {
+        "turn": 6,
+        "prompt": "Explain the log viewer defaults.",
+        "work": [
+          "D03"
+        ],
+        "decisions": [
+          "D03"
+        ],
+        "rules": [],
+        "assistant": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "user": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "model_requests": 1,
+        "record_call": false
+      }
+    ]
+  }
+}

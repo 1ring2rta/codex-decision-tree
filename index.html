@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What did Codex decide for you? · Codex Decision Tree</title>
+<meta name="description" content="Edit one early decision in a sample Codex CLI project. See which choices depend on it and how much of the conversation reaches the next model request.">
+<link rel="canonical" href="https://1ring2rta.github.io/codex-decision-tree/">
+<meta property="og:title" content="What did Codex decide for you?">
+<meta property="og:description" content="Change D01 in a map of 190 decisions. See which 11 matter to one report. Try the replay in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://1ring2rta.github.io/codex-decision-tree/">
+<meta property="og:image" content="https://1ring2rta.github.io/codex-decision-tree/preview.png">
+<meta property="og:image:alt" content="The decision map highlights the path between an early choice and a report.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#101316">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<script defer src="site.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="./"><img src="icon.svg" width="30" height="30" alt=""> Codex Decision Tree</a>
+  <nav aria-label="Project"><a href="#requests">Under the hood</a><a href="https://github.com/1ring2rta/codex-decision-tree">GitHub</a></nav>
+</header>
+<main>
+  <section id="demo" aria-label="Interactive decision graph">
+    <div class="intro">
+      <p class="kicker">CODEX CLI &nbsp; / &nbsp; SCRIPTED DEMO</p>
+      <div aria-live="polite" id="story">
+        <h1>What did Codex decide for you?</h1>
+        <p id="summary">You want to test a model on new people. Codex splits the data by time window. The same people appear in training and validation.</p>
+      </div>
+      <div class="actions">
+        <button id="advance" class="primary" disabled>Split by person</button>
+        <a class="primary" hidden id="try" href="https://github.com/1ring2rta/codex-decision-tree#quick-start">Try it in Codex CLI</a>
+        <button hidden id="reset">Reset</button>
+        <a id="watch" href="demo.mp4">Play 12s demo</a>
+      </div>
+    </div>
+    <div class="canvas">
+      <div class="cap"><span>190 decisions</span><span id="legend">255 dependencies</span></div>
+      <svg aria-label="Dependency map. D01 is the starting decision and D52 is the report." viewBox="-27 -15 1432 870" role="img" id="graph"></svg>
+      <div class="details"><span id="node">D01</span><span id="description">Split by window</span></div>
+      <div id="paths" hidden>
+        <label for="target">Explore another decision</label><select id="target"></select>
+        <details><summary id="listTitle">Review list</summary><ol id="trail"></ol></details>
+      </div>
+      <noscript>Open the <a href="demo.mp4">terminal recording</a> or enable JavaScript to explore the map.</noscript>
+    </div>
+  </section>
+  <section id="requests">
+    <div>
+      <p class="kicker">A SIX-TURN REPLAY</p>
+      <h2>What if you never touch the graph?</h2>
+      <p>For four turns you work on web exports. On turn five you ask for an independent log viewer. A scripted assistant records that choice. Compare what reaches the model on turns five and six.</p>
+    </div>
+    <div id="comparison">
+      <div class="tabs" role="group" aria-label="Choose a mode">
+        <button data-mode="stock">Stock CLI</button><button data-mode="portable">Portable</button><button data-mode="native" aria-pressed="true">Native</button>
+      </div>
+      <label id="turnLabel" for="turn">Turn 6 of 6</label>
+      <input id="turn" aria-label="Chat turn" min="1" max="6" step="1" type="range" value="6">
+      <div aria-live="polite">
+        <p id="question">Explain the log viewer defaults.</p>
+        <div class="flow"><span>User messages</span><div id="user"></div></div>
+        <div class="flow"><span>Earlier replies</span><div id="assistant"></div></div>
+        <p id="explain"></p>
+      </div>
+      <details><summary>How we measured this</summary>
+        <p>We ran these six prompts through Codex CLI 0.179.0 and 0.180.0 with a local scripted provider. Each row shows which turns were present in the first request of the selected turn. In this run, three decision writes took the main request count from six to nine. Live models choose when to write.</p>
+        <p>Portable mode adds a graph selection to chat. Native mode uses an optional private App Server to filter replies it can confidently attribute. It keeps the original conversation on disk.</p>
+        <a href="six-turns.json">Download the request trace</a>
+      </details>
+    </div>
+  </section>
+</main>
+<footer><div>Scripted examples · <a href="https://github.com/1ring2rta/codex-decision-tree/tree/main/docs/validation">Explore the sample</a></div><a href="https://github.com/1ring2rta/codex-decision-tree/blob/main/docs/guide.md">Installation guide</a></footer>
+<dialog id="film">
+  <div class="cap"><span>Codex CLI · Scripted replies</span><button id="close">Close</button></div>
+  <video controls playsinline preload="none" muted aria-label="A terminal replay showing how to revise D01 and inspect D52" src="demo.mp4"></video>
+  <p>In a 190-decision sample, changing D01 flags 109 choices. The report at D52 needs 11 of them. The other 98 stay pending.</p>
+</dialog>
+</body>
+</html>
