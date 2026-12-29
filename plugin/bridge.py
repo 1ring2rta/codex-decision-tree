@@ -1836,18 +1836,21 @@ class Bridge:
             async for raw in app.stdout:
                 if startup and startup.request is not None:
                     retry = startup.response(raw)
-                    if retry is not None:
-                        read, startup = startup.request, None
-                        if retry:
-                            # The host completed this ID with an explicit error.
-                            # Only repeat the original, non-refreshing read.
-                            try:
-                                app.stdin.write(read + b"\n")
-                                await app.stdin.drain()
-                            except (BrokenPipeError, ConnectionResetError):
-                                await ws.send(raw, text=True)
-                                return
-                            continue
+                    if retry is False:
+                        startup = None
+                    elif retry:
+                        # Reuse this ID only after the server closed it with
+                        # the exact timeout. Never replay the client launch.
+                        self.ui.notice(
+                            f"Workspace lookup timed out · Retrying {startup.reads}/{startup.MAX_READS}"
+                        )
+                        try:
+                            app.stdin.write(startup.request + b"\n")
+                            await app.stdin.drain()
+                        except (BrokenPipeError, ConnectionResetError):
+                            await ws.send(raw, text=True)
+                            return
+                        continue
                 try:
                     if not self.server(raw):
                         continue

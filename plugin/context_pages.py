@@ -373,6 +373,41 @@ def tool_bytes(value):
     return len(raw) + raw.count(b'"') + raw.count(b"\\")
 
 
+def release_packet(releases, limit=None, *, measure=projected_bytes):
+    """Use remaining space for scoped notices, never a fragment of a quote."""
+    result = {}
+    missing = False
+    for ref in releases:
+        item = ref.render(wording=False)
+        quote = ref.event.quote
+        if limit is not None:
+            if not result:
+                cost = measure({"released_intent": item})
+            elif "earlier_releases" not in result:
+                cost = measure({"earlier_releases": [item]})
+            else:
+                cost = measure(item) + 2
+            if cost > limit:
+                missing = True
+                break
+            limit -= cost
+        if quote:
+            extra = {"release_quote": quote}
+            if limit is None or (cost := measure(extra)) <= limit:
+                item.update(extra)
+                if limit is not None:
+                    limit -= cost
+            else:
+                missing = True
+        if not result:
+            result["released_intent"] = item
+        else:
+            result.setdefault("earlier_releases", []).append(item)
+    if missing:
+        result["more_releases"] = True
+    return result
+
+
 def revision(board):
     return board.thread, board.seq, board.input_version, board.files.workspace
 

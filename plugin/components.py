@@ -7,6 +7,7 @@ import unicodedata
 
 from context_selector import Material
 from graph import label as label
+from wording import clean
 
 
 def plain(text, *, keep_tabs=False):
@@ -105,8 +106,6 @@ class Components:
         return node if node > 0 else self.items[node]["root"]
 
     def add(self, parent, row, text, state="local", also=(), *, sources=None):
-        from board import clean
-
         text = clean(text, 1200)
         root = self.root(parent)
         meta = dict(sources={str(n): v for n, v in sources.items()}) if sources else {}

@@ -91,23 +91,52 @@ class StartupRead(unittest.IsolatedAsyncioTestCase):
         expected = ([x + b"\n" for x in sent], [x + b"\n" for x in replies])
         self.assertEqual(await self.relay(sent, replies, **kw), expected)
 
-    async def test_same_request_bytes_and_id_once(self):
+    async def test_only_the_exact_read_is_repeated_up_to_four_attempts(self):
         notice = encode(dict(method="account/updated", params={}))
         for key, params in ((1, {}), ("account", dict(refreshToken=False))):
-            for last in ("result", "error"):
+            for failures in range(5):
                 first = json.dumps(
                     dict(id=key, method="account/read", params=params)
                 ).encode()
                 error = encode(dict(id=key, error=self.timeout))
-                final = error if last == "error" else encode(dict(id=key, result={}))
+                retries = min(failures, 3)
+                final = error if failures == 4 else encode(dict(id=key, result={}))
                 sent = [
                     encode(dict(method="initialize", id=0, params={})),
                     encode(dict(method="initialized")),
                     first,
                 ]
-                writes, replies = await self.relay(sent, [notice, error, final])
-                self.assertEqual(writes, [x + b"\n" for x in sent + [first]])
-                self.assertEqual(replies, [notice + b"\n", final + b"\n"])
+                writes, replies = await self.relay(
+                    sent, [notice, error] * retries + [final]
+                )
+                self.assertEqual(writes, [x + b"\n" for x in sent + [first] * retries])
+                self.assertEqual(replies, [notice + b"\n"] * retries + [final + b"\n"])
+
+    async def test_a_different_error_ends_the_retry_window(self):
+        refused = encode(dict(id=1, error=dict(code=-32603, message="Access denied")))
+        writes, replies = await self.relay(
+            [self.request], [self.error, self.error, refused, self.error]
+        )
+        self.assertEqual(writes, [self.request + b"\n"] * 3)
+        self.assertEqual(replies, [refused + b"\n", self.error + b"\n"])
+
+    async def test_recheck_the_graph_and_client_between_attempts(self):
+        for event in ("stock", "disable", "operation"):
+            startup = StartupAccount.for_resume(self.home, self.args)
+            self.assertTrue(startup.observe(self.request))
+            self.assertTrue(startup.response(self.error))
+            if event == "operation":
+                other = encode(dict(id=2, method="thread/resume", params={}))
+                self.assertFalse(startup.observe(other))
+            else:
+                stock = self.directory / "stock"
+                if event == "stock":
+                    stock.touch()
+                else:
+                    self.flag.unlink()
+                self.assertFalse(startup.response(self.error))
+                stock.unlink(missing_ok=True)
+                self.flag.touch()
 
     async def test_unrelated_errors_and_ambiguous_responses_pass_through(self):
         for reply in (

@@ -1,4 +1,4 @@
-"""An exact graph resume can recover one failed, read-only account lookup."""
+"""An exact graph resume survives consecutive read-only routing timeouts."""
 
 import json
 import os
@@ -8,18 +8,21 @@ import sys
 
 
 def fault(server, log, args):
-    """Reject a startup read locally. Forward all other RPCs to the real host."""
+    """Fail three startup reads locally. Forward the last one to the real host."""
     with subprocess.Popen([server, *args], stdin=subprocess.PIPE) as app:
-        failed = False
+        first = None
+        remaining = 3
         for raw in sys.stdin.buffer:
             packet = json.loads(raw)
             method = packet.get("method")
             if method in ("account/read", "thread/resume", "turn/start"):
                 with log.open("a") as out:
                     print(method, file=out)
-            if not failed and method == "account/read":
+            if remaining and method == "account/read":
                 assert packet["params"] in ({}, {"refreshToken": False})
-                failed = True
+                first = first or raw
+                assert raw == first
+                remaining -= 1
                 error = dict(
                     code=-32603, message="workspace routing discovery timed out"
                 )
@@ -81,8 +84,9 @@ def run():
     tui.wait_for("Working · D01")
     assert saved(thread) == [1]
     first = log.read_text().splitlines()
-    assert first[:2] == ["account/read", "account/read"]
+    assert first[:4] == ["account/read"] * 4
     assert first.count("thread/resume") == 1 and "turn/start" not in first
+    assert "Workspace lookup timed out" not in tui.screen()
     assert len(tui.requests) == 2
     tui.send("Continue the report.")
     tui.wait_for("Local response 3")
@@ -92,7 +96,7 @@ def run():
     tui.send("/decisions off")
     wait_for_stock(thread)
     tui.check_exit()
-    print("PASS  routing timeout, one resume, one user turn, D01 and stock handoff")
+    print("PASS  three routing timeouts, one resume, one user turn, D01 and stock handoff")
 
 
 if __name__ == "__main__":

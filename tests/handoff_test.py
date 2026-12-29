@@ -485,6 +485,28 @@ class Handoff(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Graph changed"):
                 thread_plan(self.home, dict(thread=self.thread, work=["C01"]))
 
+    def test_local_assignments_do_not_start_the_chat_runtime(self):
+        # A fresh process catches transitive imports that this suite already
+        # loaded to create the saved graph.
+        script = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+sys.modules["compose"] = sys.modules["bridge"] = None
+if sys.argv[1] == "-":
+    sys.modules["board"] = None
+import handoff
+sys.exit(handoff.main())
+"""
+        plan = (ROOT / "docs/validation/handoff.json").read_text()
+        for arg, text in (("-", plan), (self.thread + "/D03", None)):
+            packet = subprocess.check_output(
+                [sys.executable, "-IS", "-c", script, str(ROOT / "plugin"), arg],
+                env=dict(CODEX_HOME=str(self.home), PATH="/usr/bin:/bin"),
+                text=True,
+                input=text,
+            )
+            self.assertEqual(json.loads(packet), self.invoke(arg, text))
+
     def test_workspace_project_with_explicit_evidence_and_a_waiting_owner(self):
         plan = dict(
             work=["publication", "analysis"],

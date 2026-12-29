@@ -3,8 +3,25 @@
 from dataclasses import dataclass
 import json
 import re
+import unicodedata
 
 _OUTER_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
+
+
+def clean(text, limit):
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or len(text) > limit
+        or any(
+            unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"}
+            or unicodedata.bidirectional(c)
+            in {"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+            for c in text
+        )
+    ):
+        raise ValueError(f"Enter one line of length 1–{limit}")
+    return text.strip()
 
 
 def comparable_words(text):

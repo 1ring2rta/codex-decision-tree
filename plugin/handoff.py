@@ -17,10 +17,14 @@ if __name__ == "__main__":
 
 import agent_results
 import result_sources
-from board import Board, clean
 from components import read_items, reference
-from compose import MAX_WORK, graph_index, recent_releases, release_packet
-from context_pages import choice, material_card, scoped_quote
+from context_pages import (
+    choice,
+    material_card,
+    recent_releases,
+    release_packet,
+    scoped_quote,
+)
 from context_selector import (
     DecisionIndex,
     dependency_order,
@@ -30,9 +34,11 @@ from context_selector import (
     select_context,
     split_work,
 )
-from graph import card_ids, label
+from decision_index import graph_index
+from graph import MAX_WORK, card_ids, label
 from handoff_changes import accepted_changes, explain
 from patch_paths import relative_path
+from wording import clean
 
 
 def names(items, limit=None):
@@ -240,6 +246,9 @@ def thread_plan(
 
     if not enabled() or not (path / "board.sqlite3").is_file():
         raise ValueError("No enabled graph for this thread")
+    # Standalone plans work without a Codex board or a running session.
+    from board import Board
+
     board = Board(home, thread, read_only="" if change else "Handoff", cwd=Path.cwd())
     holds, access = plan.get("holds", {}), plan.get("access", {})
     if not isinstance(holds, dict) or not isinstance(access, dict):

@@ -2,13 +2,15 @@
 
 The report is on hold. Can a second agent still check the score?
 
-Run this in the checkout with Bash and Python 3.11+. It works offline before installing Codex.
+Run this in the checkout with Bash and Python 3.11+. A JSON plan works offline before you install Codex. Each invocation reads the current plan in a fresh process.
 
 ```sh
 tree=bin/codex-decision-tree
 plan=docs/validation/handoff.json
 "$tree" --handoff "$plan"
 ```
+
+The launcher uses `/usr/bin/env -S` to start Bash in POSIX mode. Local handoffs inherit exported variables and skip `BASH_ENV`. On a system without `env -S`, run `bash --posix "$tree" --handoff "$plan"`.
 
 The [example plan](validation/handoff.json) uses the [recorded activity predictions](validation/) and an illustrative publication hold. The output has two parts. Keep the routing information local.
 

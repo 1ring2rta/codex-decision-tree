@@ -30,6 +30,27 @@ def main():
         entry = root / "codex"
         entry.symlink_to(binary / "codex")
 
+        # Local commands must not source a possibly expensive BASH_ENV or
+        # require Codex startup. Keep each argument intact through a symlink.
+        initializer = root / "shell setup"
+        initializer.write_text("exit 73\n")
+        (project / "scripts").mkdir()
+        for command, path in (
+            ("--handoff", "plugin/handoff.py"),
+            ("--demo", "scripts/demo.py"),
+        ):
+            (project / path).write_text(
+                "import sys\nassert sys.flags.isolated and sys.flags.no_site\n"
+                "print(*sys.argv[1:], sep='\\n')\n"
+            )
+            args = ["--for", "two words", "", "*", "-"]
+            output = subprocess.check_output(
+                [binary / "codex-decisions", command, *args],
+                env=dict(PATH="/usr/bin:/bin", BASH_ENV=str(initializer)),
+                text=True,
+            )
+            assert output.splitlines() == args
+
         def check(
             expected,
             *args,

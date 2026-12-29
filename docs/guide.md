@@ -105,10 +105,11 @@ bin/codex-decision-tree
 Use `bin/codex-decision-tree` to launch directly into a new graph. With `bin/codex`, new sessions start with the command available and tracking dormant. Both restore enabled graphs on resume. The dedicated launcher also lets you reopen a disabled thread and choose `/decisions on` again. Set `CODEX_DECISIONS_VIEW=sidebar` to use the classic sidebar and full-screen map. The previous `bin/codex-decisions` command remains available as an alias. The installer creates a link and installs the pinned Python dependency under `dist/`. It leaves the upstream package, shell profile and Codex configuration files alone. To use the regular `codex` command in this shell, run `export PATH="$PWD/bin:$PATH"` from the checkout. To use a different executable for one invocation, set `CODEX_DECISIONS_CLI` to its absolute path.
 
 - **Bypass once** with `CODEX_STOCK_ONLY=1 bin/codex`.
+- **Start with older coreutils** using `bash --posix bin/codex-decision-tree` if `/usr/bin/env` lacks `-S`.
 - **Disable the module** with `touch dist/disabled`. Remove that flag to re-enable it.
 - **Uninstall** by removing the checkout's `bin` directory from your PATH and deleting the checkout. Existing decision history remains in your Codex home.
 
-When `bin/codex resume THREAD_ID` opens an enabled graph by UUID, Codex may report a workspace routing timeout before it opens the thread. The adapter retries that initial `account/read` once on the same connection, with token refresh off. A second failure or any other error goes straight to Codex. The retry never repeats a thread open, a prompt or a command. The same rule covers `--at` previews. Pickers, extra launch arguments and disabled graphs keep their usual startup behavior.
+When you run `bin/codex resume THREAD_ID` or open a preview with `--at`, Codex checks the workspace before opening the thread. If that check times out, an enabled graph shows the next attempt number. The adapter repeats only the initial `account/read` on the same connection with token refresh off. After four attempts in total, you see the Codex error. Any other error goes straight to Codex. The adapter never resends a thread open, prompt or goal command. Pickers, extra launch arguments and disabled graphs keep their usual startup behavior.
 
 ### Optional native composition
 

@@ -14,6 +14,7 @@ from context_selector import (
 )
 from reviews import ReviewIndex
 
+MAX_WORK = 8
 CARD = re.compile(r"[DC](?:0[1-9]|[1-9][0-9]{1,18})")
 
 

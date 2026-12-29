@@ -31,6 +31,7 @@ from context_pages import (
     projected_bytes,
     recent_releases,
     release_gap,
+    release_packet,
     reply_cost,
     review_inputs,
     review_reference,
@@ -60,7 +61,7 @@ from context_selector import (
     select_key_choices,
 )
 from decision_index import cited_reports, graph_index, rule_index
-from graph import LiveParents, decision_parents, fingerprint, is_key, processed
+from graph import MAX_WORK, LiveParents, decision_parents, fingerprint, is_key, processed
 from patch_paths import PatchPages, TurnPatches
 from record_pages import OpenReviews, REVIEW_BYTES, listed_count
 import reply_detail
@@ -72,7 +73,6 @@ PORTABLE_WINDOW = 32000
 # The stock server does not expose a native window number. A subsequent
 # compaction notification is evidence that this reply predates a new window.
 UNKNOWN_WINDOW = (1 << 63) - 1
-MAX_WORK = 8
 HISTORY_BYTES = 1536
 MAX_ASSISTANT_TURNS = 4096
 # Scanning short histories costs less than building and sorting candidate lists.
@@ -416,41 +416,6 @@ def intent_packet(intents, refs, limit, *, scope=None, releases=()):
         result["omitted_intent_count"] = len(refs) - len(records)
     if releases:
         result.update(release_packet(releases, limit))
-    return result
-
-
-def release_packet(releases, limit=None, *, measure=projected_bytes):
-    """Use remaining space for scoped notices, never a fragment of a quote."""
-    result = {}
-    missing = False
-    for ref in releases:
-        item = ref.render(wording=False)
-        quote = ref.event.quote
-        if limit is not None:
-            if not result:
-                cost = measure({"released_intent": item})
-            elif "earlier_releases" not in result:
-                cost = measure({"earlier_releases": [item]})
-            else:
-                cost = measure(item) + 2
-            if cost > limit:
-                missing = True
-                break
-            limit -= cost
-        if quote:
-            extra = {"release_quote": quote}
-            if limit is None or (cost := measure(extra)) <= limit:
-                item.update(extra)
-                if limit is not None:
-                    limit -= cost
-            else:
-                missing = True
-        if not result:
-            result["released_intent"] = item
-        else:
-            result.setdefault("earlier_releases", []).append(item)
-    if missing:
-        result["more_releases"] = True
     return result
 
 

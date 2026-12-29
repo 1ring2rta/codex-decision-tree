@@ -153,9 +153,13 @@ def thread_id(value):
 class StartupAccount:
     """Watch only the first read before a known graph is opened."""
 
+    # Each timeout already includes the host's routing discovery wait.
+    # Limit attempts even on a host that returns that error immediately.
+    MAX_READS = 4
     directory: Path
     request: bytes | None = None
     key: str | int | None = None
+    reads: int = 0
 
     @classmethod
     def for_resume(cls, home, args):
@@ -213,15 +217,17 @@ class StartupAccount:
         ):
             return False
         self.request, self.key = raw, msg["id"]
+        self.reads = 1
         return True
 
     def response(self, raw):
-        """Notifications may pass. A reply or server request spends the one chance."""
+        """Keep waiting across notifications, retry only a confirmed timeout."""
         msg = self.packet(raw)
         if "method" in msg and "id" not in msg and set(msg) <= {"method", "params"}:
             return None
-        return (
-            type(msg.get("id")) is type(self.key)
+        if (
+            self.reads < self.MAX_READS
+            and type(msg.get("id")) is type(self.key)
             and isinstance(msg.get("error"), dict)
             and type(msg["error"].get("code")) is int
             and msg
@@ -232,7 +238,10 @@ class StartupAccount:
                 ),
             )
             and self.enabled()
-        )
+        ):
+            self.reads += 1
+            return True
+        return False
 
 
 @dataclass

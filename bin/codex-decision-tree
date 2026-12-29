@@ -1,12 +1,17 @@
-#!/usr/bin/env bash
-set -euo pipefail
-base=$(dirname "$(readlink -f -- "$0")")
-if [[ ${1:-} == --handoff ]]; then
-  shift
-  exec python3 -IS "$base/../plugin/handoff.py" "$@"
-fi
-if [[ ${1:-} == --demo ]]; then
-  shift
-  exec python3 -IS "$base/../scripts/demo.py" "$@"
-fi
+#!/usr/bin/env -S bash --posix
+# Local handoffs and demos use the caller's environment without running
+# Bash startup hooks. Interactive sessions still enter the normal launcher.
+set -eu
+entry=$(readlink -f -- "$0")
+base=${entry%/*}
+case ${1-} in
+  --handoff)
+    shift
+    exec python3 -IS "$base/../plugin/handoff.py" "$@"
+    ;;
+  --demo)
+    shift
+    exec python3 -IS "$base/../scripts/demo.py" "$@"
+    ;;
+esac
 exec "$base/codex" --decisions "$@"
