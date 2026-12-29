@@ -196,9 +196,11 @@ class Activation(unittest.IsolatedAsyncioTestCase):
                 )
             )
         )
-        return json.loads(raw)["params"]["additionalContext"]["codex_decisions"][
-            "value"
-        ]
+        fields = json.loads(raw)["params"]["additionalContext"]
+        rules = fields["codex_decisions"]["value"]
+        self.assertNotIn(ORGANIZE, rules)
+        self.assertNotIn(HISTORY_RULES, rules)
+        return fields.get("codex_decisions_map", {}).get("value", "")
 
     def event(self, method, **params):
         self.b.server(

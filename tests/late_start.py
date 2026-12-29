@@ -80,7 +80,10 @@ def late_start():
     result = submit(SETUP)
     assert len(result.get("saved_intents", [])) == 3, result
     req = tui.requests[-2]
-    assert any('source="history"' in s for s in messages(req, "developer"))
+    developer = messages(req, "developer")
+    (invite,) = [s for s in developer if 'source="history"' in s]
+    assert "Organize it now" in invite and "Decision tracking is ON" not in invite
+    assert sum("Decision tracking is ON" in s for s in developer) == 1
     assert any(SCORE in s for s in messages(req, "user"))
     tui.wait_for("Working · D02 + D03")
 

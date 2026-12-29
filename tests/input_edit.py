@@ -6,7 +6,7 @@ from unittest.mock import patch
 import implementation as project
 import terminal as tui
 from focused_review import PATH, QUOTE, SCRIPT, SEED, SIBLING, SPLIT, keep
-from harness import IntentProvider, RECORDS, turn
+from harness import IntentProvider, RECORDS, messages, turn
 from reconnect import saved
 from review_path import event_for
 from stock_handoff import mentions_graph, wait_for_stock
@@ -60,6 +60,8 @@ def run():
     tui.wait_for(f"Local response {start + 6}", 25)
     first = tui.requests[start]
     event = event_for(first)
+    (repair,) = [s for s in messages(first, "developer") if "read_only_tip" in s]
+    assert "review_path" in repair and "D07" not in repair and SPLIT not in repair
     assert event["action"] == "edit" and event["review_path"] == 7
     assert event["edit_source"] == "picked_suggestion" and "typed_ranges" not in event
     assert event["review_count"] == 4 and event["outside_count"] == 1

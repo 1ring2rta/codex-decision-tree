@@ -502,7 +502,9 @@ class TestBoard(unittest.TestCase):
         params["input"] = [dict(type="text", text="Organize the project")]
         raw = encode(dict(id=3, method="turn/start", params=params))
         second = json.loads(bridge.client(raw))["params"]["additionalContext"]
-        self.assertEqual(second["codex_decisions"]["value"], RULES + "\n" + ORGANIZE)
+        self.assertEqual(second["codex_decisions"], attached["codex_decisions"])
+        self.assertNotIn("codex_decisions_map", attached)
+        self.assertIn(ORGANIZE, second["codex_decisions_map"]["value"])
         self.assertNotIn(
             "codex_decisions",
             json.loads(
@@ -521,6 +523,11 @@ class TestBoard(unittest.TestCase):
         self.assertEqual(bridge.board.rows[1]["value"]["decision"], "Keep nesting")
         sent = json.loads(bridge.writer.write.call_args.args[0])
         self.assertEqual(sent["method"], "turn/start")
+        fields = sent["params"]["additionalContext"]
+        self.assertEqual(fields["codex_decisions"], attached["codex_decisions"])
+        self.assertNotIn("codex_decisions_map", fields)
+        self.assertIn("decision_event", fields["codex_decisions_repair"]["value"])
+        self.assertNotIn("Keep nesting", fields["codex_decisions_repair"]["value"])
         self.assertEqual(
             sent["params"]["input"][0]["text"],
             "Edit D01\nKeep nesting",
@@ -535,6 +542,94 @@ class TestBoard(unittest.TestCase):
         self.assertFalse(bridge.board.rows[1]["processed"])
         self.assertEqual(bridge.board.rows[1]["value"], CHOICE)
         self.assertFalse(bridge.submissions)
+
+    def test_per_input_guidance_preserves_client_keys_and_the_base_rules(self):
+        bridge = Bridge(self.home, Mock())
+        self.board.toggle(True)
+        bridge.select(self.thread)
+        bridge.experimental = bridge.native = True
+        shared = {"kind": "untrusted", "value": "From another application"}
+        client = dict.fromkeys(
+            (
+                "codex_decisions_map",
+                "codex_decisions_map_",
+                "codex_decisions_repair",
+                "codex_decisions_replay",
+                "decision_event",
+            ),
+            shared,
+        )
+        params = {"additionalContext": client}
+        self.assertTrue(bridge.context(params, organize=True, history=True))
+        mapping = params["additionalContext"]
+        base = mapping["codex_decisions"]
+        self.assertEqual(base["kind"], "application")
+        self.assertIn(RULES, base["value"])
+        self.assertNotIn(ORGANIZE, base["value"])
+        self.assertIn(ORGANIZE, mapping["codex_decisions_map__"]["value"])
+        self.assertIn('source="history"', mapping["codex_decisions_map__"]["value"])
+        self.assertNotIn("codex_decisions_map__", client)
+        bridge.board.consume_organize()
+        for action in ("Edit", "Review", "Ask"):
+            with self.subTest(action=action):
+                request = bridge.envelope(action, 91, "Only this user's message")
+                fields = request["additionalContext"]
+                self.assertEqual(fields["codex_decisions"], base)
+                self.assertNotIn("codex_decisions_map__", fields)
+                for key in client:
+                    self.assertEqual(fields[key], shared)
+                if action == "Ask":
+                    self.assertNotIn("codex_decisions_repair_", fields)
+                else:
+                    guidance = fields["codex_decisions_repair_"]
+                    self.assertEqual(guidance["kind"], "application")
+                    self.assertIn("record_decision is available", guidance["value"])
+                    self.assertNotIn("D91", guidance["value"])
+                    self.assertNotIn("Only this user's message", guidance["value"])
+                name, data = bridge.event(request, dict(action=action))
+                self.assertEqual(name, "decision_event")
+                self.assertEqual(fields[name], shared)
+                self.assertEqual(
+                    fields[name + "_"], dict(kind="untrusted", name=name, value=data)
+                )
+        raw = encode(
+            dict(
+                id=21,
+                method="turn/start",
+                params=dict(
+                    threadId=self.thread,
+                    input=[dict(type="text", text="Review D91\nAgain")],
+                ),
+            )
+        )
+        replay = json.loads(bridge.client(raw))["params"]["additionalContext"]
+        self.assertEqual(replay["codex_decisions"], base)
+        self.assertEqual(replay["codex_decisions_replay"], shared)
+        self.assertIn("ordinary chat", replay["codex_decisions_replay_"]["value"])
+        self.assertNotIn("codex_decisions_repair_", replay)
+        self.assertNotIn("decision_event_", replay)
+        self.assertEqual(bridge.foreign_context, client)
+        self.assertEqual(
+            shared, {"kind": "untrusted", "value": "From another application"}
+        )
+
+    def test_unavailable_tracking_never_attaches_action_guidance(self):
+        bridge = Bridge(self.home, Mock())
+        bridge.select(self.thread)
+        bridge.board.toggle(True)
+        for experimental, foreign in (
+            (False, {}),
+            (True, {"codex_decisions": {"kind": "application", "value": "Client"}}),
+        ):
+            bridge.experimental = experimental
+            bridge.foreign_context = foreign
+            self.assertNotIn("additionalContext", bridge.envelope("Edit", 1, "Draft"))
+        bridge.foreign_context = {}
+        bridge.tracking = True
+        bridge.board.toggle(False)
+        fields = bridge.envelope("Review", 1, "Retry")["additionalContext"]
+        self.assertEqual(set(fields), {"codex_decisions"})
+        self.assertIn("tracking is OFF", fields["codex_decisions"]["value"])
 
 
 class TestGraph(unittest.TestCase):

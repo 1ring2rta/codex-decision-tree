@@ -136,6 +136,11 @@ def replay_edit():
     tui.send(APPEND)
     tui.wait_for(f"Local response {count + 2}")
     assert messages(tui.requests[count], "user")[-1] == REPLAY
+    developer = messages(tui.requests[count], "developer")
+    assert sum("Decision tracking is ON" in s for s in developer) == 1
+    (replay,) = [s for s in developer if "Do not quote this message" in s]
+    assert "Decision tracking is ON" not in replay
+    assert not any("typed_ranges" in s for s in developer)
     assert "exact consecutive" in tui.record_result()["error"]
 
     # The withdrawal was rewound. Neither the old choice nor the new note
@@ -248,6 +253,11 @@ def branch_intent():
     tui.wait_for(f"Local response {count + 4}")
     tui.wait_for("Working · D02")
     request = tui.requests[count]
+    developer = messages(request, "developer")
+    assert sum("Decision tracking is ON" in s for s in developer) == 1
+    (repair,) = [s for s in developer if "typed_ranges" in s]
+    assert "Decision tracking is ON" not in repair and EDIT not in repair
+    assert not any("Do not quote this message" in s for s in developer)
     assert "exact consecutive" in tui.record_result(tui.requests[count + 1])["error"]
     assert (
         "requires release_quote" in tui.record_result(tui.requests[count + 2])["error"]

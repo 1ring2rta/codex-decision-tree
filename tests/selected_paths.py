@@ -7,7 +7,7 @@ from unittest.mock import patch
 import implementation as project
 import terminal as tui
 from focused_review import keep
-from harness import IntentProvider, RECORDS, turn
+from harness import IntentProvider, RECORDS, messages, turn
 from long_project import decision
 from reconnect import saved
 from review_path import event_for
@@ -69,6 +69,13 @@ def check_turn(start, *, edit):
     first, *rest = tui.requests[start:]
     opened, records, refused, saved_items = map(tui.record_result, rest)
     event, plan = event_for(first), context(first)
+    developer = messages(first, "developer")
+    assert sum("Decision tracking is ON" in s for s in developer) == 1
+    # Both actions use the same instructions. Only the event identifies the
+    # targets and tells Main which target became read-only after the restart.
+    (repair,) = [s for s in developer if "read_only_targets" in s]
+    assert "review_targets" in repair and "Decision tracking is ON" not in repair
+    assert all(value not in repair for value in ("D01", "D04", "D06", EDIT))
     continuity = next(
         json.loads(item["output"])
         for item in reversed(first["input"])

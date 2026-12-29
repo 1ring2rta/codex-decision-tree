@@ -168,6 +168,11 @@ class Input(unittest.IsolatedAsyncioTestCase):
         text = params["input"][0]["text"]
         self.assertEqual(text, "Edit D01\n" + body)
         self.assertEqual(request["method"], "turn/steer" if steering else "turn/start")
+        fields = params["additionalContext"]
+        self.assertEqual(fields["decision_event"]["kind"], "untrusted")
+        self.assertIn("typed_ranges", fields["codex_decisions_repair"]["value"])
+        self.assertNotIn(option, fields["codex_decisions_repair"]["value"])
+        self.assertNotIn("codex_decisions_replay", fields)
         self.ack("main", req=request["id"], steering=steering)
         return text, json.loads(params["additionalContext"]["decision_event"]["value"])
 
@@ -2123,7 +2128,10 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params["input"], [dict(type="text", text=text)])
         self.assertNotIn("decision_event", params["additionalContext"])
         hint = "Do not quote this message"
-        self.assertIn(hint, params["additionalContext"]["codex_decisions"]["value"])
+        fields = params["additionalContext"]
+        self.assertIn(hint, fields["codex_decisions_replay"]["value"])
+        self.assertNotIn("codex_decisions_repair", fields)
+        self.assertNotIn(hint, fields["codex_decisions"]["value"])
         self.ack("main")
         self.assertEqual(c.work, (2,))
         self.deliver(text)
@@ -2152,7 +2160,10 @@ class Input(unittest.IsolatedAsyncioTestCase):
 
         # The same words in an independent chat message carry their own evidence.
         params = json.loads(self.submit(added))["params"]
-        self.assertNotIn(hint, params["additionalContext"]["codex_decisions"]["value"])
+        self.assertNotIn("codex_decisions_replay", params["additionalContext"])
+        self.assertEqual(
+            fields["codex_decisions"], params["additionalContext"]["codex_decisions"]
+        )
         self.ack("next")
         self.deliver(added, turn="next")
         await self.b.record(

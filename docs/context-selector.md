@@ -851,6 +851,10 @@ In the [interactive replay](https://1ring2rta.github.io/codex-decision-tree/#req
 
 Each request still includes every user prompt so far. The file order rule drops out of the selected graph context on D03. The original message containing that rule remains in the conversation.
 
+Codex compares `additionalContext` entries by key. The adapter keeps the recording rules in one stable entry. The [first map](../tests/late_start.py), a [graph edit or review](../tests/selected_paths.py) and a [heading resubmitted from chat](../tests/branch_intent.py) each get separate guidance. Removing the invitation after the first input no longer adds a second copy of the rules to later requests.
+
+The guidance applies only to the matching input. A graph action carries its targets, read-only choices and any eligible text ranges in its own untrusted `decision_event`. Old instructions can remain in the transcript, including duplicates saved by an earlier version. Resending a heading from chat supplies no new event.
+
 The [test](../tests/plain_chat.py) uses a local scripted provider and a temporary project. It counts the first request of each turn and any follow-up after a decision write, excluding title generation. Three scripted writes produce nine requests instead of six in this example. Use `--quiet-map` with either graph configuration to leave every choice unrecorded. This control retains all five replies and takes six requests.
 
 Run from the checkout on Linux with tmux and the [test dependencies](guide.md#tests). Choose the launcher command matching your installation.

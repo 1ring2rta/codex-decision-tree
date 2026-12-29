@@ -48,6 +48,13 @@ RETURN_WRITES = {
 
 
 def snapshot(request, turn, replies, *, after=False):
+    # Retiring the first-map invitation must not append another copy of
+    # the recording rules, even if Main never writes a decision.
+    developer = messages(request, "developer")
+    rules_text = [s for s in developer if "Decision tracking is ON" in s]
+    assert len(rules_text) == int(tui.active(request))
+    assert all("Organize it now" not in s for s in rules_text)
+    assert sum("Organize it now" in s for s in developer) == len(rules_text)
     if after:
         receipt = tui.record_result(request)
         assert "saved" in receipt and "work_cursor" not in receipt

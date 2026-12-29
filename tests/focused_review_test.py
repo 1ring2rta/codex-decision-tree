@@ -243,7 +243,12 @@ class Focused(ReviewProject):
         event, continuity, plan = self.edit_input()
         params = json.loads(self.b.writer.write.call_args.args[0])["params"]
         self.assertEqual(params["input"][0]["text"], "Edit D01\nUse a weekly schedule")
-        self.assertIn("path to D04", str(params["additionalContext"]))
+        fields = params["additionalContext"]
+        self.assertEqual(fields["decision_event"]["kind"], "untrusted")
+        self.assertIn("review_path", fields["codex_decisions_repair"]["value"])
+        for entry in fields.values():
+            if entry["kind"] == "application":
+                self.assertNotIn("D04", entry["value"])
         self.assertEqual(event["action"], "edit")
         self.assertEqual(event["previous"], "Split")
         self.assertEqual(event["review_path"], 4)
