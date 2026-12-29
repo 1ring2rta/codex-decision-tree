@@ -36,6 +36,7 @@ from context_selector import (
     select_context,
     select_key_choices,
     shared_prerequisites,
+    targets_by_input,
     split_work,
     work_blockers,
 )
@@ -120,6 +121,30 @@ class SelectionPolicy(unittest.TestCase):
         )
         for tips in [(), ("left", "unrelated"), ("left", "unknown")]:
             self.assertEqual(shared_prerequisites(parents, tips), ())
+
+    def test_inputs_only_reach_the_selected_results_that_use_them(self):
+        parents = {
+            "report": ("units", "split"),
+            "split": ("report", "units"),
+            "units": (),
+            "audit": ("split", "metric"),
+            "metric": (),
+            "unrelated": (),
+        }
+        tips = ("unrelated", "audit", "report", "audit")
+        self.assertEqual(
+            targets_by_input(parents, tips, iter(parents)),
+            {
+                "split": ("audit", "report"),
+                "units": ("audit", "report"),
+                "metric": ("audit",),
+            },
+        )
+        self.assertEqual(
+            targets_by_input(parents, tips, ["units"]), {"units": ("audit", "report")}
+        )
+        self.assertFalse(targets_by_input(parents, (*tips, "removed"), parents))
+        self.assertFalse(targets_by_input(parents, tips, tips))
 
     def test_joined_review_keeps_only_the_shared_edit_and_nearest_depth(self):
         # A -> B -> C -> D, B -> E. D also has its own premise F.

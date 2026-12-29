@@ -114,18 +114,22 @@ def prose(text, limit):
         yield line.rstrip()
 
 
-def fit(text, limit):
+def fit(text, limit, *, pad=True):
     if limit > 0 and text.isprintable():
+        # The last column of a PTY row can rely on erase-to-end. Short
+        # strings then need neither padding nor a per-character width scan.
+        if not pad and len(text) * (1 if text.isascii() else 2) <= limit:
+            return text
         if text.isascii():
             return text.ljust(limit) if len(text) <= limit else text[: limit - 1] + "…"
         # Most card rows are already wrapped. Measure them once, including
         # wide characters, combining marks and single-cell box borders.
         if len(text) <= limit and (used := cell_width(text)) <= limit:
-            return text + " " * (limit - used)
+            return text + " " * (limit - used) if pad else text
     line = next(wrap(text, limit))
     if len(line) < len(text):
         line = next(wrap(line, limit - 1)) + "…"
-    return line + " " * max(0, limit - cell_width(line))
+    return line + " " * max(0, limit - cell_width(line)) if pad else line
 
 
 class ChoiceLine(NamedTuple):
@@ -153,7 +157,7 @@ class ChoiceLine(NamedTuple):
 
 
 class ChoiceList:
-    """One read-only list for a review or an inspection of the next request."""
+    """Shared reading layout for a review or the next request."""
 
     def __init__(self, rows, cols, height, capacity, *, before=(), left=0):
         self.cols = cols
@@ -183,10 +187,12 @@ class ChoiceList:
                     continue
                 # Long decisions remain readable in the main scrollback.
                 if text.marker:
-                    text = prefix + text.decision
-                else:
-                    self.rows.append((BOLD, f"{text.number}   {text.relation}"))
-                    text = text.decision
+                    for line in prose(prefix + text.decision, cols):
+                        self.anchors[len(self.rows)] = text.number
+                        self.rows.append((style, line))
+                    continue
+                self.rows.append((BOLD, f"{text.number}   {text.relation}"))
+                text = text.decision
             self.rows.extend((style, s) for s in prose(text, cols))
         self.tray = tray
         self.page = height - (tray + 1 if tray else 0)
@@ -196,12 +202,12 @@ class ChoiceList:
         return next((i for i, n in self.anchors.items() if n == number), None)
 
     def hit(self, x, y):
-        """Only visible titles can move the reader. Ignore the text beneath."""
+        """Only select visible entries, never the reading area underneath."""
         x -= self.left
         i = self.top + y
-        if 0 <= y < self.shown and 0 <= x < self.cols:
+        if 0 <= y < self.shown and 0 <= x < self.cols and i in self.anchors:
             text = self.rows[i][1]
-            if isinstance(text, ChoiceLine) and x < cell_width(text.heading):
+            if x < cell_width(text.heading if isinstance(text, ChoiceLine) else text):
                 return i
 
     def visible(self, cursor):
@@ -273,8 +279,7 @@ class Panel:
         self.page_step = 4
         self.cache_key = None
         self.editing = None
-        self.edit_tip = None
-        self.edit_also = ()
+        self.edit_input = None
         self.options = None
         self.caret = None
         self.message = ""
@@ -604,14 +609,21 @@ class Panel:
             parts.append(f"{quotes} constraint{'s' if quotes > 1 else ''} to review")
         return "   ".join(parts)
 
-    def begin(self, row, action="Edit", node=None, *, edit_tip=None, edit_also=()):
+    @property
+    def edit_tip(self):
+        return self.edit_input.tip if self.edit_input else None
+
+    @property
+    def edit_also(self):
+        return self.edit_input.also if self.edit_input else ()
+
+    def begin(self, row, action="Edit", node=None, *, edit_input=None):
         if not self.board.enabled:
             raise ValueError("Use /decisions on to edit this thread")
         if action in ("Edit", "Trial"):
             self.board.check_review_workspace(row["id"])
         self.editing = row
-        self.edit_tip = edit_tip
-        self.edit_also = edit_also
+        self.edit_input = edit_input
         self.target = node or row["id"]
         self.also = []
         if action == "Ask" and self.project:
@@ -629,8 +641,7 @@ class Panel:
             self.project.resume_work()
         self.message = "Edit sent"
         self.editing = self.dialog = None
-        self.edit_tip = None
-        self.edit_also = ()
+        self.edit_input = None
         self.text = ""
 
     def confirm_edit(self):
@@ -647,8 +658,7 @@ class Panel:
 
                 self.dialog = Alternatives(self, self.editing)
             self.editing = self.options = None
-            self.edit_tip = None
-            self.edit_also = ()
+            self.edit_input = None
             self.text = ""
         elif self.options:
             choice = self.options.choose(key)
@@ -673,8 +683,8 @@ class Panel:
                 from impact import Impact
 
                 text = clean(self.text, 1200)
-                if self.edit_also:
-                    self.project.refresh_targets(self.edit_tip, self.edit_also)
+                if self.edit_input:
+                    self.edit_input.refresh(self.project)
                 else:
                     self.board.refresh()
                 before = self.board.impact(self.editing)

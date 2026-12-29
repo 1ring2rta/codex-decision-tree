@@ -528,7 +528,9 @@ class Impact(ReviewPage):
         if key in (ESC, "\x03"):
             ui.dialog = self.back
         elif key == ENTER:
-            if self.path and self.path.also:
+            if self.proposed is not None and ui.edit_input:
+                ui.edit_input.refresh(ui.project)
+            elif self.path and self.path.also:
                 ui.project.refresh_targets(self.path.tip, self.path.also)
             if self.other_workspace(ui):
                 return

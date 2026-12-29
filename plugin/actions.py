@@ -10,7 +10,7 @@ from canvas import SELECTED, TEAL, TEXT, preview, excerpt
 from components import label, plain
 from compose import MAX_WORK
 from context_pages import revision
-from context_selector import dependency_order
+from context_selector import dependency_order, targets_by_input
 from graph import is_key
 from keys import ENTER, ESC, Picker
 from neighbors import Neighborhood
@@ -236,23 +236,76 @@ class BranchOptions:
         return action, f"{label(node)}  {title}", text or status
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InputTarget:
     source: int
     tip: int
     version: tuple
     also: tuple[int, ...] = ()
+    selection: tuple[int, ...] = ()
+    saved: bool = False
+
+    @classmethod
+    def projected(cls, view, preview, *, only=None):
+        """Only choices actually supplied by this request can become drafts."""
+        group = preview.nodes
+        if (
+            group != view.action_nodes
+            or not group
+            or any(n <= 0 for n in group)
+            or (len(group) > 1 and not view.review_picks)
+        ):
+            return {}
+        board = view.board
+        sources = {
+            n: item.number
+            for n, item in zip(preview.summary.order, preview.summary.items)
+            if (only is None or only == n)
+            and item.decision
+            and n not in group
+            and board.editable_input(n)
+        }
+        paths = targets_by_input(view.graph.parents, group, sources)
+        available = {n for n in group if board.available_targets((n,))}
+        version = revision(board)
+        saved = not view.prompt_selection() and group == view.panel.composer.work
+        return {
+            sources[n]: cls(n, tips[0], version, tips[1:], group, saved)
+            for n, tips in paths.items()
+            if available.issuperset(tips)
+        }
+
+    def refresh(self, view):
+        if not self.selection:
+            view.refresh_targets(self.tip, self.also)
+            return
+        # A result outside this edit can still be part of the preview. Check
+        # that full selection rather than silently switching to a new one.
+        board = view.board
+        board.refresh(expected_nodes=self.selection if self.saved else None)
+        # A new request can omit the text. A graph edit can change which
+        # results use it. An unrelated edit need not invalidate a draft.
+        view.sync()
+        preview = view.context_preview
+        preview.update(view, workspace=view.panel.workspace)
+        current = self.projected(view, preview, only=self.source).get(
+            label(self.source)
+        )
+        if (
+            not current
+            or self.selection != current.selection
+            or (self.tip, self.also) != (current.tip, current.also)
+        ):
+            raise ValueError("Inputs changed. Check the list again.")
 
     def open(self, view):
         board = view.board
-        view.refresh_targets(self.tip, self.also)
+        self.refresh(view)
         if self.version != revision(board) or self.source not in board.editable_inputs(
             self.tip, also=self.also
         ):
             raise ValueError("Inputs changed. Open the card again.")
-        view.panel.begin(
-            board.rows[self.source], edit_tip=self.tip, edit_also=self.also
-        )
+        view.panel.begin(board.rows[self.source], edit_input=self)
 
 
 class InputOptions:

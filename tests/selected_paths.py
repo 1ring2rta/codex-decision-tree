@@ -12,7 +12,7 @@ from long_project import decision
 from reconnect import saved
 from review_path import event_for
 from stock_handoff import mentions_graph, wait_for_stock
-from workspace import context, focus_graph, graph
+from workspace import click, context, focus_graph, graph
 
 
 SHARED = "Use one validation split for both reports."
@@ -22,6 +22,7 @@ EDIT = "Hold out complete sites"
 OUTPUTS = "/decision D04+D06"
 WORK = ["D04", "D06", "D01"]
 SEPARATE = "Export the monthly baseline"
+INDEPENDENT = "Use a separate release checklist"
 PLAN = dict(
     decisions=[
         decision("Split by sample", key=True),
@@ -31,6 +32,7 @@ PLAN = dict(
         decision("Count sites in multiple folds", 2),
         decision("Publish the overlap check", 5),
         decision(SEPARATE, 1),
+        decision(INDEPENDENT),
     ],
     intents=[dict(quote=SHARED, nodes=[4, 6]), dict(quote=LATER, nodes=[7])],
 )
@@ -90,6 +92,7 @@ def check_turn(start, *, edit):
     assert [r["id"] for r in saved_items["saved"]] == ([1, 2, 3, 4] if edit else [5, 6])
     evidence = str((event, plan, continuity, opened, records, saved_items))
     assert SHARED in evidence and SEPARATE not in evidence and LATER not in evidence
+    assert INDEPENDENT not in evidence
     return item["review_id"]
 
 
@@ -106,8 +109,20 @@ def run(*, working=False):
     command = "/decision" if working else OUTPUTS
     tui.wait_for("Working · " + work)
     start = len(tui.requests)
-    focus_graph(command=command)
-    tui.choose("Edit a shared input", "D01")
+    if working:
+        focus_graph(command=command)
+        tui.choose("Edit a shared input", "D01")
+    else:
+        # The first card in the preview does not use this input.
+        focus_graph(command="/decision D08+D04+D06")
+        click("Preview")
+        click("↳ D01")
+        tui.wait_for("Enter Edit D01", also=("Review D04 + D06",))
+        tui.key("Enter")
+        tui.wait_for("Review paths to D04 + D06")
+        tui.key("Escape")
+        tui.wait_for("Enter Edit D01", also=("D08 + D04 + D06",))
+        tui.key("Enter")
     tui.wait_for("Review paths to D04 + D06")
     tui.send(EDIT)
     tui.wait_for("5 to review · 1 left for later")

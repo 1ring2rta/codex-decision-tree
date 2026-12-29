@@ -58,6 +58,12 @@ def joined_names(nodes, width):
     return names(nodes, width, "+")
 
 
+def column_pair(left, right, boundary, split):
+    """Let the PTY repaint columns independently without slicing ANSI text."""
+    left += RULE + "  │  " + RESET
+    return (left, boundary, right) if split else left + right
+
+
 def path_change(previous, order):
     """Compare complete paths once. Keep only the labels needed for display."""
     if not previous:
@@ -1103,10 +1109,7 @@ class ContextPreview:
             if scroll:
                 info.append(DIM + fit("Columns  " + page, right) + RESET)
             for strip, entry in zip(drawing, info):
-                left = strip + RULE + "  │  " + RESET
-                # The PTY updates the map and inspector independently. Use
-                # their actual cell boundary, never a slice through ANSI text.
-                out.append((left, width - right, entry) if split else left + entry)
+                out.append(column_pair(strip, entry, width - right, split))
         else:
             out.extend(drawing)
         return out

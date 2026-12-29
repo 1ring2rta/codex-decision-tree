@@ -1710,22 +1710,25 @@ class Board:
         targets = (tip, *also)
         if not self.available_targets(targets):
             return
-        rows = self.selection_rows
         inputs = (
             self.shared_inputs(targets)
             if also
             else dependency_order(LiveParents(self.rows), targets)
         )
         for n in inputs:
-            row = rows[n]
-            if n != tip and not (
-                row.get("result_hold")
-                or row.get("correction")
-                or row.get("needs_review")
-                or row.get("merge_repo")
-                or row.get("merge_roots")
-            ):
+            if n != tip and self.editable_input(n):
                 yield n
+
+    def editable_input(self, number):
+        row = self.selection_rows[number]
+        return not (
+            row.get("retired")
+            or row.get("result_hold")
+            or row.get("correction")
+            or row.get("needs_review")
+            or row.get("merge_repo")
+            or row.get("merge_roots")
+        )
 
     def edit_path(self, before, tip, *, also=()):
         """Plan the new receipt without writing an edit or stealing another review."""

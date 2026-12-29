@@ -9,6 +9,7 @@ import signal
 import termios
 import time
 import tty
+from functools import cached_property
 
 from bridge import ERRORS
 from completion import Completion, FOCUS, NAME
@@ -399,7 +400,7 @@ class Terminal:
         ]
         if changed or pixels:
             self.lines = out
-            self.paint = self.frame(out) + self.graphics.replay
+            self.__dict__.pop("paint", None)
         if self.notice_timer:
             self.notice_timer.cancel()
             self.notice_timer = None
@@ -418,6 +419,11 @@ class Terminal:
             # a slow link. Erasures must still precede a return to text.
             update = text + pixels if self.graphics.rect else pixels + text
             self.present(mode + update + menu, caret)
+
+    @cached_property
+    def paint(self):
+        """Encode the full workspace only if the child clears the terminal."""
+        return self.frame(self.lines) + self.graphics.replay
 
     def graph_cursor(self, focused):
         if focused == self.graph_cursor_hidden:
@@ -641,7 +647,7 @@ class Terminal:
             cleanup = self.completion.draw("", cols)
             if self.viewport.top:
                 cleanup = self.viewport.output(cleanup)
-            if self.paint and self.rail:
+            if self.rail and self.paint:
                 column, count = self.rail
                 cleanup += self.frame(
                     f"\033[{row};{column}H\033[0m\033[{count}X"

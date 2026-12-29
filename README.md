@@ -49,7 +49,7 @@ Click **Nodes only** or **Pixel map** in the header to check [image support](doc
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 
-Your next prompt uses the selected decisions, their prerequisites and the instructions that still apply. In the graph, click **Context** or **Preview** to see [what Main will receive](docs/guide.md#preview-the-next-turn). The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
+Click **Context** or **Preview** to see [what Main will receive](docs/guide.md#preview-the-next-turn). Select an input and press **Enter** to draft a change. **Esc** takes you back to the same line. The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 
 <details>
 <summary>How Codex picks up the work</summary>

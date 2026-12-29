@@ -180,7 +180,9 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 
-Click **Context** or **Preview** to see the inputs in request order. Short choices fit on one line. Click a title or use **↑ / ↓** to read a longer choice below the list. Very long choices stay in the scrolling text. Entries marked **ID only**, pending review or unavailable keep their status. Browsing leaves later pages unloaded and preserves your next input.
+Click **Context** or **Preview** to see inputs in request order. Click a row or use **↑ / ↓**. Longer choices open below the list or scroll in place. Entries marked **ID only**, pending review or unavailable show just their status. Browsing leaves later pages unloaded and preserves your next input.
+
+When the footer says **Enter Edit D01**, press **Enter** to draft a change to D01. **Esc** returns to that row. If several results are selected, the footer lists those that depend on D01. Confirm the impact to review those paths together. Other affected branches stay pending.
 
 To start at the card, choose **Enter → Explore project → View details**. With one card, choose **Enter → View details**. Wide terminals show the card and inputs side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
 

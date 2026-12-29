@@ -2473,6 +2473,47 @@ class Input(unittest.IsolatedAsyncioTestCase):
             full.assert_not_called()
             t.send.assert_not_called()
 
+    async def test_reading_an_input_only_encodes_the_changed_column_until_a_clear(self):
+        self.open()
+        ui, t = self.ui, self.term
+        ui.board.record(
+            dict(
+                decisions=[
+                    dict(decision="Group by date", reason="Why", impact="Effect"),
+                    dict(
+                        decision="Publish monthly totals",
+                        reason="Keep the card still",
+                        impact="Report",
+                        depends_on=[1],
+                    ),
+                ]
+            )
+        )
+        ui.composer.use([2])
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcsetwinsize"),
+            patch.object(t, "frame", wraps=t.frame) as encode_frame,
+        ):
+            t.draw_workspace(38, 148)
+            self.focus_graph()
+            ui.project.act("details")
+            t.draw_workspace(38, 148)
+            encode_frame.reset_mock()
+            t.handle(DOWN)
+            t.draw_workspace(38, 148)
+            delta = emit.call_args.args[1]
+            self.assertIn(b"Enter Edit D01", delta)
+            self.assertNotIn(b"Keep the card still", delta)
+            t.relay_output(b"Streaming reply")
+            self.assertEqual(encode_frame.call_count, 1)
+            for _ in range(2):
+                t.relay_output(b"\033[2J")
+                frame = emit.call_args.args[1]
+                self.assertIn(b"Keep the card still", frame)
+                self.assertIn(b"Enter Edit D01", frame)
+            self.assertEqual(encode_frame.call_count, 2)
+
     async def test_reply_counts_repaint_only_the_inspector(self):
         self.fixture()
         t, c = self.term, self.ui.composer

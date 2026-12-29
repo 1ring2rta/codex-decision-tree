@@ -2622,6 +2622,93 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.page, previous)
         self.assertIn("↳ D02  Review", self.screen(19, 139))
 
+    def test_edit_the_displayed_input_for_just_the_results_using_it(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        self.screen(12, 79)
+        ui.command("D05+D04+D03")
+        before = v.prompt_selection(), c.work, b.seq
+        v.mouse(0, *self.point("Preview"), False)
+        start = self.screen(18, 125)
+        v.mouse(0, *self.point("↳ D01"), False)
+        selected = self.screen(18, 125)
+        self.assertIn("Review D04 + D03", selected)
+        self.assertFalse(ui.editing)
+        v.mouse(0, *self.point("Enter Edit D01"), False)
+        self.assertEqual(ui.target, 1)
+        self.assertIn("Review paths to D04 + D03", self.screen(12, 79))
+        ui.key("Split by household")
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.path.nodes, (4, 3, 2))
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Split by household")
+        ui.key(ESC)
+        self.assertEqual(self.screen(18, 125), selected)
+        ui.key(HOME)
+        self.assertEqual(self.screen(18, 125), start)
+        # Multiple keystrokes can arrive between frames.
+        for key in (DOWN, DOWN, DOWN, ENTER):
+            ui.key(key)
+        self.assertEqual((ui.target, ui.edit_tip, ui.edit_also), (2, 4, (3,)))
+        ui.key(ESC)
+        for key in (END, ENTER):
+            ui.key(key)
+        self.assertEqual(ui.target, 1)
+        ui.key(ESC)
+        ui.key(ESC)
+        self.assertEqual((v.prompt_selection(), c.work, b.seq), before)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_detail_draft_rechecks_the_whole_saved_group_at_every_step(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        other = type(c)(b)
+        c.use((5, 3))
+        self.screen(12, 79)
+        ui.command("")
+        v.mouse(0, *self.point("Context"), False)
+        v.mouse(0, *self.point("↳ D02"), False)
+        self.assertIn("Enter Edit D02", self.screen(18, 125))
+        before = b.seq
+        for step in ("open", "preview", "apply"):
+            other.use((4, 3))
+            ui.key(ENTER)
+            self.assertIn("Working selection changed", ui.message)
+            self.assertIn("Working selection changed", "".join(v.render(18, 125)))
+            self.assertEqual(bool(ui.editing), step != "open")
+            self.assertEqual(bool(ui.dialog), step == "apply")
+            if step == "apply":
+                break
+            c.use((5, 3))
+            ui.key(ENTER)
+            if step == "open":
+                self.assertEqual((ui.edit_tip, ui.edit_also), (3, ()))
+                ui.key("Fit a smaller classifier")
+        self.assertEqual(ui.dialog.path.nodes, (3,))
+        self.assertEqual(ui.dialog.path.outside, 1)
+        self.assertEqual(ui.text, "Fit a smaller classifier")
+        self.assertEqual(b.seq, before)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_detail_draft_survives_an_unrelated_change_but_cannot_gain_a_result(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        ui.command("D05+D04+D03")
+        v.act("details")
+        v.mouse(0, *self.point("↳ D02"), False)
+        ui.key(ENTER)
+        ui.key("Try a smaller classifier")
+        b.change(b.rows[5], key_override=True)
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.path.targets, (4, 3))
+        b.record(dict(decisions=[dict(id=5, revision=2, depends_on=[2])]))
+        ui.key(ENTER)
+        self.assertIn("Inputs changed", ui.message)
+        self.assertEqual(ui.dialog.path.targets, (4, 3))
+        self.assertFalse(ui.bridge.writer)
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Try a smaller classifier")
+
     def test_card_and_oversized_inputs_are_readable_to_the_last_line(self):
         ui, v, b, c = self.ui, self.view, self.board, self.composer
         b.record(
@@ -2663,6 +2750,11 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertTrue(any(text in screen for screen in seen), text)
         ui.key(END)
         self.assertIn("Card end.", self.screen(12, 119))
+        v.mouse(0, *self.point("Input end.", 12, 119), False)
+        ui.key(ENTER)
+        self.assertEqual(ui.target, 1)
+        ui.key(ESC)
+        self.assertIn("Input end.", self.screen(12, 119))
         ui.key(HOME)
         self.assertEqual(start.splitlines()[0], self.screen(12, 119).splitlines()[0])
 
@@ -2672,15 +2764,21 @@ class WorkspaceLayout(unittest.TestCase):
         c.project("work", 128000)
         v.act("details")
         self.assertIn("↳ D10  Choice 10 for the report.", self.screen(25, 147))
+        v.mouse(0, *self.point("↳ D10", 25, 147), False)
+        self.assertIn("Enter Edit D10", self.screen(25, 147))
         packet = c.project("work", 8192)["context"]
         self.assertGreater(packet["omitted_count"], 0)
         self.assertTrue(
             any(item.get("status") == "read_details" for item in packet["choices"])
         )
         with patch.object(c, "plan", side_effect=AssertionError):
+            self.ui.key(ENTER)
+            self.assertFalse(self.ui.editing)
+            self.assertIn("Inputs changed", self.ui.message)
             frame = self.screen(25, 147)
             self.assertIn("ID only · budget", frame)
             self.assertNotIn("Choice 10 for the report.", frame)
+            self.assertNotIn("D10", v.inspection.targets)
             for item in packet["choices"]:
                 n = int(item["id"][1:])
                 if "decision" not in item:
@@ -2690,6 +2788,7 @@ class WorkspaceLayout(unittest.TestCase):
         frame = self.screen(25, 147)
         self.assertNotIn("Choice 10 for the report.", frame)
         self.assertIn("↳ D10  Review", frame)
+        self.assertNotIn("D10", v.inspection.targets)
         self.assertNotIn("ID only · budget", frame)
 
     def test_details_reuse_the_split_and_scroll_both_columns_to_the_end(self):
@@ -2840,6 +2939,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(re.findall(r"[●↳] (D\d+)", detail), visible)
         self.assertIn(f"{plan['omitted_count']} more on request", detail)
         self.assertNotIn("cursor", detail)
+        self.assertFalse(v.inspection.targets)
         self.assertIs(c.cache, request)
         self.assertIs(c.native_pages, pages)
         self.assertEqual(v.prompt_selection(), (note,))

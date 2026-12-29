@@ -431,6 +431,26 @@ def split_work(
     return tuple(ready), blocked
 
 
+def targets_by_input(
+    parents: Mapping[Ref, Sequence[Ref]], tips: Sequence[Ref], inputs: Iterable[Ref]
+) -> dict[Ref, tuple[Ref, ...]]:
+    """Map requested prerequisites to the results that use them, in selection order."""
+    targets = tuple(dict.fromkeys(tips))
+    wanted = set(inputs).difference(targets)
+    if not wanted or any(n not in parents for n in targets):
+        return {}
+    paths = {}
+    for tip in targets:
+        remaining = len(wanted)
+        for n in dependency_order(parents, (tip,)):
+            if n in wanted:
+                paths.setdefault(n, []).append(tip)
+                remaining -= 1
+                if not remaining:
+                    break
+    return {n: tuple(group) for n, group in paths.items()}
+
+
 def shared_prerequisites(
     parents: Mapping[Ref, Sequence[Ref]], tips: Iterable[Ref]
 ) -> tuple[Ref, ...]:
