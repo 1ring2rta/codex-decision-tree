@@ -227,11 +227,11 @@ class Impact(ReviewPage):
         back=None,
         candidate=None,
         path=None,
-        request_input=None,
+        shortcut=None,
     ):
         self.before, self.proposed = before, proposed
         self.path = path
-        self.request_input = request_input
+        self.shortcut = shortcut
         self.number = before[0]["id"]
         self.opened_from = (
             (candidate, ui.board.rows[candidate]["revision"])
@@ -553,8 +553,8 @@ class Impact(ReviewPage):
         if key in (ESC, "\x03"):
             ui.dialog = self.back
         elif key == ENTER:
-            if self.request_input:
-                self.request_input.refresh(ui.project)
+            if self.shortcut:
+                self.shortcut.refresh(ui.project)
             elif self.proposed is not None and ui.edit_input:
                 ui.edit_input.refresh(ui.project)
             elif self.path and self.path.also:

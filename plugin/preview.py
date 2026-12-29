@@ -679,7 +679,15 @@ class ContextPreview:
         if ui.held:
             counts.append(f"{len(ui.held)} unavailable")
         if ui.review_count:
-            counts.append(f"{ui.review_count} to review")
+            # The scoped list also includes an edit that Main has yet to confirm.
+            edits = sum(
+                n not in ui.held and not ui.candidates.get(n)
+                for n in view.board.reviews.corrections
+            )
+            total = f"{ui.review_count} to review"
+            if edits:
+                total += f" + {edits} edit" + ("s" if edits > 1 else "")
+            counts.append(total)
         if pending := view.board.intent_reviews:
             counts.append("Review constraints · " + names(pending, 17))
         work = "Full conversation" if size else "Tracking on"
@@ -827,6 +835,22 @@ class ContextPreview:
             return width
         return width - min(42, max(26, width // 3), width // 2) - 3
 
+    @staticmethod
+    def review_count(view, target, width, origin):
+        """Only the checks in this selection are actionable."""
+        path = target.path
+        count = f"{len(path.nodes)} to review"
+        text = count + (f" · {path.outside} for later" if path.outside else "")
+        if len(text) > width:
+            count = f"{len(path.nodes)} now"
+            text = count + (f" · {path.outside} later" if path.outside else "")
+        if origin and view.panel.focus and view.tracking and len(count) <= width:
+            x, y = origin
+            if len(text) + 2 <= width:
+                count, text = "› " + count, "› " + text
+            view.controls.append((y, x, x + len(count), target))
+        return text
+
     def inspect_node(self, view, height, width, *, origin=None):
         """Local hover must never select a prompt or ask the model for context."""
         canvas, ui = view.canvas, view.panel
@@ -874,13 +898,10 @@ class ContextPreview:
             line(RULE, "─" * width)
             if canvas.overview and canvas.review and height > len(out):
                 path = canvas.review
-                now = len(path.nodes)
-                summary = f"{now} to review · {path.outside} for later"
-                if len(summary) > width:
-                    summary = f"{now} now · {path.outside} later"
                 if path.also and height > len(out) + 1:
                     line(TEAL, f"{len(path.targets)} results · {label(path.source)}")
-                line(TEAL, summary)
+                at = (origin[0], origin[1] + len(out)) if origin else None
+                line(TEAL, self.review_count(view, view.selected_review, width, at))
             for style, name, ids in self.relations(view, width, n):
                 if len(out) >= height:
                     break
@@ -933,9 +954,11 @@ class ContextPreview:
             for i, (a, b) in enumerate(zip(drawing, details))
         ]
 
-    def workspace_notes(self, view, enabled):
+    def workspace_notes(self, view, enabled, width, y):
         ui = view.panel
-        if enabled and (source := view.graph.review_sources.get(view.number)):
+        target = view.selected_review if enabled and ui.focus else None
+        source = target.source if target else view.graph.review_sources.get(view.number)
+        if enabled and source:
             origin = view.board.rows[source]
             value = origin["value"]
             caption = value.get("title") or value["decision"]
@@ -943,7 +966,12 @@ class ContextPreview:
                 caption = "Original working directory"
             elif origin.get("needs_review"):
                 caption = "Also awaiting review"
-            yield REVIEW, f"Review from {label(source)}   " + caption
+            title = f"Review from {label(source)}   "
+            if target and width >= len(title) + 20:
+                at = 2 + len(title), y
+                summary = self.review_count(view, target, width - len(title), at)
+                title += summary + "   "
+            yield REVIEW, title + caption
         if view.node > 0 and (receipt := ui.review_status(view.node)):
             yield TEAL, "Review   " + receipt
 
@@ -1041,7 +1069,8 @@ class ContextPreview:
         if side:
             slots = min(slots, int(bool(extras)))
         # With a single free row, show the join without planning a request.
-        notes = list(islice(self.workspace_notes(view, enabled), slots))
+        hints = self.workspace_notes(view, enabled, map_width - 4, height - slots)
+        notes = list(islice(hints, slots))
         if not side and show_context and view.picks and len(notes) + 1 == slots:
             nodes = view.prompt_selection()
             heading = self.heading(

@@ -122,7 +122,7 @@ def review_path():
     count = len(tui.requests)
     focus_graph()
     tui.wait_for("┏◇ D07")
-    tui.choose("Review from D01")
+    tui.choose("More actions", "Review from D01")
     tui.wait_for("Downstream review · 5")
     tui.wait_for("Continue review")
     assert SIBLING in tui.screen() and "Random window split" in tui.screen()

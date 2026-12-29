@@ -135,7 +135,9 @@ With the graph focused, choose **Enter → Zoom out**. Diamonds mark key decisio
 
 ![Codex CLI showing the 190 decisions in the validation example. D52 is selected and the panel on the right shows why it needs review.](validation/assets/overview.png)
 
-Select a pending card to see what **Review this path** would check. If one edit started the review, the map traces its path in teal and the inspector shows how much work can wait. On D52 in the [demo](validation/README.md#one-edit-across-190-decisions), that reads **11 to review · 98 for later**. If several edits apply, choose one from the review menu. Hovering shows the nearby connections of the card under the pointer.
+Select a pending card to see what **Review this path** would check. If one edit started the review, the map traces its path in teal. On D52 in the [demo](validation/README.md#one-edit-across-190-decisions), click **› 11 to review** to preview those 11 choices. The other 98 stay open. The same count appears below the cards when space allows. **Enter** sends the list. **Esc** returns to the same view. If several edits apply, choose one from the review menu.
+
+On dense pixel maps, a long connection can disappear into the background when you can already follow the same route through other decisions. A solid line can only be omitted if another path of solid lines connects its endpoints. Select or hover over either endpoint to see every direct connection. The nodes stay in place.
 
 Use the arrows or click a node to select it for your next prompt. In terminals that forward pointer motion, hover to inspect a different card. Move away to return to the selection. Hovering and zooming leave **Next input** and **Working** alone.
 
@@ -300,7 +302,7 @@ If **Working** shows D52 + D42 and you have no preview, type `/decision` and pre
 
 To choose a different pair, type `/decision D52+D42` or use **More actions → Select to combine** on one report and move to the other. Previewing a single card brings back its individual actions.
 
-Already made the change? Choose **Review selected paths**. If several edits affect all the selected results, choose one. A result you already checked stays visible as a reference. Other pending branches keep their place in the original review. A selection can contain up to eight cards. The shared review actions appear only for decisions with a common input or review.
+Already made the change? Click the review count or choose **Review selected paths**. The count covers the whole selection, with shared inputs counted once. If several edits affect all the results, choose one. A result you already checked stays visible as a reference. To check just D52, look for **Review D52 only** under **More actions** or open `/decision D52`. The other branches stay open. You can select up to eight cards. Shared actions require a common input or review.
 
 In a fresh `bin/codex-decision-tree --demo map` session, run `/decision D52+D42` and choose **Edit a shared input**. Type `validation split`, press **Enter** and choose **Split by person**. Press **Enter** to preview 12 checks and again to apply. The two reports share D41. The demo leaves 97 other decisions pending.
 
@@ -330,7 +332,7 @@ What if you already approved the short report when the threshold moves from 90% 
 
 If the report is [already under review](validation/README.md#what-if-main-has-already-read-the-report) for a format change, it stays there. **Other open reviews** in the edit preview tells you where to find it. A delayed approval based on the old threshold will fail. Main can read your new instruction and finish the same review. A [change limited to the benchmark](validation/README.md#changing-a-shared-rule-during-review) leaves the validation report alone.
 
-If you return to a report several steps downstream, run `/decision` and press **Enter → Review from D01** on the report. With several edits, pick one under **Review all branches** or **Review changes on this path**. You can see the original change and every affected branch, including user constraints left without a scope. **Esc** takes you back to the report. **Enter → Continue review** asks Main to check the full list.
+To see every branch affected by D01, open the report and choose **Review from D01**. When the map offers a review count for your selection, the full review is under **More actions**. With several edits, pick one under **Review all branches** or **Review changes on this path**. The full list includes the original change and user constraints left without a scope. **Esc** returns to the report. **Enter** asks Main to continue the full review.
 
 To finish just the report, choose **Enter → Review this path** on its pending card. The preview shows which decisions Main can resolve and how many will wait. **Enter** sends that list. **Esc** cancels. Your saved working position stays put.
 

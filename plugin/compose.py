@@ -502,11 +502,14 @@ def add_results(sent, order, results, space):
 
 
 def choice_bytes(n, item, sizes):
-    """Reuse only the size of a full choice in the current graph snapshot."""
-    # Every selection includes all live parents. Status markers, review
-    # evidence and result hints can change with the particular path.
-    if sizes is None or n is None or "status" in item or "result_status" in item:
+    """Reuse byte counts within a graph snapshot, never rendered choices."""
+    if sizes is None or n is None or "result_status" in item:
         return projected_bytes(item)
+    if "status" in item:
+        if item["status"] != "needs_review" or "previous_decision" in item:
+            return projected_bytes(item)
+        # An inherited review can name its source only on some paths.
+        n = n, item.get("review_from")
     if n not in sizes:
         sizes[n] = projected_bytes(item)
     return sizes[n]

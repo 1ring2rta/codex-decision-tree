@@ -130,6 +130,7 @@ class Project:
         self.page_size = 1
         self.trail = deque(maxlen=256)
         self.picks = {}
+        self.review_key = self.review_action = None
         self.seen = None
         self.refresh_alternatives()
         self.sync()
@@ -281,10 +282,48 @@ class Project:
     @property
     def review_picks(self):
         """Notes can belong to a selection, but never to a joined review."""
-        nodes = self.action_nodes
-        if not (self.picks or self.panel.graph_native) or not 1 < len(nodes) <= MAX_WORK:
+        return self.review_group(self.action_nodes)
+
+    def review_group(self, nodes):
+        if (
+            not (self.picks or self.panel.graph_native)
+            or not 1 < len(nodes) <= MAX_WORK
+        ):
             return ()
         return nodes[1:] if all(n > 0 for n in nodes) else ()
+
+    @property
+    def selected_review(self):
+        """One map, one selection. Never use just the first card of a group."""
+        if (
+            not self.node
+            or self.node < 0
+            or not (self.panel.review_count or self.board.reviews.corrections)
+        ):
+            return None
+        nodes = self.action_nodes
+        if len(nodes) > 1:
+            if not self.review_group(nodes):
+                return None
+        elif not self.panel.candidates.get(self.node):
+            return None
+        saved = bool(
+            not self.browsed
+            and not self.picks
+            and self.panel.composer
+            and nodes == self.panel.composer.work
+        )
+        key = self.panel.graph_seq, nodes, saved
+        if self.review_key != key:
+            paths = self.board.path_reviews(
+                self.node, also=nodes[1:], parents=self.graph.parents
+            )
+            path = next(paths, None)
+            self.review_action = None
+            if path and (path.also or not path.read_only_tip) and not next(paths, None):
+                self.review_action = ReviewTarget.for_path(path, saved=saved)
+            self.review_key = key
+        return self.review_action
 
     def refresh_targets(self, tip, also):
         """Recheck an implicit group against the saved work, including other clients."""
@@ -337,7 +376,7 @@ class Project:
             return False
         if not ui.dialog:
             return self.showing_details or (not fullscreen and self.menu)
-        if fullscreen or not getattr(ui.dialog, "request_input", None):
+        if fullscreen or not getattr(ui.dialog, "shortcut", None):
             return False
         # Count wrapped and read-only rows as well as the pending choices.
         if len(ui.dialog.path.nodes) > height - 4:
@@ -650,6 +689,10 @@ class Project:
         self.controls.clear()
         self.drag = None
         self.canvas.hover = None
+        if isinstance(key, ReviewTarget):
+            if self.map_current and self.tracking:
+                key.open(ui, shortcut=True)
+            return
         if self.clear_seq is not None:
             choice = self.clear_picker.choose(key)
             if choice is None and key not in ("y", "Y", "n"):

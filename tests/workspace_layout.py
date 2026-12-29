@@ -1376,6 +1376,109 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(v.canvas.review_nodes, {1, 2, 3})
         self.assertFalse(ui.bridge.writer)
 
+    def test_map_review_count_preserves_the_selection_and_returns_to_the_same_view(
+        self,
+    ):
+        self.fork()
+        b, ui, v, c = self.board, self.ui, self.view, self.composer
+        b.correct(b.rows[1], "Keep each person together")
+        self.screen(18, 125)
+        for command, targets, count in [
+            ("", (3, 4), 4),
+            ("D04+D03", (4, 3), 4),
+            ("D03", (3,), 3),
+        ]:
+            ui.command(command)
+            for zoom, h, w in [(False, 12, 79), (True, 18, 125)]:
+                v.canvas.overview = zoom
+                original = self.screen(h, w)
+                before = b.seq, c.work, v.prompt_selection(), v.canvas.origin
+                x, y = self.point(f"› {count} to review", h, w)
+                self.assertNotEqual(y, 0)
+                v.mouse(0, x, y, False)
+                self.assertEqual(ui.dialog.path.targets, targets)
+                self.assertEqual(len(ui.dialog.path.nodes), count)
+                self.assertEqual(ui.dialog.path.outside, 4 - count)
+                ui.key(ESC)
+                self.assertEqual(original, self.screen(h, w))
+                self.assertEqual(
+                    before, (b.seq, c.work, v.prompt_selection(), v.canvas.origin)
+                )
+                self.assertFalse(ui.bridge.writer)
+                v.canvas.overview = False
+
+    def test_joined_review_menu_keeps_other_scopes_under_more(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        b.correct(b.rows[1], "Keep each person together")
+        ui.command("D04+D03")
+        self.screen(18, 125)
+        for title in ("Review D04 only", "Review from D01"):
+            ui.key(ENTER)
+            names = [name for _, name, _ in v.menu.picker.rows]
+            self.assertEqual(names[:2], ["Work from 2 cards", "Review selected paths"])
+            self.assertEqual([s for s in names if s.startswith("Review")], names[1:2])
+            self.choose_action("More actions")
+            self.choose_action(title)
+            if title.endswith("only"):
+                self.assertEqual(ui.dialog.path.targets, (4,))
+            else:
+                self.assertIsNone(ui.dialog.path)
+                self.assertEqual(ui.dialog.number, 1)
+            ui.key(ESC)
+            self.assertEqual(v.prompt_selection(), (4, 3))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_only_the_visible_count_opens_its_exact_revision(self):
+        self.fork()
+        b, ui, v = self.board, self.ui, self.view
+        note = v.parts.add(3, b.rows[3], "Read the footnote")
+        b.correct(b.rows[1], "Keep each person together")
+        ui.command("D03")
+        v.picks[note] = None
+        for zoom in (True, False):
+            v.canvas.overview = zoom
+            self.assertNotIn("for later", self.screen(18, 125))
+        v.picks.clear()
+        for caption in ("3 to review + 1 edit", "1 for later"):
+            v.mouse(0, *self.point(caption), False)
+            self.assertIsNone(ui.dialog)
+        # A second client resolves an input between paint and click.
+        other = type(b)(b.home, b.thread)
+        x, y = self.point("› 3 to review")
+        other.record(dict(decisions=[dict(id=2, revision=2, review="keep")]))
+        v.mouse(0, x, y, False)
+        self.assertIsNone(ui.dialog)
+        self.assertIn("Review changed", ui.message)
+        v.mouse(0, *self.point("› 2 to review"), False)
+        self.assertIsNotNone(ui.dialog)
+        other.record(dict(decisions=[dict(id=3, revision=2, review="keep")]))
+        ui.key(ENTER)
+        self.assertIn("Review changed", ui.message)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_review_count_rechecks_saved_work_on_open_and_before_send(self):
+        self.fork()
+        b, ui, v, c = self.board, self.ui, self.view, self.composer
+        b.correct(b.rows[1], "Keep each person together")
+        self.screen(18, 125)
+        ui.command("")
+        other = type(c)(b)
+        x, y = self.point("› 4 to review")
+        other.use((4, 3))
+        v.mouse(0, x, y, False)
+        self.assertIn("Working selection changed", ui.message)
+        self.assertIsNone(ui.dialog)
+        c.use((3, 4))
+        v.mouse(0, *self.point("› 4 to review"), False)
+        self.assertEqual(ui.dialog.path.targets, (3, 4))
+        other.use((3,))
+        ui.message = ""
+        ui.key(ENTER)
+        self.assertIn("Working selection changed", ui.message)
+        self.assertFalse(ui.bridge.writer)
+        self.assertEqual(type(c)(b).work, (3,))
+
     def test_two_common_changes_still_require_an_explicit_source(self):
         self.fork()
         b, ui, v = self.board, self.ui, self.view

@@ -247,6 +247,51 @@ class Layout:
                 spans.append((index, min(i, k), max(i, k), min(j, l), max(j, l)))
         return spans
 
+    @cached_property
+    def folded_routes(self):
+        """Omit redundant long strokes from a crowded pixel background only."""
+        # Two overlapping routes per gap still leave room for a highlighted path.
+        load = sum(
+            end - start
+            for i, start, end, _, _ in self.spans
+            if end - start > 1 and self.edges[i][2] != "reference"
+        )
+        if load <= 2 * (self.width - 1) * max(1, self.height - 1):
+            return frozenset()
+
+        # Follow strictly forward edges. Cycles and same-column notes keep
+        # their original strokes and cannot justify removing each other.
+        outgoing = defaultdict(list)
+        targets = {}
+        for i, (a, b, kind) in enumerate(self.edges):
+            x = self.pos[b][0]
+            if x > self.pos[a][0] and kind != "reference":
+                outgoing[a].append((x, i, b, kind))
+                if x > self.pos[a][0] + 1:
+                    targets[b] = None
+        order = sorted(self.nodes, key=self.pos.get, reverse=True)
+        for edges in outgoing.values():
+            edges.sort()
+        folded = set()
+        # Limit temporary reachability masks on very large histories.
+        remaining = iter(targets)
+        while bits := {n: 1 << i for i, n in enumerate(islice(remaining, 1024))}:
+            reach = {}
+            for a in order:
+                paths = deps = 0
+                # Nearer destinations can supply a route to more distant ones.
+                for x, i, b, kind in outgoing.get(a, ()):
+                    via = deps if kind == "dependency" else paths
+                    if x > self.pos[a][0] + 1 and via & bits.get(b, 0):
+                        folded.add(i)
+                    forward, causal = reach[b]
+                    paths |= forward
+                    if kind == "dependency":
+                        deps |= causal
+                bit = bits.get(a, 0)
+                reach[a] = paths | bit, deps | bit
+        return frozenset(folded)
+
     def visible_routes(self, cards, viewport, margin=0):
         left, top, cols, rows = viewport
         routes = {i for n in cards for i in self.routes[n]}
@@ -528,24 +573,14 @@ class Canvas:
 
     def review_scope(self, view):
         """Preview only the unambiguous action offered for this selection."""
-        also = view.review_picks
-        key = view.graph, view.node, self.hover, also
+        action = view.selected_review if self.hover in (None, view.node) else None
+        key = view.graph, action
         if key == self.review_key:
             return
         self.review_key = key
-        self.review = None
+        self.review = action.path if action else None
         self.review_nodes = self.review_trace = frozenset()
-        n = view.node
-        if (
-            n <= 0
-            or self.hover not in (None, n)
-            or (not also and not view.board.rows[n].get("needs_review"))
-        ):
-            return
-        paths = view.board.path_reviews(n, also=also)
-        path = next(paths, None)
-        if path and (also or not path.read_only_tip) and next(paths, None) is None:
-            self.review = path
+        if path := self.review:
             # A confirmed edit can anchor the visible path without
             # increasing the action's pending count.
             self.review_nodes = frozenset((*path.nodes, path.source))

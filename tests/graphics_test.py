@@ -21,6 +21,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
+from canvas import Layout
+from graph import Graph
 from graphics import capabilities, cell_size, display_status, explain_display, kitty
 from keys import ENTER, ESC
 from pixel_map import map_palette, tracks, curve
@@ -226,6 +228,33 @@ class Protocol(unittest.TestCase):
             index = image.indexed()[0]
             self.assertEqual(colors[index * 3 : index * 3 + 3], rgb)
             self.assertEqual(sixel.remap()[index], i)
+
+    def test_only_crowded_backgrounds_fold_redundant_forward_routes(self):
+        def row(n, *parents, origins=(), links=()):
+            value = dict(decision="Example", depends_on=parents, links=links)
+            return dict(id=n, value=value, derived_from=origins)
+
+        rows = {i: row(i, *range(1, i)) for i in range(1, 4)}
+        self.assertFalse(Layout(Graph(rows), {}).folded_routes)
+        rows.update({i: row(i, *range(1, i)) for i in range(4, 16)})
+        rows.update(
+            {
+                16: row(16, 1, origins=(15,)),
+                17: row(17, 16, 18, origins=(2,)),
+                18: row(18, 17),
+                19: row(19, 3, 17, links=(15,)),
+            }
+        )
+        layout = Layout(Graph(rows), {})
+        folded = {layout.edges[i] for i in layout.folded_routes}
+        # The origin at D16 carries no dependency. A browsing link cannot
+        # stand in for D03 → D19. Both directions of the cycle stay visible.
+        self.assertEqual(
+            folded,
+            {(a, b, "dependency") for b in range(3, 16) for a in range(1, b - 1)}
+            | {(2, 17, "origin")},
+        )
+        self.assertTrue(layout.folded_routes <= tracks(layout).keys())
 
     def test_long_routes_keep_separate_channels_and_cycles_face_inwards(self):
         layout = SimpleNamespace(
@@ -1019,6 +1048,47 @@ class Display(unittest.IsolatedAsyncioTestCase):
         self.t.handle("\033[?62;4;9;22c")
         self.assertIn(b"Pixel map", self.draw())
         self.assertIn("inline PNG", self.open_map().display)
+
+    async def test_folded_strokes_reappear_on_focus_hover_and_review(self):
+        self.require_cairo()
+        ui, v = self.ui, self.v
+        ui.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Step {n}",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=list(range(1, n)),
+                    )
+                    for n in range(6, 15)
+                ]
+            )
+        )
+        v.select(14)
+        self.draw()
+        scene = self.t.graphics.scene
+        layout = v.canvas.layout
+        self.assertIn(layout.edges.index((1, 13, "dependency")), layout.folded_routes)
+
+        def highlighted():
+            return {(a, b) for a, b, _, _ in scene.highlighted(v)}
+
+        self.assertEqual(highlighted(), {(a, 14) for a in range(1, 14)})
+        v.canvas.hover = 13
+        self.draw()
+        self.assertIs(scene, self.t.graphics.scene)
+        self.assertIn((1, 13), highlighted())
+        self.assertNotIn((1, 14), highlighted())
+        v.canvas.hover = None
+        ui.board.correct(ui.board.rows[1], "Keep the two reports separate")
+        v.select(13)
+        self.draw()
+        scene = self.t.graphics.scene
+        self.assertIn((1, 12), highlighted())
+        self.assertNotIn((1, 14), highlighted())
+        self.assertEqual(v.canvas.review.outside, 1)
+        self.assertFalse(ui.bridge.writer)
 
     async def test_independent_base_highlight_and_replay(self):
         self.require_cairo()

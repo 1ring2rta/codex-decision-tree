@@ -27,12 +27,26 @@ class ReviewTarget:
     via: int | None
     candidate: int | None = None
     path: ReviewPath | None = None
+    saved: bool = False
 
-    def open(self, ui, *, at=None):
+    @classmethod
+    def for_path(cls, path, *, saved=False):
+        return cls(path.source, path.receipt, path.nodes[0], path=path, saved=saved)
+
+    def refresh(self, view):
+        """A map count can only open the same unambiguous selection."""
+        view.board.refresh(expected_nodes=self.path.targets if self.saved else None)
+        view.sync()
+        if not view.board.enabled or view.selected_review != self:
+            raise ValueError("Review changed. Check the selection again.")
+
+    def open(self, ui, *, at=None, shortcut=False):
         from impact import Impact
 
         board = ui.board
-        if self.path and self.path.also:
+        if shortcut:
+            self.refresh(ui.project)
+        elif self.path and self.path.also:
             ui.project.refresh_targets(self.path.tip, self.path.also)
         else:
             board.refresh()
@@ -50,11 +64,17 @@ class ReviewTarget:
             raise ValueError("Review changed. Open the card again.")
         if self.path:
             if (
-                board.path_review(self.source, self.path.tip, also=self.path.also)
+                not shortcut
+                and board.path_review(self.source, self.path.tip, also=self.path.also)
                 != self.path
             ):
                 raise ValueError("Review changed. Open the card again.")
-            ui.dialog = Impact(ui, board.path_before(self.path), path=self.path)
+            ui.dialog = Impact(
+                ui,
+                board.path_before(self.path),
+                path=self.path,
+                shortcut=self if shortcut else None,
+            )
             return
         # A route can come from a distant prerequisite. Only the card
         # actually under the cursor can supply an opening position.
@@ -114,13 +134,19 @@ def review_options(view, included):
     return list(entries.values())
 
 
-def path_option(board, tip, *, also=()):
+def path_option(view, tip, *, also=(), selected=None):
     """Only ask for the original edit when several reach this report."""
     options = []
     title = "Review selected paths" if also else "Review this path"
-    for path in board.path_reviews(tip, also=also):
+    board = view.board
+    paths = (
+        (selected.path,)
+        if selected
+        else board.path_reviews(tip, also=also, parents=view.graph.parents)
+    )
+    for path in paths:
         source = path.source
-        action = ReviewTarget(source, path.receipt, path.nodes[0], path=path)
+        action = ReviewTarget.for_path(path)
         text = " ".join(plain(board.rows[source]["value"]["decision"]).split())
         name = f"{label(source)}   {text}"
         if also:
@@ -323,7 +349,7 @@ class InputTarget:
             if not path or self.source not in path.nodes:
                 raise ValueError("Review changed. Check the list again.")
             view.panel.dialog = Impact(
-                view.panel, board.path_before(path), path=path, request_input=self
+                view.panel, board.path_before(path), path=path, shortcut=self
             )
             return
         if not self.selection and self.source not in board.editable_inputs(
@@ -626,20 +652,25 @@ class Actions:
                 view,
                 dependency_order(view.graph.parents, map(view.parts.root, sources)),
             )
-            if not held and (also := view.review_picks):
+            selected = view.selected_review
+            more = []
+            also = view.review_picks
+            if not held and also:
                 # The cursor's report may already be checked while a sibling
                 # still needs this edit. The group owns its own review scope.
-                if joined := path_option(view.board, node, also=also):
+                if joined := path_option(view, node, also=also, selected=selected):
                     options.append(joined)
                 if shared := InputOptions.action(view, also=also):
                     options.append(shared)
             focused = (
-                path_option(view.board, node)
+                path_option(view, node, selected=None if also else selected)
                 if reviews and node > 0 and not held
                 else None
             )
             if len(reviews) == 1:
-                options.extend(reviews)
+                # Keep the visible scope first. A full review never inherits
+                # the map's count, even when both start at the same edit.
+                (more if selected else options).extend(reviews)
             elif reviews:
                 options.append(
                     (
@@ -654,7 +685,13 @@ class Actions:
                 )
             if node > 0 and not held:
                 if focused:
-                    options.append(focused)
+                    action, title, hint = focused
+                    if len(view.action_nodes) > 1:
+                        title = f"Review {label(node)} only"
+                    if also and selected and isinstance(action, ReviewTarget):
+                        more.append((action, title, hint))
+                    else:
+                        options.append((action, title, hint))
                 options.append(
                     (
                         "edit",
@@ -685,13 +722,14 @@ class Actions:
         if enabled and node > 0 and not held and (inputs := InputOptions.action(view)):
             options.append(inputs)
         if enabled:
-            more = [
+            other_reviews = bool(more)
+            more.append(
                 (
                     "note",
                     "Add a note",
                     "Save a note or file path locally. Nothing is sent.",
-                ),
-            ]
+                )
+            )
             # Removing the only pick is already covered by Clear selection.
             if node in view.picks:
                 if len(view.picks) > 1:
@@ -772,6 +810,8 @@ class Actions:
                     )
                 )
                 hint = "Ask once, add notes or cancel the preview."
+            if other_reviews:
+                hint = "Other review scopes, notes and selection."
             options.append(
                 (MoreOptions(view, more, self.neighbors.related), "More actions", hint)
             )

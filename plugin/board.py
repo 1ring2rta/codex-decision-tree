@@ -524,6 +524,7 @@ class Board:
             self.seq = max(self.seq, marker[0])
         if self.seq != previous_seq:
             self.__dict__.pop("reviews", None)
+            self.__dict__.pop("review_owners", None)
             self.__dict__.pop("shared_inputs", None)
             self.__dict__.pop("record_pages", None)
             self.__dict__.pop("workspace_paths", None)
@@ -664,27 +665,31 @@ class Board:
             row.get("merge_repo") or row.get("merge_roots") or row.get("result_hold")
         )
 
-    def path_reviews(self, tip, *, also=(), include_full=False):
-        """Offer one review per shared edit, keeping its other branches pending."""
-        targets = (tip, *also)
-        if not self.available_targets(targets):
-            return
+    @cached_property
+    def review_owners(self):
+        """Count open choices once per board revision, in this workspace."""
         index = self.reviews
-        if not (index.sources or index.at_source or index.corrections):
-            return
-        # Only one edit can own the tip. Other edits can still own its
-        # inputs. Walk once so each pending choice appears on just one list.
-        owners = index.sources.copy()
-        for n in index.at_source | index.corrections:
-            owners[n] = n
-        if self.foreign_citations:
+        owners = index.sources
+        if index.at_source or index.corrections or self.foreign_citations:
+            owners = owners.copy()
+            for n in index.at_source | index.corrections:
+                owners[n] = n
             for n in self.workspace_paths.held:
                 owners.pop(n, None)
-        groups = pending_by_edit(LiveParents(self.rows), tip, owners, also=also)
+        return owners, Counter(owners.values())
+
+    def path_reviews(self, tip, *, also=(), include_full=False, parents=None):
+        """Offer one review per shared edit, keeping its other branches pending."""
+        targets = (tip, *also)
+        owners, counts = self.review_owners
+        if not owners or not self.available_targets(targets):
+            return
+        if parents is None:
+            parents = LiveParents(self.rows)
+        groups = pending_by_edit(parents, tip, owners, also=also)
         for source in tuple(groups):
             if source in targets or not self.reviewable_source(source):
                 del groups[source]
-        counts = Counter(owners.values())
         for source, distances in groups.items():
             # Don't duplicate the ordinary review when it's the only
             # choice and already covers exactly this path.

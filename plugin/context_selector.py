@@ -506,15 +506,17 @@ def pending_by_edit(
         # Never union the receipts of two independent edits.
         shared = set(groups)
         for target in targets:
+            if not shared:
+                return {}
             linked = set()
             for n in dependency_order(parents, (target,)):
                 if n in shared:
                     linked.add(n)
-                if n in owners:
+                if n in owners and owners[n] in shared:
                     linked.add(owners[n])
+                if len(linked) == len(shared):
+                    break
             shared.intersection_update(linked)
-            if not shared:
-                return {}
         groups = {n: batch for n, batch in groups.items() if n in shared}
     for source, pending in groups.items():
         if (
@@ -1414,7 +1416,9 @@ def select_context(
         # Joint answers need every target, even if one alone would suffice
         # to retain a message that is already present.
         if not in_window and (
-            not reply.recoverable or not selected_cards.issuperset(targets)
+            not reply.recoverable
+            or not selected_cards.issuperset(targets)
+            or not review.isdisjoint(reply.owners)
         ):
             continue
         if reply.targets and (

@@ -139,8 +139,10 @@ class PixelMap:
                     pitch = -min(pitch, w / 2)
                 path = curve(point(a), point(b), pitch, lane)
                 lineage = kind != "dependency"
-                ink = LINEAGE if lineage else SHORTCUT if lane is not None else WIRE
-                base.stroke(path, ink, self.scale * 1.25, self.dash(lineage))
+                if index not in layout.folded_routes:
+                    ink = LINEAGE if lineage else SHORTCUT if lane is not None else WIRE
+                    base.stroke(path, ink, self.scale * 1.25, self.dash(lineage))
+                # Even a folded stroke keeps its lane and full focus geometry.
                 for node in (a, b):
                     self.edges[node].append((a, b, path, lineage))
         self.base = base.pixels

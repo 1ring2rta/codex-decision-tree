@@ -140,7 +140,15 @@ def run(*, working=False):
     focus_graph(command=command)
     tui.choose("Zoom out")
     tui.wait_for("2 to review · 1 for later")
-    tui.choose("Review selected paths")
+    click("2 to review ·")
+    tui.wait_for("2 to review · 1 left for later")
+    assert len(tui.requests) == start and saved(thread) == position
+    tui.key("Escape")
+    tui.wait_for("2 to review · 1 for later")
+    if working:
+        click("2 to review ·")
+    else:
+        tui.choose("Review selected paths")
     tui.wait_for("D04   Read-only")
     tui.wait_for("2 to review · 1 left for later")
     assert SEPARATE not in tui.screen() and len(tui.requests) == start

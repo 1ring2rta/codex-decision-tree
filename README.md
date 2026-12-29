@@ -6,7 +6,7 @@ Codex fills in details you leave open. Type `/decision` to see those choices, ch
 
 [![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](#quick-start)
 
-In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Choose **Review this path** and leave the other 98 for later.
+In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Click **› 11 to review** to see those choices. Leave the other 98 for later.
 
 [Try it](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
@@ -23,7 +23,7 @@ bin/codex-decision-tree --demo map
 
 1. Type `/decision D01` and choose **Enter → Zoom out** to see all 190 decisions.
 2. Choose **Enter → Edit decision**. Select the first suggestion and confirm the impact.
-3. Type `/decision D52`. The teal nodes show what needs checking for this report. Choose **Enter → Review this path** to see the list before confirming.
+3. Type `/decision D52`. The teal nodes show what needs checking for this report. Click **› 11 to review** or choose **Enter → Review this path**. Press **Enter** to send the list or **Esc** to return to the map.
 
 The demo runs the official CLI with scripted local replies. It needs no API key. **Ctrl+D** exits and removes the temporary project. For a smaller [four-card tour](docs/workspace.svg), run `bin/codex-decision-tree --demo`.
 

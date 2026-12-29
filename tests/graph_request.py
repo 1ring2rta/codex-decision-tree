@@ -17,6 +17,7 @@ import intent
 from board import Board
 from compose import (
     Composer,
+    choice_bytes,
     graph_index,
     intent_packet,
     packed,
@@ -86,6 +87,25 @@ class Requests(unittest.TestCase):
         for work in ((1,), (3,), (3, 4), (5,)):
             self.assertEqual(c.context(work, 8192), Composer(b).context(work, 8192))
         self.assertFalse(c.choice_sizes.keys() & {1, 2, 3, 5})
+        with patch("compose.projected_bytes", wraps=projected_bytes) as price:
+            _, current, _ = c.context((5,), 8192)
+        self.assertFalse(
+            any(
+                isinstance(item := call.args[0], dict)
+                and item.get("status") == "needs_review"
+                for call in price.call_args_list
+            )
+        )
+        marker = next(x for x in current["choices"] if x.get("review_from") == "D01")
+        n = int(marker["id"][1:])
+        without = dict(marker)
+        del without["review_from"]
+        for item in (without, dict(marker, previous_decision="Old text"), marker):
+            self.assertEqual(
+                choice_bytes(n, item, c.choice_sizes), projected_bytes(item)
+            )
+        b.change(b.rows[n], key_override=True)
+        self.assertEqual(c.context((5,), 8192), Composer(b).context((5,), 8192))
 
     def test_promoting_a_distant_key_reuses_the_cost_of_visible_choices(self):
         parents = {n: (n - 1,) if n > 1 else () for n in range(1, 21)}
