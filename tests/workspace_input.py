@@ -2573,6 +2573,13 @@ class Input(unittest.IsolatedAsyncioTestCase):
             delta = emit.call_args.args[1]
             self.assertIn(b"Enter Edit D01", delta)
             self.assertNotIn(b"Keep the card still", delta)
+            caption = ui.project.inspector(t.viewport.top, 147)[-1]
+            self.assertIn("Review D02", caption)
+            end = caption.index("Esc Back") + len("Esc Back")
+            gap = caption.index("Review D02") - end
+            compact = caption.replace(" " * gap, f"\033[K\033[{gap}C")
+            self.assertIn(compact.encode(), delta)
+            self.assertNotIn(caption.encode(), delta)
             t.relay_output(b"Streaming reply")
             self.assertEqual(encode_frame.call_count, 1)
             for _ in range(2):

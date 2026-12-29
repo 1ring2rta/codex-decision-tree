@@ -33,6 +33,7 @@ from panel import (
     RULE,
     UP,
     ChoiceList,
+    cell_width,
     fit,
     pair,
     prose,
@@ -1165,7 +1166,11 @@ class Project:
             out.append(cell(REVIEW, self.panel.message, width))
         else:
             self.navigation(hint, height, width, enter=ENTER)
-            out.append(cell(ACCENT, pair(hint, status, width), width))
+            # Clear the previous action and skip the gap to the right caption.
+            if split and status and (gap := width - cell_width(hint + status)) > 10:
+                out.append(ACCENT + hint + f"\033[K\033[{gap}C" + status + RESET)
+            else:
+                out.append(cell(ACCENT, pair(hint, status, width), width))
         return out[-height:]
 
     def reading_lines(self, width):
