@@ -6,7 +6,7 @@
 
 Start a new project with `bin/codex-decision-tree` or enter `/decisions on` in the regular adapter. Describe the project in the Codex prompt below the graph. Use **↑ / ↓** to recall inputs and **PgUp / PgDn** to scroll the conversation.
 
-Run `/decision` to focus the graph. Click a card or use the arrows to preview it. Press **Enter** or click **Enter Connections** to see its [neighbors](#connections) and actions. Press **Esc** or click **Esc Chat** on the map to keep the preview for your next instruction. A Codex approval or question takes priority until you answer.
+Run `/decision` to focus the graph. Click a card or use the arrows to preview it. Press **Enter** to read the decision, its reasoning and its impact alongside [neighbors](#connections) and actions. Press **Esc** or click **Esc Chat** on the map to keep the preview for your next instruction. A Codex approval or question takes priority until you answer.
 
 Click **Zoom out** at the bottom right to see the map. Read the selected decision on the right. **Zoom in** restores the cards. Both actions are in the **Enter** menu on narrow screens. To jump to a card, type `/decision D52` in chat.
 
@@ -174,7 +174,9 @@ Use **← →** to follow a path and **↑ ↓** to switch branches. At a shortc
 
 ### Connections
 
-Press **Enter** on a card or a symbol. The numbered actions stay in the center. On a narrow screen, move left or right to open one side at a time.
+Press **Enter** on a card or a symbol. The space above the numbered actions shows **Decision**, **Why** and **Impact**. Previewing a neighbor updates that text in place. The actions still apply to the center card. On a narrow screen, move left or right to open one side at a time.
+
+When a card has no neighbors, the text and actions can sit side by side. Short panes keep the actions visible. For longer text or the full list of inputs to Main, choose **Explore project → View details**. With one card, choose **View details** directly.
 
 | On the left | On the right | What the connection means |
 | --- | --- | --- |

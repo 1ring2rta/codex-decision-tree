@@ -208,6 +208,8 @@ def workspace():
     wait_for("Working · D01")
     focus_graph()
     click("Enter Actions")
+    details = tuple(tui.fixture[k] for k in ("decision", "reason", "impact"))
+    wait_for("D01   Actions", also=("Why", "Impact", *details))
     click("View details")
     wait_for("Esc Back")
     click("Esc Back")
@@ -284,6 +286,7 @@ def workspace():
     wait_for("┏◇ D01")
     assert "Working · D07" in screen() and len(requests) == 5
     click("Enter Connections")
+    wait_for("Downstream", also=("D01   Actions", "Why", "Impact", *details))
     click("Explore project")
     click("‹ Explore project")
     scope = "Chat only" if tui.portable else "Working"

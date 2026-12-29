@@ -43,6 +43,7 @@ from panel import (
 from canvas import Canvas, Scrollbar, TEAL, GOLD, PURPLE, TEXT, BG, SELECTED, SKY
 from components import label
 from compose import MAX_WORK
+from neighbors import card_summary
 from preview import ContextPreview, column_pair, joined_names
 
 from keys import LIST, TRANSCRIPT, PGUP, PGDN, Picker, scroll
@@ -1326,6 +1327,25 @@ class Project:
             return f"{scope} · {caption}  "
         return ""
 
+    def standalone_actions(self, room, width, work):
+        """A card without neighbors can use the space beside its actions."""
+        menu = self.menu
+        if width >= 72 and room >= 5:
+            right = min(56, max(33, width * 2 // 5))
+            left = width - right - 3
+            card = card_summary(self, self.node, menu.text, left, room)
+            card.extend([" " * left] * (room - len(card)))
+            actions = menu.render(room, right, x=left + 3, y=1, show_text=False)
+            return [a + RULE + " │ " + RESET + b for a, b in zip(card, actions)]
+        available = room - len(menu.picker.rows) - 3
+        if available >= 4 and width >= 32:
+            card = card_summary(self, self.node, menu.text, width, available)
+            card.append(cell(RULE, "─" * width, width))
+            return card + menu.render(
+                room - len(card), width, y=len(card) + 1, show_text=False
+            )
+        return menu.render(room, width, y=1, work=work)
+
     def action_lines(self, height, width):
         ui = self.panel
         work = self.work_caption()
@@ -1341,7 +1361,9 @@ class Project:
             body = []
             if height >= 6 and not self.menu.parent:
                 body.append(cell(ACCENT, pair("  Project graph", work, width), width))
-            body += self.menu.render(room - len(body), width, y=len(body), work=work)
+                body += self.standalone_actions(room - 1, width, work)
+            else:
+                body += self.menu.render(room, width, work=work)
             ui.caret = self.menu.caret
             hint = self.hints(width, "↑↓ Choose", verb, "Back")
             if not self.menu.picker.rows:

@@ -1810,6 +1810,118 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(version[1], self.board.seq)
         self.assertFalse(ui.bridge.writer)
 
+    def test_enter_shows_the_decision_and_basis_without_moving_targets_on_preview(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        b.change(
+            b.rows[1],
+            value=dict(
+                b.rows[1]["value"],
+                decision="Keep participants apart. " * 7,
+                reason="Each person appears in several sessions. " * 4,
+                impact="Score unseen people.",
+            ),
+        )
+        b.change(
+            b.rows[2],
+            value=dict(
+                b.rows[2]["value"],
+                reason="The labels are known.",
+                impact="Predict activity.",
+            ),
+        )
+        ui.focus = True
+        v.sync()
+        v.select(2)
+        for overview in (False, True):
+            v.canvas.overview = overview
+            original = self.screen(30, 155)
+            before = b.seq, self.composer.work, v.prompt_selection()
+            ui.key(ENTER)
+            for height, width in ((30, 155), (18, 92), (22, 60), (13, 121)):
+                with self.subTest(overview=overview, height=height, width=width):
+
+                    def show():
+                        return self.screen(height, width)
+
+                    initial = show()
+                    for text in (
+                        "Fit a classifier.",
+                        "Why",
+                        "The labels are known.",
+                        "Impact",
+                        "Predict activity.",
+                        "D02   Actions",
+                        "Work from here",
+                        "Explore project",
+                        "Working · D03 + D04",
+                    ):
+                        self.assertIn(text, initial)
+                    controls = list(v.controls)
+                    hits = v.neighbors.hits.copy()
+                    x, y = next(
+                        (x, y)
+                        for y, cells in hits.items()
+                        for x, _, (_, _, node) in cells
+                        if node == 1
+                    )
+                    v.mouse(35, x, y, False)
+                    preview = show()
+                    self.assertIn("Keep participants apart.", preview)
+                    self.assertIn("Score unseen people.", preview)
+                    self.assertNotIn("Predict activity.", preview)
+                    self.assertEqual(v.neighbors.hits, hits)
+                    self.assertEqual(v.controls, controls)
+                    v.mouse(35, 0, 0, False)
+                    self.assertEqual(show(), initial)
+                    ui.key(LEFT)
+                    self.assertIn("Score unseen people.", show())
+                    ui.key(RIGHT)
+                    self.assertEqual(show(), initial)
+                    self.assertEqual(
+                        (b.seq, self.composer.work, v.prompt_selection()), before
+                    )
+            ui.key(ESC)
+            self.assertEqual(self.screen(30, 155), original)
+        self.assertFalse(ui.bridge.writer)
+
+    def test_inline_detail_can_shrink_and_return_to_the_full_scrollable_card(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        b.change(
+            b.rows[2],
+            value=dict(
+                b.rows[2]["value"],
+                decision="保留每位参与者的时间顺序。" * 8 + "Final choice.",
+                reason="Check each participant separately. " * 5 + "Last reason.",
+                impact="Keep original dates. " * 6 + "Last effect.",
+            ),
+        )
+        ui.focus = True
+        v.sync()
+        v.select(2)
+        ui.key(ENTER)
+        large = self.screen(30, 155)
+        for word in ("Final choice.", "Last reason.", "Last effect."):
+            self.assertIn(word, " ".join(large.split()))
+        small = self.screen(14, 81)
+        for word in ("…", "Why", "Impact", "1. Work from here", "Explore project"):
+            self.assertIn(word, small)
+        self.assertEqual(self.screen(30, 155), large)
+        self.choose_action("Explore project")
+        self.choose_action("View details")
+        self.assertTrue(v.inspect)
+        shown = self.screen(14, 81)
+        for _ in range(6):
+            if "Last effect." in shown:
+                break
+            ui.key(PGDN)
+            shown += self.screen(14, 81)
+        self.assertIn("Last effect.", " ".join(shown.split()))
+        ui.key(ESC)
+        self.assertEqual(v.prompt_selection(), (2,))
+        self.assertEqual(self.composer.work, (3, 4))
+
     def test_connections_in_short_or_narrow_views_keep_related_reachable(self):
         self.fork()
         v, ui = self.view, self.ui
@@ -3354,11 +3466,14 @@ class WorkspaceLayout(unittest.TestCase):
         ui.key(ENTER)
         menu = self.screen(10, 79)
         self.assertNotIn("Connections", menu)
-        self.assertIn("D01   Actions   Separate tests.", menu.splitlines()[1])
+        self.assertIn("D01   Actions", menu.splitlines()[1])
+        self.assertIn("Separate tests.", menu.splitlines()[1])
+        self.assertIn("Why", menu)
+        self.assertIn("Impact    Reproducibility", menu)
         self.assertIn("5. View details", menu)
         self.assertNotIn("Explore project", menu)
         self.assertNotIn("Zoom out", menu)
-        self.assertFalse(menu.splitlines()[-3].strip())
+        self.assertFalse(menu.splitlines()[-3].strip(" │"))
         self.assertIn("Chat and /goal follow D01.", menu)
         v.menu.text = "按参与者划分\n" * 20
         narrow = self.screen(10, 67)

@@ -922,7 +922,7 @@ class Actions:
             else:
                 self.confirm = True
 
-    def render(self, height, width, *, focused=True, x=0, y=0, work=""):
+    def render(self, height, width, *, focused=True, x=0, y=0, work="", show_text=True):
         pad = 2 if width >= 29 else 0
         cols = width - pad * 2
         lines = []
@@ -936,6 +936,7 @@ class Actions:
             self.controls.append((y + len(lines), left, right, key))
 
         size = len(self.picker.rows)
+        brief = show_text and not self.parent and not self.neighbors
         search = isinstance(self.picker, InputSearch)
         self.caret = None
         if height >= 3:
@@ -948,7 +949,7 @@ class Actions:
                 title = pair(title, f"{self.picker.index + 1}/{size}", cols)
             elif self.parent and not search:
                 title = pair(title, work, cols)
-            elif not self.parent and not self.neighbors and height < size + 5:
+            elif brief and height < size + 5:
                 title += "   " + " ".join(self.text[:width].split())
             line(TEAL + BOLD, title)
         if search and height > len(lines) + 1:
@@ -959,7 +960,7 @@ class Actions:
             if height > len(lines):
                 line(TEXT, "No matching inputs")
             return lines + [" " * width] * (height - len(lines))
-        if height >= size + 5 and not self.neighbors and not self.parent:
+        if brief and height >= size + 5:
             for s in excerpt(preview(self.text, cols), cols, 2):
                 line(TEXT, s)
             line(RULE, "─" * cols)

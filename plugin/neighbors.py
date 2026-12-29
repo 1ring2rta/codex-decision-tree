@@ -14,7 +14,7 @@ from canvas import (
 )
 from components import label, plain
 from keys import DOWN, END, HOME, LEFT, LIST, PGDN, PGUP, RIGHT, UP
-from panel import BOLD, RESET, RULE, fit, pair
+from panel import BOLD, RESET, RULE, fit, pair, wording_note
 
 
 def connections(view, related):
@@ -85,6 +85,55 @@ def line(style, text, width):
     return style + fit(text, width) + RESET
 
 
+def card_summary(view, node, body, cols, height, *, heading="", color=TEAL, work=""):
+    """Render only the visible card, without loading its request or descendants."""
+    title = label(node) if heading else ""
+    fields = [("Decision", body)]
+    if node < 0:
+        fields = [("Material", body)]
+    elif node in view.panel.held:
+        fields = [("Status", body)]
+    else:
+        row = view.board.rows[node]
+        value = row["value"]
+        if node in view.graph.keys:
+            title += " ★" if heading else "Key decision"
+        note = "Review" if row.get("needs_review") else wording_note(row)
+        if note:
+            title += "  " + note
+        if value.get("title") and value["title"] != body:
+            title += "  " + plain(value["title"])
+        for name, key in (("Why", "reason"), ("Impact", "impact")):
+            if value.get(key):
+                fields.append((name, value[key]))
+    work = "  " + work if work and cols - len(work) >= 28 else ""
+    out = []
+    if title and height > len(fields):
+        title = f"{heading:<13} {title}" if heading else title.strip()
+        out.append(
+            line(color + BOLD, "  " + title, cols - len(work)) + TEAL + work + RESET
+        )
+    # Keep a line for each remaining field, even on a long decision.
+    indent = 16 if heading else 12
+    width = cols - indent - 2
+    for i, (name, text) in enumerate(fields):
+        room = height - len(out) - (len(fields) - i - 1)
+        if not i and not out and heading:
+            name = heading
+            text = f"{label(node)}   {text}"
+        suffix = work if not out else ""
+        space = width - len(suffix)
+        for s in excerpt(preview(plain(text), space, room), space, room):
+            out.append(
+                line(color if not i else TEAL, "  " + name, indent)
+                + line(TEXT, s, cols - indent - len(suffix))
+                + (TEAL + suffix + RESET if suffix else "")
+            )
+            name = ""
+            suffix = ""
+    return out
+
+
 class Neighborhood:
     """Two lists flanking the native numbered actions. Keep the full canvas intact."""
 
@@ -103,6 +152,7 @@ class Neighborhood:
         self.page = 1
         self.hover = None
         self.hits = {}
+        self.summary_key = None
 
     def __bool__(self):
         return any(self.count.values())
@@ -205,9 +255,50 @@ class Neighborhood:
         active = self.hover or self.current
         self.page = max(1, height - 6)
         head = []
-        # Reserve the same space during hover. Never move a click target
-        # under the pointer as a longer preview replaces a shorter one.
-        if height >= 5:
+        # Leave the numbered rows, action hint and each connection type
+        # reachable. Narrow layouts also need a strip for each direction.
+        groups = sum(map(len, self.lanes.values())) if cols < 66 else 0
+        reserve = max(
+            len(menu.picker.rows) + 2 + groups, 2 * max(map(len, self.lanes.values()))
+        )
+        available = height - reserve
+        if available >= 3 and cols >= 40:
+            separate = available >= 5
+            available -= int(separate)
+            # The center card fixes the hit targets for the life of the
+            # menu. Don't rewrap it for every move between neighbors.
+            key = available, cols, work, menu.text
+            if key != self.summary_key:
+                self.summary = card_summary(
+                    view,
+                    view.node,
+                    menu.text,
+                    cols,
+                    available,
+                    heading="Connections",
+                    work=work,
+                )
+                self.summary_key = key
+            limit = min(available, max(len(self.summary), 5))
+            if active:
+                name, color, node = active
+                head = card_summary(
+                    view,
+                    node,
+                    Canvas.body(view, node),
+                    cols,
+                    limit,
+                    heading=name,
+                    color=color,
+                    work=work,
+                )
+            else:
+                head = self.summary.copy()
+            head.extend([" " * cols] * (limit - len(head)))
+            if separate:
+                head.append(line(RULE, "─" * cols, cols))
+            self.page = max(1, height - len(head) - 1)
+        elif height >= 5:
             name, color, n = active or ("Connections", TEAL, view.node)
             # The menu explains where a held card can be edited. A neighbor
             # preview uses the same redacted body as the main graph.
