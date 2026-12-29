@@ -108,8 +108,8 @@ class MapTour:
                 "Will it work on a new person?\n\n"
                 "Run /decision D01. Choose Enter → Zoom out to see the map. "
                 "Then Enter → Edit decision → Split by person. Press Enter to preview and again to apply.\n\n"
-                "To start from the report instead, run /decision D52 and choose "
-                "Enter → Edit an input → D01 → Split by person."
+                "To start from the report, run /decision D52 and choose "
+                "Enter → Edit an input. Type D01, press Enter and choose Split by person."
             )
 
         event = next(

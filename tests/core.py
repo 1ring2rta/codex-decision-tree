@@ -1140,6 +1140,28 @@ class TestGraph(unittest.TestCase):
         self.assertIn("1 kept", "".join(view.render(24, 106)))
         self.assertFalse(ui.review_status(1))
 
+    def test_impact_order_survives_resume_without_building_a_navigation_graph(self):
+        board = self.board
+        # Join D04 and D05 at D06, then loop back to D03. D07 is only a link.
+        board.record(
+            dict(decisions=[dict(id=3, revision=1, depends_on=[1, 6], links=[7])])
+        )
+        board.change(board.rows[4], key_override=True)
+        with patch.object(
+            Graph, "__init__", side_effect=AssertionError("Navigation graph")
+        ):
+            before = board.impact(board.rows[1])
+        self.assertEqual([r["id"] for r in before], [1, 3, 4, 5, 6])
+        resumed = Board(board.home, board.thread)
+        self.addCleanup(resumed._reader.close)
+        self.assertEqual(resumed.impact(resumed.rows[1]), before)
+        resumed.change(resumed.rows[5], retired=True)
+        self.assertEqual(
+            [r["id"] for r in resumed.impact(resumed.rows[1])], [1, 3, 4, 6]
+        )
+        with self.assertRaisesRegex(ValueError, "Impact changed"):
+            board.correct(before[0], "Changed", expected=before)
+
     def test_impact_guard_and_resumed_review(self):
         ui = self.ui
         ui.command("")

@@ -1,12 +1,13 @@
 """Read-only impact previews and resumable review receipts."""
 
 from itertools import islice
+from typing import NamedTuple
 
 from graph import Graph, LiveParents, tag
 from components import plain
-from context_pages import RECORD_LIMIT
+from context_pages import RECORD_LIMIT, revision
 from keys import ENTER, ESC, scroll
-from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, prose
+from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, pair, prose, wrap
 
 
 def outcome(old, row):
@@ -36,6 +37,8 @@ def reference_text(row, *, short=False):
 class Page:
     """Scrollable detail with an always-visible action and error line."""
 
+    scope = ""
+
     def __init__(self, title):
         self.title = title
         self.top = self.limit = 0
@@ -54,36 +57,127 @@ class Page:
             rows.extend((style, s) for s in prose(text, cols))
         return rows
 
+    def viewport(self, rows):
+        if hasattr(self, "picker"):
+            self.top = max(0, self.picker.index - self.page // 2)
+        self.limit = max(0, len(rows) - self.page)
+        self.top = min(self.top, self.limit)
+        return rows[self.top : self.top + self.page]
+
     def render(self, ui, height, width):
         pad = "  " if width >= 52 else ""
         cols = max(1, width - 2 * len(pad))
         self.cols = cols
-        rows = self.body(ui, cols)
-        head = [(ACCENT + BOLD, self.title)]
+        head = []
         tail = [(ACCENT, self.footer(ui, cols))]
         if height >= 9:
             head.append((RULE, "─" * cols))
             tail.insert(0, (RULE, "─" * cols))
         if ui.message:
             tail[:0] = [(REVIEW, s) for s in list(prose(ui.message, cols))[:3]]
-        self.page = max(1, height - len(head) - len(tail))
-        if hasattr(self, "picker"):
-            self.top = max(0, self.picker.index - self.page // 2)
-        self.limit = max(0, len(rows) - self.page)
-        self.top = min(self.top, self.limit)
+        self.page = room = max(1, height - 1 - len(head) - len(tail))
+        rows = self.body(ui, cols)
+        visible = self.viewport(rows)
+        heading = self.title
         if self.limit:
-            head[0] = (
-                ACCENT + BOLD,
-                self.title + f"   {self.top+1}–{self.top+self.page}/{len(rows)}",
-            )
-        visible = rows[self.top : self.top + self.page]
-        lines = head + visible + [("", "")] * (self.page - len(visible)) + tail
+            position = f"   {self.top + 1}–{self.top + self.page}/{len(rows)}"
+            if not self.scope or len(heading + position + self.scope) < cols:
+                heading += position
+        head.insert(0, (ACCENT + BOLD, pair(heading, self.scope, cols)))
+        lines = head + visible + [("", "")] * (room - len(visible)) + tail
         return [
             style + fit(pad + text, width) + RESET for style, text in lines[-height:]
         ]
 
 
-class RepairPreview(Page):
+class ChoiceLine(NamedTuple):
+    number: str
+    relation: str
+    title: str
+    decision: str
+
+    def lines(self, cols, room):
+        # Bound the reader height without wrapping off-screen cards. Allow
+        # for one spare cell at each wrap before a wide character.
+        bound = len(self.decision) * (1 if self.decision.isascii() else 2)
+        height = 1 + (bound - 1) // (cols - 1)
+        if height <= room:
+            return height
+        return sum(1 for _ in islice(wrap(self.decision, cols), room + 1))
+
+
+class ReviewPage(Page):
+    """Retain one layout for scrolling. Confirmation checks live inputs."""
+
+    layout = None
+    cursor = None
+
+    def body(self, ui, cols):
+        key = cols, self.page, revision(ui.board)
+        if key == self.layout:
+            return self.wrapped
+        self.scope = ""
+        rows, details = [], {}
+        selected = self.details.get(self.cursor) if self.cursor is not None else None
+        cursor = None
+        self.tray = 0
+        room = min(4, self.page // 5)
+        for style, text in self.content(ui):
+            if isinstance(text, ChoiceLine):
+                height = text.lines(cols, room)
+                if height <= room:
+                    self.tray = max(self.tray, height)
+                    if selected and selected.number == text.number:
+                        cursor = len(rows)
+                    details[len(rows)] = text
+                    rows.append((style, "  " + text.number.ljust(5) + " " + text.title))
+                    continue
+                # Keep unusually long text in the main scrollback.
+                rows.append((BOLD, f"{text.number}   {text.relation}"))
+                text = text.decision
+            rows.extend((style, s) for s in prose(text, cols))
+        self.layout, self.wrapped, self.details = key, rows, details
+        self.cursor = cursor
+        return rows
+
+    def viewport(self, rows):
+        if not self.details:
+            return super().viewport(rows)
+        # Keep the full choice in a fixed area below the list. A longer
+        # choice must not shift the other targets as the cursor moves.
+        self.page -= self.tray + 1
+        if self.cursor is None:
+            self.cursor = min(next(iter(self.details)), self.page - 1)
+            self.top = 0
+        # Keep unchanged rows in place over a slow PTY. Recenter only on
+        # crossing an edge so the next few moves only redraw the selection.
+        if not self.top <= self.cursor < self.top + self.page:
+            self.top = max(0, self.cursor - self.page // 2)
+        visible = super().viewport(rows)
+        visible.extend([("", "")] * (self.page - len(visible)))
+        i = self.cursor - self.top
+        if choice := self.details.get(self.cursor):
+            visible[i] = (ACCENT + BOLD, "› " + visible[i][1][2:])
+            visible.append((DIM, f"── {choice.number} · {choice.relation}"))
+            body = list(prose(choice.decision, self.cols))
+            if len(body) > self.tray:
+                body = wrap(choice.decision, self.cols)
+            visible.extend(("", s) for s in body)
+        else:
+            visible[i] = (BOLD + ACCENT, visible[i][1])
+        return visible
+
+    def move(self, key):
+        if self.cursor is None:
+            return super().move(key)
+        target = scroll(key, self.cursor, self.page)
+        if target is None:
+            return False
+        self.cursor = min(target, len(self.wrapped) - 1)
+        return True
+
+
+class RepairPreview(ReviewPage):
     """Review a directory-specific proposal without changing the working cards."""
 
     def __init__(self, ui, number):
@@ -92,15 +186,6 @@ class RepairPreview(Page):
         self.plan = board.workspace_repair(number, board.rows[number]["revision"])
         self.version = self.basis(ui)
         self.inputs = self.describe()
-        self.wrapped_width = None
-
-    def body(self, ui, cols):
-        # The proposal is frozen until cancelled or confirmed. Scrolling
-        # a wide join only needs to fit the visible rows to the terminal.
-        if cols != self.wrapped_width:
-            self.wrapped = super().body(ui, cols)
-            self.wrapped_width = cols
-        return self.wrapped
 
     def basis(self, ui):
         if ui.composer:
@@ -160,7 +245,13 @@ class RepairPreview(Page):
             self.move(key)
 
 
-class Impact(Page):
+class Impact(ReviewPage):
+    def pin(self, summary):
+        if len(self.title + summary) + 2 > getattr(self, "cols", 0):
+            return False
+        self.scope = summary
+        return True
+
     def __init__(
         self, ui, before, proposed=None, *, back=None, candidate=None, path=None
     ):
@@ -181,7 +272,10 @@ class Impact(Page):
                 else f"Review path to {tag(path.tip)}"
             )
         super().__init__(f"{tag(self.number)}   {title}")
-        self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
+        if getattr(ui, "graph_seq", None) and ui.graph_seq[0] == ui.board.seq:
+            self.graph = ui.graph
+        else:
+            self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
         scope = {row["id"] for row in before}
         self.outside = [n for n in self.graph.timeline if n not in scope]
         self.excluded = [n for n in self.graph.affected(self.number) if n not in scope]
@@ -262,6 +356,17 @@ class Impact(Page):
             yield REVIEW, "Open this review in the original working directory."
             return
         preview = self.proposed is not None
+        affected, elsewhere = self.before[1:], []
+        if preview:
+            own, elsewhere = ui.board.reviews.partition(self.number, affected)
+            if not self.path:
+                affected = own
+        if self.path:
+            by_id = {r["id"]: r for r in affected}
+            affected = [by_id[n] for n in self.path.nodes if n in by_id]
+        count = len(affected)
+        dense = preview and count > 4
+        compact = dense and self.page >= 14 and self.cols >= 48
         if self.path:
             path = self.path
             if path.also:
@@ -269,7 +374,8 @@ class Impact(Page):
             summary = f"{len(path.nodes)} to review"
             if path.outside:
                 summary += f" · {path.outside} left for later"
-            yield REVIEW, summary
+            if not (dense and self.pin(summary)):
+                yield REVIEW, summary
             for target in path.references:
                 yield BOLD, f"{tag(target)}   Read-only"
                 if owner := ui.board.reviews.sources.get(target):
@@ -306,16 +412,20 @@ class Impact(Page):
                         text = reference_text(rows.get(ids[0]))
                         line += "   " + fit(text, space).rstrip()
                     yield "", line
+        elif compact:
+            yield DIM, "Previous   " + self.before[0]["value"]["decision"]
+            yield BOLD, "Proposed   " + self.proposed
         else:
             yield DIM, "Previous"
             yield "", self.before[0]["value"]["decision"]
-        title = "Proposed" if preview else "Current"
-        if not preview and top.get("correction"):
-            title += " · awaiting Main"
-        elif not preview and self.number in ui.board.reviews.at_source:
-            title += " · pending"
-        yield ACCENT, title
-        yield BOLD, self.proposed if preview else top["value"]["decision"]
+        if not compact:
+            title = "Proposed" if preview else "Current"
+            if not preview and top.get("correction"):
+                title += " · awaiting Main"
+            elif not preview and self.number in ui.board.reviews.at_source:
+                title += " · pending"
+            yield ACCENT, title
+            yield BOLD, self.proposed if preview else top["value"]["decision"]
         if pending := self.constraints(ui):
             yield "", ""
             yield REVIEW, f"User constraints to review · {len(pending)}"
@@ -335,23 +445,17 @@ class Impact(Page):
                     yield DIM, ("Eligible   " if choices else "") + self.neighbors(
                         choices
                     )
-        affected, elsewhere = self.before[1:], []
-        if self.path:
-            by_id = {r["id"]: r for r in affected}
-            affected = [by_id[n] for n in self.path.nodes if n in by_id]
-            if preview:
-                _, elsewhere = ui.board.reviews.partition(self.number, self.before[1:])
-        elif preview:
-            affected, elsewhere = ui.board.reviews.partition(self.number, affected)
-        count = len(affected)
         excluded = set(self.excluded)
         others = [] if self.path else [n for n in self.outside if n not in excluded]
         yield "", ""
         summary = f"Downstream review · {count}"
         # Keep both counts above the fold when the list spans many screens.
-        if preview and count > 4 and others:
+        if dense and others:
             summary += f"    Outside this review · {len(others)}"
-        yield REVIEW if count else DIM, summary
+        if dense and not self.path:
+            self.pin(summary)
+        if not self.scope:
+            yield REVIEW if count else DIM, summary
         held = ui.board.workspace_paths.held
         if count > RECORD_LIMIT and held:
             # Keep completed outcomes visible even when their inputs have
@@ -386,16 +490,23 @@ class Impact(Page):
             )
             via = old.get("review_via")
             suffix = f" · via {tag(via)}" if via else ""
-            yield (
-                REVIEW if status == "pending" else BOLD
-            ), f"{tag(n)}   {status}{suffix}"
-            if n in held:
-                yield DIM, "Open in the original working directory"
-            elif status != "superseded":
-                yield "", row["value"]["decision"]
-                if status == "pending" and (lost := ui.board.review_losses.get(n)):
-                    title = "Lost citation" if len(lost) == 1 else "Lost citations"
-                    yield REVIEW, title + "   " + "  ".join(map(tag, lost))
+            heading = f"{tag(n)}   {status}{suffix}"
+            style = REVIEW if status == "pending" else BOLD
+            if n in held or status == "superseded":
+                yield style, heading
+                if n in held:
+                    yield DIM, "Open in the original working directory"
+                continue
+            text = row["value"]["decision"]
+            if compact:
+                title = row["value"].get("title") or text
+                yield "", ChoiceLine(tag(n), status + suffix, title, text)
+            else:
+                yield style, heading
+                yield "", text
+            if status == "pending" and (lost := ui.board.review_losses.get(n)):
+                title = "Lost citation" if len(lost) == 1 else "Lost citations"
+                yield REVIEW, title + "   " + "  ".join(map(tag, lost))
         if self.excluded and preview:
             yield DIM, "Already being edited · " + " ".join(map(tag, self.excluded))
         if elsewhere:
@@ -417,6 +528,8 @@ class Impact(Page):
             for n in ids[:4]:
                 if n in rows and (n in nearby or len(ids) <= 4):
                     yield DIM, f"{tag(n)}   " + reference_text(rows[n], short=True)
+        if self.scope:
+            return
         if preview and self.path:
             scope = "the selected paths" if self.path.also else "this path"
             yield DIM, f"Main will check {scope}. Other affected branches stay pending."

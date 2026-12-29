@@ -124,6 +124,7 @@ class Terminal:
         self.project_mouse = False
         self.child_mouse = set()
         self.project_lines = []
+        self.project_cursor = None
         self.background = bytearray()
         self.unknown_draft = False
         self.history_from_empty = False
@@ -510,7 +511,9 @@ class Terminal:
         )
         self.project_lines = lines
         cursor = self.editor_cursor() or b"\033[?25l"
-        emit(1, prefix + pixels + (diff + RESET).encode() + cursor)
+        if prefix or pixels or diff or cursor != self.project_cursor:
+            self.project_cursor = cursor
+            emit(1, prefix + pixels + (diff + RESET).encode() + cursor)
 
     def close_project(self):
         emit(

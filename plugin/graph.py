@@ -108,7 +108,7 @@ def decision_parents(rows):
     }
 
 
-def affected_by_inputs(rows, scopes):
+def affected_by_inputs(rows, scopes, *, ordered=False):
     """Visit the changed inputs and their live dependents, once per card."""
     if not scopes:
         return ()
@@ -119,7 +119,9 @@ def affected_by_inputs(rows, scopes):
     # starting point without crossing other previously hidden cards.
     for n in scopes:
         parents.setdefault(n, ())
-    return dependency_order(dependents(parents), scopes)
+    return dependency_order(
+        dependents(parents, sorted(parents) if ordered else None), scopes
+    )
 
 
 def result_reviews(rows, lost, history, *, changed=()):

@@ -2315,6 +2315,85 @@ class Input(unittest.IsolatedAsyncioTestCase):
             t.send.assert_not_called()
             self.assertFalse(self.ui.captured)
 
+    async def test_long_input_search_owns_typing_paste_and_the_real_cursor(self):
+        self.open()
+        t, ui = self.term, self.ui
+        ui.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Join \u6570\u636e on key"
+                        if n == 4
+                        else f"Choice {n}",
+                        reason="Why",
+                        impact="Effect",
+                        depends_on=[n - 1] if n > 1 else [],
+                    )
+                    for n in range(1, 12)
+                ]
+            )
+        )
+        ui.composer.use([11])
+        with (
+            patch("terminal.emit"),
+            patch("terminal.termios.tcgetwinsize", return_value=(24, 80)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.focus_graph("/decision D11")
+            t.handle(ENTER)
+            menu = ui.project.menu
+            index = next(
+                i
+                for i, (_, name, _) in enumerate(menu.picker.rows)
+                if name.startswith("Edit an input")
+            )
+            t.handle(str(index + 1))
+            t.draw()
+            self.assertIn(b"Type an ID", t.paint)
+            self.assertEqual(ui.caret, (1, 2))
+            t.keys = "jk"
+            t.consume()
+            t.draw()
+            self.assertIn(b"No matching inputs", t.paint)
+            self.assertNotIn(b"Enter Select", t.paint)
+            t.keys = ENTER + "\x15\033[200~join\n\u6570\u636e\033[201~"
+            t.consume()
+            t.draw()
+            self.assertEqual(ui.caret, (1, 17))
+            self.assertEqual(t.caret, b"\033[2;18H\033[?25h")
+            self.assertEqual(menu.picker.rows.nodes, [4])
+            t.handle(ENTER)
+            t.draw()
+            self.assertEqual((ui.target, ui.edit_tip), (4, 11))
+            self.assertEqual(ui.composer.work, (11,))
+            t.handle(ESC)
+            t.draw()
+            self.assertFalse(t.caret)
+            resize.assert_called_once_with(10, (12, 80))
+            t.send.assert_not_called()
+
+    async def test_fullscreen_skips_an_unchanged_frame_but_moves_the_caret(self):
+        self.fixture()
+        t, ui = self.term, self.ui
+        self.focus_graph()
+        ui.project.act("edit")
+        t.handle("Draft")
+        with patch("terminal.emit") as emit:
+            t.draw_project(20, 76)
+            previous = t.editor_cursor()
+            self.assertTrue(previous)
+            emit.reset_mock()
+            t.draw_project(20, 76)
+            emit.assert_not_called()
+            t.handle(LEFT)
+            t.draw_project(20, 76)
+            self.assertNotEqual(previous, t.editor_cursor())
+            self.assertTrue(emit.call_args.args[1].endswith(t.editor_cursor()))
+            self.assertNotIn(b"Draft", emit.call_args.args[1])
+        t.send.assert_not_called()
+
     async def test_inline_editor_restores_the_real_cursor_around_native_output(self):
         self.fixture()
         t, ui = self.term, self.ui

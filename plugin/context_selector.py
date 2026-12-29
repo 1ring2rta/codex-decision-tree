@@ -532,43 +532,52 @@ def review_prerequisites(parents: Mapping[Ref, Sequence[Ref]], affected: Iterabl
 
 def dependency_groups(nodes, parents, children):
     """Strongly connected components in topological order, including isolated choices."""
-    # Condense feedback loops with two iterative DFS passes (Kosaraju).
-    visited, finished = set(), []
+    # The first pass of Kosaraju already gives the full order when no edge
+    # returns to an unfinished ancestor. Keep just node IDs on the stack.
+    done, finished = {}, []
+    cyclic = False
     for start in nodes:
-        if start in visited:
+        if start in done:
             continue
-        stack = [(start, False)]
+        stack = [start]
         while stack:
-            node, leaving = stack.pop()
-            if leaving:
-                finished.append(node)
-            elif node not in visited:
-                visited.add(node)
-                stack.append((node, True))
-                for child in children.get(node, ()):
-                    if child not in visited:
-                        stack.append((child, False))
+            node = stack[-1]
+            if node in done:
+                stack.pop()
+                if not done[node]:
+                    done[node] = True
+                    finished.append(node)
+                continue
+            done[node] = False
+            for child in children.get(node, ()):
+                if child not in done:
+                    stack.append(child)
+                elif not done[child]:
+                    cyclic = True
+    if not cyclic:
+        return tuple((n,) for n in reversed(finished))
+
     components = []
     while finished:
         start = finished.pop()
-        if start not in visited:
+        if start not in done:
             continue
         component = []
         pending = [start]
         while pending:
             n = pending.pop()
-            if n in visited:
-                visited.remove(n)
+            if done.pop(n, False):
                 component.append(n)
                 pending.extend(parents[n])
-        components.append(component)
-    return components
+        components.append(tuple(component))
+    return tuple(components)
 
 
-def dependents(parents):
+def dependents(parents, nodes=None):
     """Index reverse edges once for all paths in the same selection."""
-    children = {n: [] for n in parents}
-    for child, inputs in parents.items():
+    children = {n: [] for n in (parents if nodes is None else nodes)}
+    edges = parents.items() if nodes is None else ((n, parents[n]) for n in children)
+    for child, inputs in edges:
         for parent in inputs:
             if parent in children:
                 children[parent].append(child)
@@ -609,13 +618,17 @@ def review_paths(children, roots, *, reconnected=(), current=None):
 
 def dependency_schedule(parents, order):
     """A prerequisite-first execution order, with each feedback loop in one group."""
+    # The reverse pass visits only nodes reached in this selection. Keep
+    # the original inputs and rank members only if a group needs ordering.
+    order = tuple(order)
+    children = dependents(parents, order)
+    groups = dependency_groups(reversed(children), parents, children)
+    if len(groups) == len(children):
+        return groups
     rank = {n: i for i, n in enumerate(order)}
-    # Restrict the forward walk to the selected nodes. The reverse pass
-    # only visits members of that walk, so it can use the original inputs.
-    edges = {n: parents[n] for n in rank}
     return tuple(
-        tuple(group) if len(group) == 1 else tuple(sorted(group, key=rank.__getitem__))
-        for group in dependency_groups(reversed(rank), edges, dependents(edges))
+        group if len(group) == 1 else tuple(sorted(group, key=rank.__getitem__))
+        for group in groups
     )
 
 

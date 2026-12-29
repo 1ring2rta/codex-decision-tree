@@ -40,7 +40,6 @@ from patch_paths import PathIndex
 from record_pages import RecordPages, preview_repair
 from workspaces import WorkspacePaths
 from graph import (
-    Graph,
     LiveParents,
     affected_by_inputs,
     chat_reviews,
@@ -1688,8 +1687,11 @@ class Board:
         source = self.check(row["id"], row["revision"])
         if source.get("retired"):
             raise ValueError("Decision retired")
-        graph = Graph(self.rows, reviews=self.reviews)
-        affected = dict.fromkeys(graph.affected(source["id"]))
+        # A review needs only causal edges. After resume, SQLite returns
+        # the most recently edited cards last. Keep the map's ID tie-break.
+        affected = dict.fromkeys(
+            affected_by_inputs(self.rows, (source["id"],), ordered=True)
+        )
         affected.update(dict.fromkeys(self.reviews.pending(source["id"])))
         affected.pop(source["id"], None)
         return [source] + [

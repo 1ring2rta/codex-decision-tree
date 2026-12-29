@@ -82,6 +82,30 @@ class SelectionPolicy(unittest.TestCase):
             (("base",), ("left",), ("tip",)),
         )
 
+    def test_schedule_reads_a_shared_dag_once_and_keeps_feedback_order(self):
+        class Inputs(dict):
+            def __getitem__(self, n):
+                if n in seen:
+                    raise AssertionError("Repeated the forward walk")
+                seen.add(n)
+                return super().__getitem__(n)
+
+        seen = set()
+        parents = Inputs(
+            root=(),
+            left=("root",),
+            right=("root",),
+            tip=("root", "left", "right"),
+            outside=("tip",),
+        )
+        order = ("tip", "left", "right", "root")
+        schedule = dependency_schedule(parents, iter(order))
+        self.assertEqual(seen, set(order))
+        self.assertEqual(schedule, (("root",), ("left",), ("right",), ("tip",)))
+        # Closing the join includes both paths in a single feedback group.
+        cycle = dict(parents, root=("tip",))
+        self.assertEqual(dependency_schedule(cycle, order), (order,))
+
     def test_shared_inputs_exclude_selected_results_and_ignore_missing_roots(self):
         parents = {
             "split": (),

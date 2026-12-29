@@ -11,8 +11,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 from bridge import Bridge
-from keys import END, HOME, UP
-from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, width
+from keys import END, HOME, PGDN, PGUP, UP
+from panel import Panel, LEFT, RIGHT, DOWN, ESC, ENTER, cell_width
 
 ANSI = re.compile(r"\x1b\[[\d;]*m")
 
@@ -34,7 +34,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual(len(lines), rows)
         plain = [ANSI.sub("", s) for s in lines]
         for s in plain:
-            self.assertEqual(sum(map(width, s)), cols, s)
+            self.assertEqual(cell_width(s), cols, s)
         return "\n".join(plain)
 
     def fork(self):
@@ -317,7 +317,7 @@ class WorkspaceLayout(unittest.TestCase):
     def point(self, title, rows=18, cols=125):
         for y, line in enumerate(self.screen(rows, cols).splitlines()):
             if title in line:
-                return sum(map(width, line[: line.index(title)])), y
+                return cell_width(line[: line.index(title)]), y
         self.fail(f"Missing {title}")
 
     def test_click_through_connections_and_submenus_without_changing_work(self):
@@ -537,9 +537,9 @@ class WorkspaceLayout(unittest.TestCase):
         ui.key(ENTER)
         self.choose_action("Edit an input")
         ui.key(END)
-        x, y = self.point("12. D12", 12, 79)
+        x, y = self.point("D03  Input 3", 12, 79)
         v.mouse(0, x, y, False)
-        self.assertEqual(ui.editing["id"], 12)
+        self.assertEqual(ui.editing["id"], 3)
         ui.key(ESC)
         ui.key(ENTER)
         x, y = self.point("Edit decision")
@@ -548,6 +548,113 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertFalse(ui.editing)
         self.assertFalse(v.menu)
         self.assertIn("changed", ui.message)
+
+    def test_nine_input_shortcuts_give_way_to_id_search_at_ten(self):
+        b, v, ui = self.board, self.view, self.ui
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=f"Stage {n}",
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[n - 1] if n > 1 else [],
+                    )
+                    for n in range(1, 12)
+                ]
+            )
+        )
+        ui.command("D10")
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        self.assertIn("9. D09", self.screen(18, 66))
+        ui.key("9")
+        self.assertEqual(ui.target, 9)
+        ui.key(ESC)
+        v.select(11)
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        ui.key("1")
+        self.assertFalse(ui.editing)
+        self.assertEqual(v.menu.picker.rows.nodes, [1, 10])
+        ui.key("0")
+        self.assertIn("› D10", self.screen(9, 66))
+        ui.key(ENTER)
+        self.assertEqual((ui.target, ui.edit_tip), (10, 11))
+
+    def test_filter_only_editable_inputs_and_keep_selected_results(self):
+        b, v, ui = self.board, self.view, self.ui
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision=(
+                            "Make D05 the final stage."
+                            if n == 7
+                            else f"Use fixed labels for step {n}."
+                            if n in (2, 11, 18)
+                            else f"Step {n}"
+                        ),
+                        title="\u89c4\u5219" if n in (2, 18) else f"Card {n}",
+                        key=n == 1,
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[n - 1] if 1 < n < 17 else [15] if n == 17 else [],
+                        links=[18] if n == 16 else [],
+                    )
+                    for n in range(1, 19)
+                ]
+            )
+        )
+        ui.command("D16+D17")
+        initial = v.prompt_selection(), self.composer.work, b.seq
+
+        def inputs():
+            ui.key(ENTER)
+            self.choose_action("Edit a shared input")
+            self.assertIn("Type an ID", self.screen(12, 79))
+            self.assertEqual(v.menu.picker.rows.nodes[:2], [15, 1])
+
+        inputs()
+        for key in "d05":
+            ui.key(key)
+        self.assertEqual(v.menu.picker.rows.nodes, [5])
+        self.assertNotIn("text", v.menu.picker.__dict__)
+        ui.key("7")
+        for key in (ENTER, DOWN, UP, HOME, END):
+            ui.key(key)
+            self.assertIn("No matching inputs", self.screen(10, 79))
+            self.assertFalse(ui.editing)
+        ui.key("\x7f")
+        ui.key(ENTER)
+        self.assertEqual((ui.target, ui.edit_tip, ui.edit_also), (5, 16, (17,)))
+        ui.key(ESC)
+        inputs()
+        ui.key("FiXed LAB")
+        self.assertEqual(v.menu.picker.rows.nodes, [11, 2])
+        ui.key("\x15")
+        ui.key("\u89c4\u5219")
+        self.assertEqual(v.menu.picker.rows.nodes, [2])
+        for h, w in ((6, 22), (12, 79), (8, 32), (22, 134)):
+            self.assertIn("D02", self.screen(h, w))
+        v.mouse(0, *self.point("D02  "), False)
+        self.assertEqual((ui.target, ui.edit_tip, ui.edit_also), (2, 16, (17,)))
+        ui.key(ESC)
+        inputs()
+        for key in "12":
+            ui.key(key)
+        self.assertEqual(v.menu.picker.rows.nodes, [12])
+        ui.key(ESC)
+        self.choose_action("Edit a shared input")
+        self.assertEqual(len(v.menu.picker.rows), 15)
+        self.assertEqual(initial, (v.prompt_selection(), self.composer.work, b.seq))
+        ui.key("Step 8")
+        b.change(b.rows[8], key_override=True)
+        self.assertNotIn("Step 8", self.screen(12, 79))
+        self.assertFalse(v.menu)
+        self.assertFalse(ui.editing)
+        self.assertIn("changed", ui.message)
+        self.assertFalse(ui.bridge.writer)
 
     def test_card_click_previews_and_working_returns_to_the_latest_fork(self):
         self.fork()
@@ -727,7 +834,7 @@ class WorkspaceLayout(unittest.TestCase):
             lines = self.screen(rows, cols).splitlines()
             y = next(i for i, row in enumerate(lines) if part in row)
             x = lines[y].rindex(f"D{target:02}")
-            v.mouse(0, sum(map(width, lines[y][:x])) + 2, y, False)
+            v.mouse(0, cell_width(lines[y][:x]) + 2, y, False)
             self.assertEqual(v.prompt_selection(), (target,), (part, lines[y]))
             self.assertTrue(ui.focus)
         self.assertEqual(c.work, (3, 4))
@@ -755,7 +862,7 @@ class WorkspaceLayout(unittest.TestCase):
         rows, cols = 30, 168
         text = self.screen(rows, cols)
         row = next(s for s in text.splitlines() if "● D06" in s)
-        x = sum(map(width, row[: row.rindex("D04.json")]))
+        x = cell_width(row[: row.rindex("D04.json")])
         v.mouse(0, x, text.splitlines().index(row), False)
         self.assertEqual(v.prompt_selection(), (6,))
         v.mouse(0, *self.point("D05 and", rows, cols), False)
@@ -765,7 +872,7 @@ class WorkspaceLayout(unittest.TestCase):
             s for s in self.screen(rows, cols).splitlines() if "Derived from" in s
         )
         y = self.point("Derived from", rows, cols)[1]
-        x = sum(map(width, line[: line.rindex("D04")]))
+        x = cell_width(line[: line.rindex("D04")])
         v.mouse(0, x + 1, y, False)
         self.assertEqual(v.prompt_selection(), (4,))
         self.assertTrue(v.canvas.overview)
@@ -860,6 +967,98 @@ class WorkspaceLayout(unittest.TestCase):
         self.choose_action("Edit decision")
         self.assertIsNone(ui.edit_tip)
         self.assertEqual(ui.target, 3)
+
+    def test_long_review_has_a_fixed_reader_and_one_immutable_submission_scope(self):
+        b, ui, v = self.board, self.ui, self.view
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        title=f"Choice {n}",
+                        reason="Why",
+                        impact="Result",
+                        decision=(
+                            "Keep the same holdout across all runs. " * 4
+                            if n == 3
+                            else "\u6570\u636e" * 112 + " complete."
+                            if n == 6
+                            else f"Retain baseline {n}."
+                        ),
+                        depends_on=[n - 1]
+                        if n > 1 and n < 24
+                        else [1]
+                        if n == 24
+                        else [],
+                    )
+                    for n in range(1, 25)
+                ]
+            )
+        )
+        self.composer.use((24,))
+        ui.command("D23")
+        ui.key(ENTER)
+        self.choose_action("Edit an input")
+        ui.key("1")
+        ui.key(ENTER)
+        self.assertEqual((ui.target, ui.edit_tip), (1, 23))
+        ui.key("Switch to a group holdout.")
+        ui.key(ENTER)
+        dialog = ui.dialog
+        path = dialog.path
+        self.assertEqual(path.nodes, tuple(range(23, 1, -1)))
+        self.assertEqual(path.outside, 1)
+        seq, work, selection = b.seq, self.composer.work, v.prompt_selection()
+
+        def frame(height=22, cols=90):
+            lines = [ANSI.sub("", s) for s in v.render(height, cols)]
+            self.assertEqual(len(lines), height)
+            self.assertTrue(all(cell_width(line) == cols for line in lines))
+            self.assertIn("Enter Apply", lines[-1])
+            self.assertNotIn("baseline 24", "".join(lines))
+            return lines
+
+        lines = frame()
+        self.assertIn("22 to review · 1 left for later", lines[0])
+        self.assertIn("› D23", "".join(lines))
+        reader = next(i for i, s in enumerate(lines) if "D23 · indirect" in s) + 1
+        self.assertIn("Retain baseline 23.", lines[reader])
+        with patch.object(dialog, "content", side_effect=AssertionError("new layout")):
+            ui.key(DOWN)
+            moved = frame()
+            self.assertIn("Retain baseline 22.", moved[reader])
+            self.assertIn("› D22", "".join(moved))
+            for i, line in enumerate(lines):
+                if "Choice " in line:
+                    self.assertEqual(
+                        line.partition("Choice ")[2], moved[i].partition("Choice ")[2]
+                    )
+            seen = []
+            for _ in range(45):
+                seen.append("".join("".join(frame()).split()))
+                ui.key(DOWN)
+            self.assertTrue(any("\u6570\u636e" * 112 + "complete." in s for s in seen))
+            self.assertTrue(any("Retainbaseline2." in s for s in seen))
+            self.assertTrue(
+                any("Keepthesameholdoutacrossallruns." * 4 in s for s in seen)
+            )
+            self.assertIn("22 to review · 1 left for later", frame()[0])
+        for h, w in ((24, 80), (38, 144), (20, 71)):
+            self.assertIn("› D02", "".join(frame(h, w)))
+        for h, w in ((10, 44), (15, 75), (21, 49), (35, 147)):
+            for key in (HOME, PGDN, END, UP, PGUP):
+                ui.key(key)
+                frame(h, w)
+        self.assertEqual(
+            (b.seq, self.composer.work, v.prompt_selection()), (seq, work, selection)
+        )
+        with patch.object(ui, "send_edit") as send:
+            ui.key(ENTER)
+            send.assert_called_once_with(
+                dialog.before, "Switch to a group holdout.", path=path
+            )
+        ui.key(ESC)
+        self.assertEqual(ui.text, "Switch to a group holdout.")
+        self.assertFalse(ui.bridge.writer)
 
     def test_more_offers_only_distinct_possible_selection_changes(self):
         self.fork()

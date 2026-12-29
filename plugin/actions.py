@@ -1,5 +1,6 @@
 """Contextual project actions. Menu choices and shortcuts share one dispatcher."""
 
+from copy import copy
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import chain, islice
@@ -255,7 +256,7 @@ class InputTarget:
 
 
 class InputOptions:
-    """Show key decisions first. Leave the cursor and saved work at their cards."""
+    """Keep the cursor on the result while choosing a prerequisite to edit."""
 
     @classmethod
     def action(cls, view, *, also=()):
@@ -291,10 +292,23 @@ class InputOptions:
 
     @cached_property
     def nodes(self):
-        return sorted(self.inputs, key=lambda n: (n not in self.keys, n))
+        nodes = list(self.inputs)
+        if len(nodes) <= 9:
+            return sorted(nodes, key=lambda n: (n not in self.keys, n))
+        # On longer paths, start with the inputs visible in Connections.
+        # A shared input has to be direct for every selected result.
+        direct = set(self.rows[self.tip]["value"].get("depends_on", ()))
+        for n in self.also:
+            direct.intersection_update(self.rows[n]["value"].get("depends_on", ()))
+        nodes.sort(key=lambda n: 0 if n in direct else 1 if n in self.keys else 2)
+        return nodes
 
     def __len__(self):
         return len(self.nodes)
+
+    def search_text(self, node):
+        value = self.rows[node]["value"]
+        return " ".join((value.get("title", ""), value["decision"])).casefold()
 
     def __getitem__(self, index):
         node = self.nodes[index]
@@ -304,6 +318,61 @@ class InputOptions:
         star = "★ " if is_key(row) else ""
         action = InputTarget(node, self.tip, self.version, self.also)
         return action, f"{label(node)}  {star}{title}", text
+
+
+class InputSearch(Picker):
+    """Like a searchable Codex list, reserve printable keys for the filter."""
+
+    def __init__(self, options):
+        self.nodes = options.nodes
+        # A filter lives only in this visit to the submenu.
+        super().__init__(copy(options))
+        self.query = ""
+
+    @cached_property
+    def text(self):
+        # Materialize only on a word search, never for an address or a scroll.
+        return {n: self.rows.search_text(n) for n in self.nodes}
+
+    def match(self):
+        q = self.query.strip().casefold()
+        if not q or q == "d":
+            return self.nodes
+        digits = q.removeprefix("d")
+        if digits.isascii() and digits.isdigit():
+            exact = int(digits)
+            prefix = "D" + digits
+            hits = [n for n in self.nodes if label(n).startswith(prefix) and n != exact]
+            if exact in self.nodes:
+                hits.insert(0, exact)
+            return hits
+        return [n for n, text in self.text.items() if q in text]
+
+    def field(self, cols):
+        # Keep the typing position visible, including with a wide IME.
+        if not self.query:
+            return "Type an ID or text to filter", 0
+        prefix = "Find  " if cols >= 24 else ""
+        query = self.query
+        room = max(1, cols - len(prefix) - 1)
+        if cell_width(query) > room:
+            query = fit(query[::-1], room)[::-1]
+        text = prefix + query
+        return text, cell_width(text)
+
+    def choose(self, key):
+        if key in ("\x7f", "\x08"):
+            self.query = self.query[:-1]
+        elif key == "\x15":
+            self.query = ""
+        elif isinstance(key, str) and key and key.isprintable():
+            self.query = (self.query + key)[:240]
+        elif self.rows or key in (ESC, "\x03"):
+            return super().choose(key)
+        else:
+            return
+        self.index = 0
+        self.rows.nodes = self.match()
 
 
 @dataclass(frozen=True)
@@ -391,6 +460,10 @@ def jumps(view):
 
 
 class Actions:
+    def inputs_changed(self, board):
+        rows = self.picker.rows
+        return isinstance(rows, InputOptions) and rows.version != revision(board)
+
     def __init__(self, view):
         node = view.node
         enabled = view.board.enabled
@@ -717,7 +790,12 @@ class Actions:
                     command.prepare(view)
                 if command is self.explore and not view.single_card:
                     command = [*command, *jumps(view)]
-                self.title, self.picker = name, Picker(command)
+                self.title = name
+                self.picker = (
+                    InputSearch(command)
+                    if isinstance(command, InputOptions) and len(command) > 9
+                    else Picker(command)
+                )
             elif key == ENTER or (
                 not isinstance(command, RemoveLink)
                 and command not in {"enable", "accept", "mark", "auto"}
@@ -740,19 +818,29 @@ class Actions:
             self.controls.append((y + len(lines), left, right, key))
 
         size = len(self.picker.rows)
+        search = isinstance(self.picker, InputSearch)
+        self.caret = None
         if height >= 3:
             title = "‹ " + self.title if self.parent else self.title + "   Actions"
             if self.parent:
                 target(title, ESC)
                 if not isinstance(self.picker.rows, (BranchOptions, InputOptions)):
                     title += "   " + label(self.neighbors.node)
-            if size > height - 1:
+            if size > 1 and (search or size > height - 1):
                 title = pair(title, f"{self.picker.index + 1}/{size}", cols)
-            elif self.parent:
+            elif self.parent and not search:
                 title = pair(title, work, cols)
             elif not self.parent and not self.neighbors and height < size + 5:
                 title += "   " + " ".join(self.text[:width].split())
             line(TEAL + BOLD, title)
+        if search and height > len(lines) + 1:
+            text, column = self.picker.field(cols)
+            self.caret = (y + len(lines), x + pad + min(cols - 1, column))
+            line(TEAL if self.picker.query else TEXT, text)
+        if not size:
+            if height > len(lines):
+                line(TEXT, "No matching inputs")
+            return lines + [" " * width] * (height - len(lines))
         if height >= size + 5 and not self.neighbors and not self.parent:
             for s in excerpt(preview(self.text, cols), cols, 2):
                 line(TEXT, s)
@@ -768,7 +856,7 @@ class Actions:
             # A short split can show the action's effect without a divider.
             hint_rows = 1
             room -= 1
-        spaced = room >= 2 * size - 1
+        spaced = not search and room >= 2 * size - 1
         count = min(size, room)
         first = self.picker.first(count)
         for i, (active, prefix, (action, name, _)) in enumerate(
@@ -776,6 +864,8 @@ class Actions:
         ):
             if spaced and i:
                 line("", "")
+            if search:
+                prefix = "› " if active else "  "
             caption = prefix + name + (" ›" if isinstance(action, SUBMENUS) else "")
             target(caption, first + i)
             if not focused and active:
@@ -784,7 +874,9 @@ class Actions:
         if hint_rows and focused:
             if len(lines) + hint_rows < height:
                 lines.append(" " * width)
-            note = self.picker.rows[self.picker.index][2]
+            _, name, note = self.picker.rows[self.picker.index]
+            if search and name.endswith(note) and cell_width(name) + 2 <= cols:
+                note = ""
             for s in excerpt(list(prose(note, cols)), cols, hint_rows):
                 line(TEAL, s)
         return lines + [" " * width] * (height - len(lines))

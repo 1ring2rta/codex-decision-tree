@@ -31,7 +31,7 @@ Click a row or type its number. When the footer says **Enter Confirm**, press En
 - **Work from here** sets the working position before you type, including for a native goal when supported. The working position follows new decisions automatically. Browsing leaves it alone.
 - **More actions → Ask once** saves a question and reply under the card without changing the working position.
 - **Edit decision** lets you change course. If Main already identified concrete alternatives, choose a draft or **Other** to write your own. Otherwise the editor opens directly.
-- **Edit an input** starts from a result. With one editable prerequisite, the action names it and opens the draft directly.
+- **Edit an input** changes an earlier choice from a result. In a long list, type an ID or a few words to find it.
 - **More actions → Explore alternatives** compares drafts locally. Open a trial when you want a separate Codex session and Git worktree.
 - **Accept locally** moves the decision to **Processed** without sending a message or authorizing work.
 
@@ -280,7 +280,11 @@ After you [return to native mode](context-selector.md#switching-between-portable
 
 ### Edit and review
 
-Select the result and press **Enter**. If only one prerequisite can change, **Edit input D01** opens that card directly. Otherwise **Edit an input** lists the choices with key decisions first. Write the change and press **Enter** to preview the path. **Esc** returns to the draft. A second **Enter** sends the correction and the path together.
+Select a result and press **Enter**. If only one prerequisite can change, **Edit input D01** opens the draft. With two to nine choices, **Edit an input** puts key decisions first. Press the number beside a choice to open it.
+
+Longer lists start with direct inputs, followed by key decisions and then the remaining inputs in order of distance. Type `D01`, `01` or words from the title or decision. Click a match or press **Enter**. In a shared list, a direct input must feed every selected result directly.
+
+Write the change and press **Enter** to preview the path. On a long list, use **↑↓** to read each decision below the list. Longer text scrolls in place. **Esc** returns to your draft. **Enter** sends the edit and the entire previewed path, wherever the cursor is.
 
 The change applies to the shared decision. All affected branches are flagged, including those outside the preview. For this turn, Main can resolve only the correction and the listed checks. If another edit already owns the result, it stays read-only. Your saved working position stays put. To check every affected branch together, choose **Edit decision** directly on the earlier card.
 
@@ -290,7 +294,7 @@ To choose a different pair, type `/decision D52+D42` or use **More actions → S
 
 Already made the change? Choose **Review selected paths**. If several edits affect all the selected results, choose one. A result you already checked stays visible as a reference. Other pending branches keep their place in the original review. A selection can contain up to eight cards. The shared review actions appear only for decisions with a common input or review.
 
-Try this in a fresh `bin/codex-decision-tree --demo map` session. Run `/decision D52+D42` and choose **Edit a shared input → D01 → Split by person**. Press **Enter** to preview 12 checks and **Enter** again to apply. The two reports share D41. The demo leaves 97 other decisions pending.
+In a fresh `bin/codex-decision-tree --demo map` session, run `/decision D52+D42` and choose **Edit a shared input**. Type `validation split`, press **Enter** and choose **Split by person**. Press **Enter** to preview 12 checks and again to apply. The two reports share D41. The demo leaves 97 other decisions pending.
 
 In the [four-card demo](workspace.svg), editing D01 highlights D02 and D03 for review. **Review impact** shows the previous and proposed choices, direct and indirect dependents, and cards outside this review. The adapter follows only explicit dependencies, counts each downstream choice once and skips the starting node even in a loop. Pending corrections keep their own review. **Esc** returns to the draft. **Enter → Apply & continue** checks the revisions again and sends the edit to Main.
 

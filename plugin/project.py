@@ -120,6 +120,9 @@ class Project:
         if self.neighbors and self.neighbors.version != self.panel.graph_seq:
             self.menu = None
             self.panel.message = "Connections changed. Open the card again."
+        if self.menu and self.menu.inputs_changed(self.board):
+            self.menu = None
+            self.panel.message = "Inputs changed. Open the card again."
         if self.panel.graph_native and self.panel.composer:
             work = self.panel.composer.valid(self.panel.composer.work)
             if work != self.following and not self.modal and not self.panel.focus:
@@ -415,11 +418,11 @@ class Project:
 
     def navigation(self, hint, height, width, *, enter=None):
         """Only register visible navigation labels. A confirmation still needs Enter."""
-        for label, key in (("Esc", ESC), ("Enter", enter)):
+        for caption, key in (("Esc", ESC), ("Enter", enter)):
             if key is None:
                 continue
-            start = hint.find(label)
-            if start >= 0 and start + len(label) <= width:
+            start = hint.find(caption)
+            if start >= 0 and start + len(caption) <= width:
                 name = hint[start:].partition("  ")[0]
                 self.controls.append(
                     (height - 1, start, min(start + len(name), width), key)
@@ -1159,7 +1162,10 @@ class Project:
             if height >= 6 and not self.menu.parent:
                 body.append(cell(ACCENT, pair("  Project graph", work, width), width))
             body += self.menu.render(room - len(body), width, y=len(body), work=work)
+            ui.caret = self.menu.caret
             hint = self.hints(width, "↑↓ Choose", verb, "Back")
+            if not self.menu.picker.rows:
+                hint, enter = "  Esc Back", None
         if not ui.message:
             self.navigation(hint, height, width, enter=enter)
         footer = (
