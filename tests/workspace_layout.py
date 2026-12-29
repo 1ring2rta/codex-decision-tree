@@ -2328,7 +2328,7 @@ class WorkspaceLayout(unittest.TestCase):
             self.screen(7, 80)
             self.view.act("pick")
             self.view.select(3)
-            self.assertIn("Selected", self.screen(8, 80))
+            self.assertIn("Preview   D03 + D02", self.screen(8, 80))
             history.assert_not_called()
             plan.assert_not_called()
             self.assertIn("Preview", self.screen(13, 80))
@@ -2525,7 +2525,10 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertTrue(v.inspect)
         ui.key(ESC)
         self.assertEqual(v.prompt_selection(), (3, 2))
-        self.assertNotIn("Preview", self.screen(8, 79))
+        v.mouse(0, *self.point("Preview", 8, 79), False)
+        self.assertTrue(v.inspect)
+        ui.key(ESC)
+        self.assertNotIn("Preview", self.screen(7, 79))
         self.assertFalse(any(hit[-1] == "details" for hit in v.controls))
 
     def test_context_click_lands_on_the_list_in_a_stacked_inspector(self):
@@ -2659,6 +2662,82 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertEqual((v.prompt_selection(), c.work, b.seq), before)
         self.assertFalse(ui.bridge.writer)
 
+    def test_review_the_displayed_row_for_only_the_results_that_use_it(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        b.correct(b.rows[1], "Split by site.")
+        ui.command("D05+D04+D03")
+        before = v.prompt_selection(), c.work, b.seq
+        v.act("details")
+        for width in (79, 125):
+            v.mouse(0, *self.point("↳ D02", 18, width), False)
+            selected = self.screen(18, width)
+            self.assertIn("For D04 + D03", selected)
+            self.assertIn("Enter Review D01", selected)
+            v.mouse(0, *self.point("Enter Review D01", 18, width), False)
+            self.assertEqual(ui.dialog.path.targets, (4, 3))
+            self.assertEqual(ui.dialog.path.nodes, (4, 3, 2, 1))
+            self.assertNotIn("D05", "".join(v.render(18, width)))
+            self.assertFalse(ui.bridge.writer)
+            ui.key(ESC)
+            self.assertEqual(self.screen(18, width), selected)
+            # The same edit reaches both reports, but this row reaches just one.
+            ui.key(UP)
+            ui.key(ENTER)
+            self.assertEqual(ui.dialog.path.targets, (3,))
+            self.assertEqual(ui.dialog.path.nodes, (3, 2, 1))
+            self.assertEqual(ui.dialog.path.outside, 1)
+            ui.key(ESC)
+        self.assertEqual((v.prompt_selection(), c.work, b.seq), before)
+        with patch.object(ui.bridge, "review") as send:
+            ui.key(ENTER)
+            path = ui.dialog.path
+            send.assert_not_called()
+            ui.key(ENTER)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.kwargs["path"], path)
+            self.assertEqual([r["id"] for r in send.call_args.args[1]], [3, 2, 1])
+
+    def test_a_review_and_a_join_share_two_rows_above_chat(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        b.correct(b.rows[1], "Split by site.")
+        for name, group in [("Preview", "D04+D03"), ("Context", "D03+D04")]:
+            ui.command(group)
+            with patch.object(c, "plan", side_effect=AssertionError("hidden request")):
+                frame = self.screen(12, 79)
+                self.assertIn("Review from D01", frame)
+                self.assertIn(name + "   " + group.replace("+", " + "), frame)
+                v.mouse(0, *self.point(name, 12, 79), False)
+                self.assertTrue(v.inspect)
+            self.assertIn("Enter Review D01", self.screen(12, 79))
+            ui.key(ESC)
+            self.assertEqual(self.screen(12, 79), frame)
+
+    def test_review_from_details_rechecks_the_full_selection_and_origin(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        b.correct(b.rows[1], "Split by site.")
+        c.use((5, 3))
+        self.screen(12, 79)
+        ui.command("")
+        v.act("details")
+        v.mouse(0, *self.point("↳ D02"), False)
+        ui.key(ENTER)
+        self.assertEqual(ui.dialog.path.targets, (3,))
+        other = type(c)(b)
+        other.use((3, 4))
+        with patch.object(ui.bridge, "review") as send:
+            ui.key(ENTER)
+            self.assertIn("Working selection changed", ui.message)
+            other.use((5, 3))
+            b.record(dict(decisions=[dict(id=2, revision=2, review="keep")]))
+            ui.key(ENTER)
+            self.assertIn("Inputs changed", ui.message)
+            send.assert_not_called()
+        ui.key(ESC)
+        self.assertIn("Enter Edit D02", self.screen(18, 125))
+
     def test_detail_draft_rechecks_the_whole_saved_group_at_every_step(self):
         self.fork()
         ui, v, b, c = self.ui, self.view, self.board, self.composer
@@ -2790,6 +2869,10 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("↳ D10  Review", frame)
         self.assertNotIn("D10", v.inspection.targets)
         self.assertNotIn("ID only · budget", frame)
+        v.mouse(0, *self.point("↳ D10", 25, 147), False)
+        self.assertNotIn("Enter", self.screen(25, 147).splitlines()[-1])
+        self.ui.key(ENTER)
+        self.assertFalse(v.menu or self.ui.dialog or self.ui.editing)
 
     def test_details_reuse_the_split_and_scroll_both_columns_to_the_end(self):
         self.long_path()

@@ -658,6 +658,12 @@ class Board:
             for n in targets
         )
 
+    def reviewable_source(self, source):
+        row = self.selection_rows[source]
+        return not (
+            row.get("merge_repo") or row.get("merge_roots") or row.get("result_hold")
+        )
+
     def path_reviews(self, tip, *, also=(), include_full=False):
         """Offer one review per shared edit, keeping its other branches pending."""
         targets = (tip, *also)
@@ -676,13 +682,7 @@ class Board:
                 owners.pop(n, None)
         groups = pending_by_edit(LiveParents(self.rows), tip, owners, also=also)
         for source in tuple(groups):
-            edit = self.selection_rows[source]
-            if (
-                source in targets
-                or edit.get("merge_repo")
-                or edit.get("merge_roots")
-                or edit.get("result_hold")
-            ):
+            if source in targets or not self.reviewable_source(source):
                 del groups[source]
         counts = Counter(owners.values())
         for source, distances in groups.items():
@@ -1751,6 +1751,31 @@ class Board:
             return opening_change(
                 db, self.cutoff, self.rows[number], self.files.workspace
             )
+
+    def path_before(self, path):
+        """Read only this path, even if the original edit touched the whole graph."""
+        if self._reader is None:
+            self.refresh()
+        self.check_review(self.rows, (path.source, path.receipt))
+        inherited = self.reviews.inherited.get(path.source, {})
+        with self._read_lock, self._reader as db:
+            db.execute("BEGIN")
+            root = read_receipt(db, self.cutoff, path.receipt)
+            if not root or root[0] != path.source:
+                raise ValueError("Review changed. Open the card again.")
+            before = []
+            for n in dict.fromkeys((path.source, *path.nodes)):
+                if n in inherited:
+                    before.append(dict(self.rows[n], review_via=inherited[n]))
+                    continue
+                event = db.execute(
+                    "SELECT payload FROM events WHERE id=? AND seq<? "
+                    "ORDER BY seq DESC LIMIT 1",
+                    (n, root[2]),
+                ).fetchone()
+                old = json.loads(event[0]) if event else dict(id=n, value=None)
+                before.append(dict(old, review_owner=path.receipt))
+            return before
 
     def review_before(self, number):
         """Recover a correction's scope from the immutable event log on resume."""

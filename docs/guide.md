@@ -180,9 +180,13 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 
-Click **Context** or **Preview** to see inputs in request order. Click a row or use **↑ / ↓**. Longer choices open below the list or scroll in place. Entries marked **ID only**, pending review or unavailable show just their status. Browsing leaves later pages unloaded and preserves your next input.
+Click **Context** or **Preview** to see inputs in request order. Click a row or use **↑ / ↓**. Longer choices open below the list or scroll in place. Browsing leaves later pages unloaded and preserves your next input.
 
-When the footer says **Enter Edit D01**, press **Enter** to draft a change to D01. **Esc** returns to that row. If several results are selected, the footer lists those that depend on D01. Confirm the impact to review those paths together. Other affected branches stay pending.
+- **Enter Edit D01** opens a draft. Confirm its impact to apply the change.
+- **Enter Review D01** previews the pending checks from that edit. Short reviews stay above chat. Press **Enter** again to send the review to Main.
+- **Esc** returns to the same row. **ID only** and unavailable entries show just their status.
+
+The footer lists the selected results that use the highlighted input, in selection order. For example, with D52 and D42 selected, a review on D51 covers only D52. Their shared input D41 brings both reports into the review. Other branches stay pending. To see every branch, open **Review from D01** in the card menu.
 
 To start at the card, choose **Enter → Explore project → View details**. With one card, choose **Enter → View details**. Wide terminals show the card and inputs side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
 

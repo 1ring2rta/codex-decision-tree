@@ -49,10 +49,12 @@ Click **Nodes only** or **Pixel map** in the header to check [image support](doc
 
 Codex records choices it makes where you left room for materially different approaches. Recording depends on the model. A turn can finish without a new card.
 
-Click **Context** or **Preview** to see [what Main will receive](docs/guide.md#preview-the-next-turn). Select an input and press **Enter** to draft a change. **Esc** takes you back to the same line. The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
+Click **Context** or **Preview** to see [what Main will receive](docs/guide.md#preview-the-next-turn). Select an input and press **Enter** to draft a change. On a **Review from D01** row, **Enter** previews the paths through that row. Press **Enter** again to send the review. **Esc** takes you back to the same line.
 
 <details>
 <summary>How Codex picks up the work</summary>
+
+The graph and its [saved instructions](docs/context-selector.md#user-intent) stay local to the thread.
 
 When Codex records a new branch, it can use that branch’s prerequisites [before writing the first patch](docs/validation/README.md#before-the-first-patch). **Context** shows those inputs. **Working** moves when the turn finishes successfully.
 

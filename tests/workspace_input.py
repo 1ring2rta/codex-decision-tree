@@ -2473,6 +2473,74 @@ class Input(unittest.IsolatedAsyncioTestCase):
             full.assert_not_called()
             t.send.assert_not_called()
 
+    async def test_review_from_details_stays_above_chat_only_when_it_fits(self):
+        self.open()
+        ui, t = self.ui, self.term
+        ui.board.record(
+            dict(
+                decisions=[
+                    dict(decision="Split by date", reason="Why", impact="Effect"),
+                    dict(
+                        decision="Publish totals",
+                        reason="Why",
+                        impact="Report",
+                        depends_on=[1],
+                    ),
+                    dict(
+                        decision="Distribution " + "\u6570\u636e" * 113,
+                        reason="Why",
+                        impact="Report",
+                        depends_on=[1],
+                    ),
+                ]
+            )
+        )
+        ui.composer.use([2, 3])
+        ui.board.correct(ui.board.rows[1], "Split by site")
+        with (
+            patch("terminal.emit") as emit,
+            patch("terminal.termios.tcgetwinsize", return_value=(24, 80)),
+            patch("terminal.termios.tcsetwinsize") as resize,
+            patch.object(t, "master", 10),
+        ):
+            t.draw()
+            self.focus_graph()
+            t.draw()
+            ui.project.act("details")
+            ui.project.page = None  # A click on Context starts at the request.
+            t.draw()
+            before = t.paint
+            self.assertIn(b"Enter Review D01", before)
+            t.handle(ENTER)
+            t.draw()
+            self.assertIsNone(t.project_size)
+            self.assertIn(b"Review path to D02", t.paint)
+            self.assertIn(b"Publish totals", t.paint)
+            self.assertNotIn(b"Distribution", t.paint)
+            emit.reset_mock()
+            t.draw()
+            emit.assert_not_called()
+            t.relay_output(b"Streaming reply")
+            self.assertIn(b"Streaming reply", emit.call_args.args[1])
+            t.handle(ESC)
+            t.draw()
+            self.assertEqual(t.paint, before)
+            t.handle(DOWN)
+            t.draw()
+            long_row = t.paint
+            t.handle(ENTER)
+            t.draw()
+            self.assertEqual(t.project_size, (24, 80))
+            self.assertIn("Review path to D03", "".join(t.project_lines))
+            self.assertTrue(all(row.endswith("\033[K") for row in t.project_lines))
+            self.assertFalse(any(" " * 70 in row for row in t.project_lines))
+            t.handle(ESC)
+            t.draw()
+            self.assertEqual(t.paint, long_row)
+            resize.assert_called_once_with(10, (12, 80))
+            self.assertEqual(ui.composer.work, (2, 3))
+            t.send.assert_not_called()
+
     async def test_reading_an_input_only_encodes_the_changed_column_until_a_clear(self):
         self.open()
         ui, t = self.ui, self.term

@@ -432,11 +432,17 @@ def split_work(
 
 
 def targets_by_input(
-    parents: Mapping[Ref, Sequence[Ref]], tips: Sequence[Ref], inputs: Iterable[Ref]
+    parents: Mapping[Ref, Sequence[Ref]],
+    tips: Sequence[Ref],
+    inputs: Iterable[Ref],
+    *,
+    include_results: bool = False,
 ) -> dict[Ref, tuple[Ref, ...]]:
-    """Map requested prerequisites to the results that use them, in selection order."""
+    """Map inputs to the selected results that use them, including a pending result itself on request."""
     targets = tuple(dict.fromkeys(tips))
-    wanted = set(inputs).difference(targets)
+    wanted = set(inputs)
+    if not include_results:
+        wanted.difference_update(targets)
     if not wanted or any(n not in parents for n in targets):
         return {}
     paths = {}

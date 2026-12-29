@@ -10,7 +10,7 @@ from long_project import decision
 from reconnect import saved
 from review_path import CHANGE, QUOTE, SEED, SPLIT, event_for
 from stock_handoff import mentions_graph, wait_for_stock
-from workspace import back_to_chat, context, focus_graph, graph
+from workspace import back_to_chat, click, context, focus_graph, graph
 
 PATH = [7, 5, 3, 2]
 SIBLING = "Export baseline predictions"
@@ -77,8 +77,20 @@ def run():
     tui.key("Escape")
     tui.wait_for("┏◇ D07")
     assert len(tui.requests) == start
-    tui.choose("Review this path")
+    back_to_chat()
+    # Both results await the same edit. Only D07 goes through D05.
+    focus_graph(command="/decision D06+D07")
+    click("Preview")
+    click("↳ D05")
+    tui.wait_for("Enter Review D01", also=("For D07",))
+    tui.key("Enter")
+    tui.wait_for("4 to review · 1 left for later")
+    tui.key("Escape")
+    tui.wait_for("Enter Review D01", also=("For D07",))
+    assert len(tui.requests) == start and saved(thread) == [6]
+    tui.key("Enter")
     tui.wait_for("Enter Review this path")
+    assert SIBLING not in tui.screen() and len(tui.requests) == start
     tui.key("Enter")
     tui.wait_for(f"Local response {start + 5}", 20)
     request = tui.requests[start]

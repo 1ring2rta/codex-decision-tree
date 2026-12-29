@@ -54,7 +54,7 @@ class ReviewTarget:
                 != self.path
             ):
                 raise ValueError("Review changed. Open the card again.")
-            ui.dialog = Impact(ui, board.review_before(self.source), path=self.path)
+            ui.dialog = Impact(ui, board.path_before(self.path), path=self.path)
             return
         # A route can come from a distant prerequisite. Only the card
         # actually under the cursor can supply an opening position.
@@ -244,6 +244,7 @@ class InputTarget:
     also: tuple[int, ...] = ()
     selection: tuple[int, ...] = ()
     saved: bool = False
+    review: int | None = None
 
     @classmethod
     def projected(cls, view, preview, *, only=None):
@@ -257,22 +258,31 @@ class InputTarget:
         ):
             return {}
         board = view.board
-        sources = {
-            n: item.number
-            for n, item in zip(preview.summary.order, preview.summary.items)
-            if (only is None or only == n)
-            and item.decision
-            and n not in group
-            and board.editable_input(n)
-        }
-        paths = targets_by_input(view.graph.parents, group, sources)
+        summary = preview.summary
+        inputs = {}
+        for n, item in zip(summary.order, summary.items):
+            if only is not None and n != only:
+                continue
+            if origin := summary.review.get(n):
+                source = board.reviews.sources.get(n)
+                if (
+                    source
+                    and label(source) == origin
+                    and board.reviewable_source(source)
+                ):
+                    inputs[n] = source
+            elif item.decision and n not in group and board.editable_input(n):
+                inputs[n] = None
+        paths = targets_by_input(
+            view.graph.parents, group, inputs, include_results=True
+        )
         available = {n for n in group if board.available_targets((n,))}
         version = revision(board)
         saved = not view.prompt_selection() and group == view.panel.composer.work
         return {
-            sources[n]: cls(n, tips[0], version, tips[1:], group, saved)
+            label(n): cls(n, tips[0], version, tips[1:], group, saved, inputs[n])
             for n, tips in paths.items()
-            if available.issuperset(tips)
+            if available.issuperset(tips) and inputs[n] not in tips
         }
 
     def refresh(self, view):
@@ -294,6 +304,7 @@ class InputTarget:
         if (
             not current
             or self.selection != current.selection
+            or self.review != current.review
             or (self.tip, self.also) != (current.tip, current.also)
         ):
             raise ValueError("Inputs changed. Check the list again.")
@@ -301,7 +312,21 @@ class InputTarget:
     def open(self, view):
         board = view.board
         self.refresh(view)
-        if self.version != revision(board) or self.source not in board.editable_inputs(
+        if self.version != revision(board):
+            raise ValueError("Inputs changed. Open the card again.")
+        if self.review:
+            from impact import Impact
+
+            path = board.path_review(
+                self.review, self.tip, also=self.also, include_full=True
+            )
+            if not path or self.source not in path.nodes:
+                raise ValueError("Review changed. Check the list again.")
+            view.panel.dialog = Impact(
+                view.panel, board.path_before(path), path=path, request_input=self
+            )
+            return
+        if not self.selection and self.source not in board.editable_inputs(
             self.tip, also=self.also
         ):
             raise ValueError("Inputs changed. Open the card again.")

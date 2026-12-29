@@ -107,7 +107,7 @@ class Summary:
     recall_sources: tuple
     order: tuple
     change: tuple
-    review: tuple
+    review: dict
     details: tuple
     missing: int
     sent: int
@@ -243,7 +243,7 @@ class ContextPreview:
     def describe(self, view, plan):
         data = plan.context
         roots = {view.parts.root(n) for n in self.nodes}
-        entries, review, details, unavailable = [], [], [], []
+        entries, review, details, unavailable = [], {}, [], []
         visible = inline_nodes(data)
         if self.active:
             self.baseline = dict.fromkeys(plan.selection.order)
@@ -275,8 +275,9 @@ class ContextPreview:
                     text = "Result changed"
                 shade = REVIEW
             elif status == "needs_review":
-                review.append(n)
                 source = item.get("review_from")
+                # An ID alone does not authorize a jump to a local review.
+                review[n] = source
                 text = f"Review from {source}" if source else "Review · ID only"
                 if item.get("review_reason") == "result_changed":
                     text = "Review · result changed"
@@ -403,7 +404,7 @@ class ContextPreview:
             tuple(dict.fromkeys(n for cards in excerpts for n in cards)),
             visible,
             path_change(previous, plan.selection.order),
-            tuple(review),
+            review,
             tuple(details),
             data.get("omitted_count", 0),
             sent,
@@ -469,8 +470,10 @@ class ContextPreview:
         if refs:
             yield PURPLE, "Related", names(refs, width - 10)
 
-    def heading(self, view, width, x, y):
-        title = "Context" if self.active else "Preview"
+    def heading(self, view, width, x, y, *, active=None):
+        if active is None:
+            active = self.active
+        title = "Context" if active else "Preview"
         if view.panel.focus and len(title) <= width:
             # The heading shares a line with the compact path.
             view.controls.insert(0, (y, x, x + len(title), "details"))
@@ -764,13 +767,12 @@ class ContextPreview:
             yield TEAL, title, True
             warnings = []
             if pending := self.summary.review:
-                origins = view.graph.review_sources
-                sources = tuple(
-                    dict.fromkeys(origins[n] for n in pending if n in origins)
-                )
+                sources = tuple(dict.fromkeys(filter(None, pending.values())))
                 title = "To review"
-                if sources and origins.get(view.number) not in sources:
-                    title = "Review from " + names(sources, max(6, width // 5))
+                if sources and pending.get(view.number) not in sources:
+                    title = "Review from " + names(
+                        sources, max(6, width // 5), format_id=str
+                    )
                 warnings.append(title + "  " + names(pending, max(6, width // 4)))
             if details := self.summary.details:
                 warnings.append(
@@ -1040,9 +1042,12 @@ class ContextPreview:
             slots = min(slots, int(bool(extras)))
         # With a single free row, show the join without planning a request.
         notes = list(islice(self.workspace_notes(view, enabled), slots))
-        if not side and view.picks and len(notes) + 1 == slots:
-            ids = joined_names(view.prompt_selection(), width - 16)
-            notes.append((PURPLE, "◆ Selected   " + ids))
+        if not side and show_context and view.picks and len(notes) + 1 == slots:
+            nodes = view.prompt_selection()
+            heading = self.heading(
+                view, width - 4, 2, height - 1, active=nodes == ui.composer.context_nodes
+            )
+            notes.append((TEAL, heading + "   " + joined_names(nodes, width - 14)))
         summary_row = len(notes)
         if not side and summary_row < slots:
             rows = self.workspace_context(

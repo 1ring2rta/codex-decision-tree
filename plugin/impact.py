@@ -1,5 +1,6 @@
 """Read-only impact previews and resumable review receipts."""
 
+from functools import lru_cache
 from itertools import islice
 
 from graph import Graph, LiveParents, tag
@@ -54,6 +55,8 @@ class Page:
         self.title = title
         self.top = self.limit = 0
         self.page = 1
+        # Reuse unchanged rows while scrolling. No text outlives this dialog.
+        self.fit = lru_cache(maxsize=96)(fit)
 
     def move(self, key):
         target = scroll(key, self.top, self.page)
@@ -75,7 +78,7 @@ class Page:
         self.top = min(self.top, self.limit)
         return rows[self.top : self.top + self.page]
 
-    def render(self, ui, height, width):
+    def render(self, ui, height, width, *, erase=False):
         pad = "  " if width >= 52 else ""
         cols = max(1, width - 2 * len(pad))
         self.cols = cols
@@ -97,7 +100,8 @@ class Page:
         head.insert(0, (ACCENT + BOLD, pair(heading, self.scope, cols)))
         lines = head + visible + [("", "")] * (room - len(visible)) + tail
         return [
-            style + fit(pad + text, width) + RESET for style, text in lines[-height:]
+            style + self.fit(pad + text, width, pad=not erase) + RESET
+            for style, text in lines[-height:]
         ]
 
 
@@ -215,10 +219,19 @@ class Impact(ReviewPage):
         return True
 
     def __init__(
-        self, ui, before, proposed=None, *, back=None, candidate=None, path=None
+        self,
+        ui,
+        before,
+        proposed=None,
+        *,
+        back=None,
+        candidate=None,
+        path=None,
+        request_input=None,
     ):
         self.before, self.proposed = before, proposed
         self.path = path
+        self.request_input = request_input
         self.number = before[0]["id"]
         self.opened_from = (
             (candidate, ui.board.rows[candidate]["revision"])
@@ -234,15 +247,27 @@ class Impact(ReviewPage):
                 else f"Review path to {tag(path.tip)}"
             )
         super().__init__(f"{tag(self.number)}   {title}")
+        self.pending_version = None
+        if path:
+            self.outside = self.excluded = ()
+            return
         if getattr(ui, "graph_seq", None) and ui.graph_seq[0] == ui.board.seq:
             self.graph = ui.graph
         else:
             self.graph = Graph(ui.board.rows, reviews=ui.board.reviews)
         scope = {row["id"] for row in before}
-        self.outside = [n for n in self.graph.timeline if n not in scope]
         self.excluded = [n for n in self.graph.affected(self.number) if n not in scope]
+        scope.update(self.excluded)
+        self.outside = [n for n in self.graph.timeline if n not in scope]
 
     def pending(self, ui):
+        version = revision(ui.board)
+        if self.pending_version != version:
+            self.unresolved = self.find_pending(ui)
+            self.pending_version = version
+        return self.unresolved
+
+    def find_pending(self, ui):
         if self.path:
             pending = self.path.pending(ui.board, LiveParents(ui.board.rows))
             return [ui.board.rows[n] for n in pending]
@@ -319,16 +344,15 @@ class Impact(ReviewPage):
             return
         preview = self.proposed is not None
         affected, elsewhere = self.before[1:], []
-        if preview:
-            own, elsewhere = ui.board.reviews.partition(self.number, affected)
-            if not self.path:
-                affected = own
         if self.path:
             by_id = {r["id"]: r for r in affected}
             affected = [by_id[n] for n in self.path.nodes if n in by_id]
+        elif preview:
+            affected, elsewhere = ui.board.reviews.partition(self.number, affected)
         count = len(affected)
-        dense = preview and count > 4
+        dense = count > 4 and (preview or self.path is not None)
         compact = dense and self.page >= 14 and self.cols >= 48
+        inline = compact or (self.path and not preview)
         if self.path:
             path = self.path
             if path.also:
@@ -336,7 +360,7 @@ class Impact(ReviewPage):
             summary = f"{len(path.nodes)} to review"
             if path.outside:
                 summary += f" · {path.outside} left for later"
-            if not (dense and self.pin(summary)):
+            if not self.pin(summary):
                 yield REVIEW, summary
             for target in path.references:
                 yield BOLD, f"{tag(target)}   Read-only"
@@ -374,20 +398,22 @@ class Impact(ReviewPage):
                         text = reference_text(rows.get(ids[0]))
                         line += "   " + fit(text, space).rstrip()
                     yield "", line
-        elif compact:
+        elif inline:
             yield DIM, "Previous   " + self.before[0]["value"]["decision"]
-            yield BOLD, "Proposed   " + self.proposed
         else:
             yield DIM, "Previous"
             yield "", self.before[0]["value"]["decision"]
-        if not compact:
-            title = "Proposed" if preview else "Current"
-            if not preview and top.get("correction"):
-                title += " · awaiting Main"
-            elif not preview and self.number in ui.board.reviews.at_source:
-                title += " · pending"
+        title = "Proposed" if preview else "Current"
+        if not preview and top.get("correction"):
+            title += " · awaiting Main"
+        elif not preview and self.number in ui.board.reviews.at_source:
+            title += " · pending"
+        text = self.proposed if preview else top["value"]["decision"]
+        if inline:
+            yield BOLD, title + "   " + text
+        else:
             yield ACCENT, title
-            yield BOLD, self.proposed if preview else top["value"]["decision"]
+            yield BOLD, text
         if pending := self.constraints(ui):
             yield "", ""
             yield REVIEW, f"User constraints to review · {len(pending)}"
@@ -407,17 +433,14 @@ class Impact(ReviewPage):
                     yield DIM, ("Eligible   " if choices else "") + self.neighbors(
                         choices
                     )
-        excluded = set(self.excluded)
-        others = [] if self.path else [n for n in self.outside if n not in excluded]
+        others = self.outside
         yield "", ""
-        summary = f"Downstream review · {count}"
-        # Keep both counts above the fold when the list spans many screens.
-        if dense and others:
-            summary += f"    Outside this review · {len(others)}"
-        if dense and not self.path:
-            self.pin(summary)
-        if not self.scope:
-            yield REVIEW if count else DIM, summary
+        if not self.path:
+            summary = f"Downstream review · {count}"
+            if dense and others:
+                summary += f"    Outside this review · {len(others)}"
+            if not (dense and self.pin(summary)):
+                yield REVIEW if count else DIM, summary
         held = ui.board.workspace_paths.held
         if count > RECORD_LIMIT and held:
             # Keep completed outcomes visible even when their inputs have
@@ -446,7 +469,7 @@ class Impact(ReviewPage):
                 if not preview
                 else (
                     "direct"
-                    if self.number in self.graph.parents.get(n, ())
+                    if self.number in row["value"].get("depends_on", ())
                     else "indirect"
                 )
             )
@@ -463,6 +486,8 @@ class Impact(ReviewPage):
             if compact:
                 title = row["value"].get("title") or text
                 yield "", ChoiceLine(tag(n), title, text, status + suffix)
+            elif self.path and status == "pending" and not via:
+                yield REVIEW, f"{tag(n)}   {text}"
             else:
                 yield style, heading
                 yield "", text
@@ -528,7 +553,9 @@ class Impact(ReviewPage):
         if key in (ESC, "\x03"):
             ui.dialog = self.back
         elif key == ENTER:
-            if self.proposed is not None and ui.edit_input:
+            if self.request_input:
+                self.request_input.refresh(ui.project)
+            elif self.proposed is not None and ui.edit_input:
                 ui.edit_input.refresh(ui.project)
             elif self.path and self.path.also:
                 ui.project.refresh_targets(self.path.tip, self.path.also)

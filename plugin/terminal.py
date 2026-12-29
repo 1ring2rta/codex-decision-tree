@@ -251,26 +251,18 @@ class Terminal:
             if menu := self.menu_frame():
                 self.present(menu, b"")
             return
-        if self.panel.fullscreen:
-            # Keep short interactions above chat when they fit.
-            view = self.panel.project
-            inline = (
-                self.panel.workspace
-                and not self.panel.dialog
-                and width >= 67
-                and height >= 20
-                and (
-                    self.panel.editing
-                    or (
-                        not self.project_size
-                        and self.viewport.top >= 10
-                        and (view.menu or view.showing_details)
-                    )
-                )
+        if self.panel.fullscreen and not (
+            self.panel.workspace
+            and width >= 67
+            and height >= 20
+            and self.panel.project.fits_workspace(
+                min(self.viewport.top, (height + 1) // 2),
+                width - 1,
+                fullscreen=bool(self.project_size),
             )
-            if not inline:
-                self.draw_project(height, width)
-                return
+        ):
+            self.draw_project(height, width)
+            return
         if self.project_size:
             self.close_project()
         if self.panel.workspace:
@@ -502,14 +494,19 @@ class Terminal:
             self.project_size = height, width
             self.project_lines = []
             prefix += b"\033[2J"
+        # Dialog rows carry no background past the text. Let the terminal
+        # clear the blank margin instead of sending it on every arrow press.
+        erase = self.panel.dialog is not None
         lines, pixels = self.draw_map(
-            view, (height, width), view.render, height, width - 1
+            view, (height, width), view.render, height, width - 1, erase=erase
         )
         if not self.panel.fullscreen:
             # Sync can dismiss actions on a revised or retired card.
             self.repaint()
         prefix += self.mouse_mode(view.clickable, hover=view.pointing)
-        lines = [self.graphics.row(i, line) for i, line in enumerate(lines)]
+        lines = [
+            self.graphics.row(i, line, workspace=erase) for i, line in enumerate(lines)
+        ]
         diff = "".join(
             line
             for i, line in enumerate(lines)

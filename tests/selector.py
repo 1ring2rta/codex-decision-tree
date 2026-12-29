@@ -145,6 +145,10 @@ class SelectionPolicy(unittest.TestCase):
         )
         self.assertFalse(targets_by_input(parents, (*tips, "removed"), parents))
         self.assertFalse(targets_by_input(parents, tips, tips))
+        self.assertEqual(
+            targets_by_input(parents, tips, ["report", "audit"], include_results=True),
+            {"report": ("audit", "report"), "audit": ("audit",)},
+        )
 
     def test_joined_review_keeps_only_the_shared_edit_and_nearest_depth(self):
         # A -> B -> C -> D, B -> E. D also has its own premise F.

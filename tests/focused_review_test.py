@@ -315,6 +315,17 @@ class Focused(ReviewProject):
         self.finish()
         self.assertFalse(self.board.reviews.sources)
 
+    def test_request_row_keeps_a_path_even_when_the_menu_would_deduplicate_it(self):
+        self.board.correct(self.board.rows[3], "Compare by site")
+        self.assertIsNone(self.board.path_review(3, 4))
+        path = self.board.path_review(3, 4, include_full=True)
+        self.assertEqual(path.nodes, (4, 3))
+        event, _, _ = launch(self, path)
+        self.assertEqual(event["review_path"], 4)
+        self.assertEqual(event["outside_count"], 0)
+        with self.assertRaisesRegex(ValueError, "review path"):
+            self.call(choice("Unrelated work"))
+
     def test_other_edit_still_owns_the_report(self):
         self.board.correct(self.board.rows[3], "Check sources")
         event, _, _ = self.edit_input()
@@ -676,6 +687,9 @@ class Focused(ReviewProject):
         self.assertEqual(path.nodes, (4,))
         self.assertEqual(path.receipt, receipt)
         self.assertEqual(self.board.reviews.inherited[1], {4: 2})
+        original, transferred = self.board.path_before(path)
+        self.assertEqual((original["id"], transferred["review_via"]), (1, 2))
+        self.assertEqual(transferred["id"], 4)
         event, _, plan = launch(self, path)
         self.assertEqual(event["review_count"], 1)
         self.assertEqual(plan["work"], ["D04", "D01"])
@@ -1138,6 +1152,22 @@ class Focused(ReviewProject):
         )
         self.assertIn("Inputs changed", self.call(choice("New report", 4))["error"])
         self.assertIn("review", self.c.project("ask", 128000, 1)["omit"])
+
+    def test_path_preview_loads_only_the_relevant_history(self):
+        b = self.board
+        b.correct(b.rows[1], "New split")
+        path = b.path_review(1, 4)
+        with patch.object(b, "receipt_before", side_effect=AssertionError):
+            rows = b.path_before(path)
+            self.assertEqual([r["id"] for r in rows], [1, 4, 2])
+            self.b.writer.reset_mock()
+            wrong = [*rows[:-1], dict(rows[-1], review_owner=0)]
+            with self.assertRaisesRegex(ValueError, "Review changed"):
+                self.b.review(1, [], expected=wrong, path=path)
+            self.b.writer.write.assert_not_called()
+        full = {r["id"]: r for r in b.review_before(1)}
+        self.assertIn(5, full)
+        self.assertEqual(rows, [full[n] for n in (1, 4, 2)])
 
     def test_preview_cannot_expand_after_another_client_changes_the_choice(self):
         self.board.correct(self.board.rows[1], "New split")

@@ -90,6 +90,10 @@ class Inspection:
     def target(self, cursor):
         return self.targets.get(self.selected(cursor))
 
+    def on_card(self, cursor):
+        # The action menu belongs to the card on the left, not a read-only row.
+        return not self.cursor or self.selected(cursor) in (None, label(self.key[0]))
+
 
 class Project:
     def __init__(self, panel, current=None):
@@ -323,6 +327,23 @@ class Project:
         self.following = None
         self.picks.clear()
 
+    def fits_workspace(self, height, width, *, fullscreen):
+        """Keep short interactions above chat and restore the list after Esc."""
+        ui = self.panel
+        if ui.editing and not ui.dialog:
+            return True
+        if height < 10:
+            return False
+        if not ui.dialog:
+            return self.showing_details or (not fullscreen and self.menu)
+        if fullscreen or not getattr(ui.dialog, "request_input", None):
+            return False
+        # Count wrapped and read-only rows as well as the pending choices.
+        if len(ui.dialog.path.nodes) > height - 4:
+            return False
+        ui.dialog.render(ui, height, width, erase=True)
+        return not ui.dialog.limit
+
     def workspace_lines(self, height, width, *, inline=False, split=False):
         ui = self.panel
         ui.caret = None
@@ -332,6 +353,9 @@ class Project:
         if not captured:
             self.canvas.hover = None
         self.sync()
+        if captured and ui.dialog:
+            self.bar = None
+            return ui.dialog.render(ui, height, width, erase=split)
         if captured and ui.editing:
             self.bar = None
             return self.editor(height, width)
@@ -696,8 +720,11 @@ class Project:
                 if (page := scroll(key, self.page or 0, self.page_size)) is not None:
                     self.page = self.inspection.clamp(page) if self.inspection else page
                 return
-            if self.inspection and (target := self.inspection.target(self.page)):
-                return target.open(self)
+            if self.inspection:
+                if target := self.inspection.target(self.page):
+                    return target.open(self)
+                if not self.inspection.on_card(self.page):
+                    return
         if key == ENTER:
             if n is not None:
                 self.menu = Actions(self)
@@ -1110,14 +1137,20 @@ class Project:
             ]
         hint = "  Enter Actions    Esc Back" if width >= 27 else "Enter  Esc"
         if target := layout.target(self.page):
-            hint = self.hints(
-                width, "↑↓ Scroll", f"Edit {label(target.source)}", "Back"
+            action = (
+                f"Review {label(target.review)}"
+                if target.review
+                else f"Edit {label(target.source)}"
             )
+            hint = self.hints(width, "↑↓ Scroll", action, "Back")
             tips = (target.tip, *target.also)
-            status = "Review " + joined_names(tips, width - len(hint) - 8)
+            prefix = "For " if target.review else "Review "
+            status = prefix + joined_names(tips, width - len(hint + prefix) - 1)
         else:
             status = self.work_caption()
-            if layout.limit:
+            if not layout.on_card(self.page):
+                hint = "  ↑↓ Scroll    Esc Back" if width >= 23 else "↑↓  Esc"
+            elif layout.limit:
                 hint = self.hints(width, "↑↓ Scroll", "Actions", "Back")
             if layout.limit and not layout.cursor:
                 position = (
@@ -1319,7 +1352,7 @@ class Project:
         )
         return lines[:height]
 
-    def render(self, height, width):
+    def render(self, height, width, *, erase=False):
         ui = self.panel
         ui.caret = None
         self.hits.clear()
@@ -1327,7 +1360,7 @@ class Project:
         self.bar = None
         self.sync()
         if ui.dialog:
-            return ui.dialog.render(ui, height, width)
+            return ui.dialog.render(ui, height, width, erase=erase)
         if ui.editing:
             return self.editor(height, width)
         if self.menu:

@@ -1625,18 +1625,30 @@ class Bridge:
         self.ready()
         self.board.refresh()
         source = self.board.rows[number]
-        before = self.board.review_before(number)
-        if source.get("retired") or (expected is not None and before != expected):
+        if source.get("retired"):
+            raise ValueError("Review changed. Open the card again.")
+        if path:
+            if (
+                opened_from is not None
+                or self.board.path_review(
+                    number, path.tip, also=path.also, include_full=True
+                )
+                != path
+            ):
+                raise ValueError("Review changed. Open the card again.")
+            before = self.board.path_before(path)
+            if expected is not None:
+                # A caller can also supply the complete original receipt.
+                seen = {row["id"]: row for row in expected}
+                expected = [seen.get(row["id"]) for row in before]
+        else:
+            before = self.board.review_before(number)
+        if expected is not None and before != expected:
             raise ValueError("Review changed. Open the card again.")
         for row in pending:
             self.board.check(row["id"], row["revision"])
         message = "Continue the unresolved decision review and check the affected implementation."
         if path:
-            if (
-                opened_from is not None
-                or self.board.path_review(number, path.tip, also=path.also) != path
-            ):
-                raise ValueError("Review changed. Open the card again.")
             pending = [self.board.rows[n] for n in path.nodes]
             scope = "paths" if path.also else "path"
             targets = " + ".join(map(label, path.targets))
