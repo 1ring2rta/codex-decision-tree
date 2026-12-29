@@ -23,7 +23,7 @@ from compose import (
     packet,
     projected_bytes,
 )
-from context_pages import ReleaseRef, Remainder, tool_bytes
+from context_pages import ReleaseRef, Remainder, choice as render_choice, tool_bytes
 from context_selector import DecisionIndex, select_context
 from patch_paths import PathIndex, TurnPatches
 
@@ -112,6 +112,34 @@ class Requests(unittest.TestCase):
             self.assertEqual(
                 sum(call.args[0] is item for call in price.call_args_list), 1
             )
+
+    def test_distant_keys_only_build_fresh_payloads_when_they_fit(self):
+        parents = {n: (n - 1,) if n > 1 else () for n in range(1, 81)}
+        index = DecisionIndex(parents, {})
+        plan = select_context(index, (80,))
+        rows = {
+            n: dict(
+                id=n,
+                revision=1,
+                value=dict(choice("x" * 160, *parents[n]), key=n <= 40),
+            )
+            for n in plan.order
+        }
+        sizes = {}
+        expected = packet(rows, (80,), {}, 8192, plan, index=index, sizes=sizes)
+        with patch("compose.choice", wraps=render_choice) as build:
+            actual = packet(rows, (80,), {}, 8192, plan, index=index, sizes=sizes)
+        self.assertEqual(actual, expected)
+        self.assertIsNot(actual[0]["choices"][0], expected[0]["choices"][0])
+        promoted = {
+            int(item["id"][1:]) for item in actual[0]["choices"] if item.get("key")
+        }
+        self.assertTrue(promoted)
+        self.assertGreater(len(sizes), len(actual[0]["choices"]))
+        self.assertCountEqual(
+            [call.args[0] for call in build.call_args_list if call.args[0] <= 40],
+            promoted,
+        )
 
     def test_losing_a_settled_reports_input_invalidates_only_its_old_reply(self):
         b = self.b

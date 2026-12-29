@@ -32,6 +32,7 @@ from panel import (
     RIGHT,
     RULE,
     UP,
+    ChoiceList,
     fit,
     pair,
     prose,
@@ -92,6 +93,7 @@ class Project:
             else None
         )
         self.clear_seq = None
+        self.inspection = None
         self.page = self.start = 0
         self.page_size = 1
         self.trail = deque(maxlen=256)
@@ -115,6 +117,8 @@ class Project:
         )
 
     def sync(self):
+        if not self.inspect:
+            self.inspection = None
         self.panel.sync_graph()
         self.graph = self.panel.graph
         if self.neighbors and self.neighbors.version != self.panel.graph_seq:
@@ -516,6 +520,13 @@ class Project:
                     else:
                         self.panel.key(key)
                     return
+            if self.showing_details and self.inspection and not self.menu:
+                key, inputs, _ = self.inspection
+                if key[1] == (self.board.seq, self.parts.version):
+                    if (row := inputs.hit(x, y)) is not None:
+                        self.page = row
+                        self.panel.repaint()
+                return
         if local := self.neighbors:
             item = local.hit(x, y)
             if button == 35 and item != local.hover:
@@ -777,6 +788,7 @@ class Project:
             self.select(n)
         elif action == "details":
             self.inspect = not self.inspect
+            self.inspection = None
             self.page = 0
         elif action == "scale":
             self.inspect = False
@@ -996,44 +1008,81 @@ class Project:
         return [cell(style, s, width) for style, s in lines[:height]]
 
     def inspector(self, height, width):
-        """Use one scroll position. A shorter column stays put at its end."""
-        context = self.panel.composer and self.board.enabled
-        right = min(72, width * 2 // 5) if context and width >= 100 else 0
+        """Keep one layout until the selected request, graph or screen changes."""
+        preview = self.context_preview
+        enabled = self.panel.composer and self.board.enabled
+        if enabled:
+            preview.update(self, workspace=self.panel.workspace)
+        right = min(72, width * 2 // 5) if enabled and width >= 100 else 0
         left = width - right - 5 if right else width
-        card = self.material(left) if self.node < 0 else self.card_info(height, left)
-        entries = []
-        if context:
-            entries = list(self.context_preview.details(self, right or width))
-            if not right:
+        room, cols = max(1, height - 1), right or width
+        request = (
+            (preview.key, preview.nodes, preview.history_error) if enabled else None
+        )
+        key = self.node, self.panel.graph_seq, height, width, request
+        if not self.inspection or key != self.inspection[0]:
+            selected = (
+                self.inspection[1].anchors.get(self.page) if self.inspection else None
+            )
+            card = (
+                self.material(left) if self.node < 0 else self.card_info(height, left)
+            )
+            if enabled and not right:
                 card.append(("", ""))
-                card.extend(entries)
-        room = self.page_size = max(1, height - 1)
-        total = max(len(card), len(entries))
-        if self.page is None:
-            self.page = len(card) - len(entries) if entries and not right else 0
-        self.page = min(self.page, max(0, total - room))
+            inputs = ChoiceList(
+                preview.details(self, cols) if enabled else (),
+                cols,
+                room,
+                min(6, room // 3) if room >= 9 and cols >= 34 else 0,
+                before=() if right else card,
+                left=width - cols,
+            )
+            column = [cell(style, text, left) for style, text in card] if right else []
+            self.inspection = key, inputs, column
+            if selected:
+                self.page = inputs.locate(selected)
+            if self.page is None or (right and self.page == 0 and not selected):
+                # Context opens at the request. The menu starts at the card.
+                inputs.top = min(inputs.limit, inputs.start)
+                self.page = inputs.top
+                if inputs.tray:
+                    self.page = min(
+                        next(iter(inputs.anchors)), self.page + inputs.page - 1
+                    )
 
-        def column(rows, cols):
-            start = min(self.page, max(0, len(rows) - room))
-            out = [
-                cell(style, text, cols) for style, text in rows[start : start + room]
-            ]
-            return out + [" " * cols] * (room - len(out))
-
-        out = column(card, left)
+        _, inputs, column = self.inspection
+        self.page_size = inputs.page
+        # The shorter column stays at its end while the other one scrolls.
+        card_limit = max(0, len(column) - room)
+        last = len(inputs.rows) - 1 if inputs.tray else inputs.limit
+        limit = last + max(0, card_limit - inputs.limit)
+        self.page = min(self.page, limit)
+        if inputs.tray:
+            rows = inputs.visible(min(self.page, last))
+            start = inputs.top + max(0, self.page - last)
+        else:
+            first = min(self.page, inputs.limit)
+            rows = inputs.rows[first : first + room]
+            start = self.page
+        out = [cell(style, text, cols) for style, text in rows]
+        out += [" " * cols] * (room - len(out))
         if right:
+            gutter = RULE + "  │  " + RESET
             out = [
-                a + RULE + "  │  " + RESET + b
-                for a, b in zip(out, column(entries, right))
+                (column[i] if i < len(column) else " " * left) + gutter + line
+                for i, line in enumerate(out, min(start, card_limit))
             ]
         hint = "  Enter Actions    Esc Back" if width >= 27 else "Enter  Esc"
         status = self.work_caption()
-        if total > room:
+        if limit:
             hint = self.hints(width, "↑↓ Scroll", "Actions", "Back")
-            position = f"{self.page + 1}–{self.page + room} / {total}  "
-            status = (
-                status + position if len(hint + status + position) < width else position
-            )
+            if not inputs.tray:
+                position = f"{self.page + 1}–{self.page + room} / {limit + room}  "
+                status = (
+                    status + position
+                    if len(hint + status + position) < width
+                    else position
+                )
         self.navigation(hint, height, width, enter=ENTER)
         out.append(cell(ACCENT, pair(hint, status, width), width))
         return out[-height:]

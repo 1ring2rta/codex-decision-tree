@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import islice
 from math import ceil
 import sqlite3
-from weakref import ref
+import weakref
 
 from canvas import GOLD, PEACH, PURPLE, SKY, TEAL, TEXT, Scrollbar, excerpt, preview
 from components import label, plain
@@ -19,6 +19,7 @@ from panel import (
     RESET,
     REVIEW,
     RULE,
+    ChoiceLine,
     cell_width,
     fit,
     names,
@@ -181,7 +182,7 @@ class ContextPreview:
             work,
             # A newly delivered page can change the plan within a turn.
             # Keep only the summaries once the host releases the request.
-            ref(live) if live else None,
+            weakref.ref(live) if live else None,
         )
         if key != self.key:
             self.key = key
@@ -248,7 +249,7 @@ class ContextPreview:
         }
         for n, item in zip(visible, data["choices"]):
             status = item.get("status")
-            value = view.board.rows[n]["value"]
+            body = ""
             if status == "unavailable":
                 unavailable.append(item["id"])
                 if "workspace_repair" in item:
@@ -274,15 +275,18 @@ class ContextPreview:
                 if item.get("review_reason") == "result_changed":
                     text = "Review · result changed"
                 shade = REVIEW
-            elif status == "read_details":
+            elif status == "read_details" or "decision" not in item:
                 details.append(n)
-                text, shade = "ID only · budget", DIM
+                text = "ID only · budget" if status == "read_details" else "ID only"
+                shade = DIM
             else:
-                text = value.get("title") or value["decision"]
+                body = item["decision"]
+                text = view.board.rows[n]["value"].get("title") or body
                 shade = TEAL if n in roots else TEXT
-            entries.append(
-                (shade, ("● " if n in roots else "↳ ") + label(n) + "  " + text)
-            )
+            marker = "● " if n in roots else "↳ "
+            # Keep references to projected strings, never the packet, cursors
+            # or the board's copy of a choice that did not fit this request.
+            entries.append(ChoiceLine(item["id"], text, body, marker=marker, style=shade))
             if n in roots:
                 selected.append(entries[-1])
             elif status in ("needs_review", "unavailable"):
@@ -353,7 +357,7 @@ class ContextPreview:
             )
             for item in data.get("user_intent", ())
         )
-        sent = sum("decision" in item for item in data["choices"])
+        sent = sum(bool(item.decision) for item in entries)
         material = data.get("material", ())
         if missing := data.get("omitted_material_count"):
             notices.append(f"Material  {len(material)} in · {missing} on request")
@@ -415,25 +419,28 @@ class ContextPreview:
         return prefix + text if text else ""
 
     def details(self, view, width):
-        """List the planned input in order, without opening pages or reading replies."""
-        self.update(view, workspace=view.panel.workspace)
+        """Use the projected text. A local title never fills a gap in the request."""
         s = self.summary
         title = "Main input" if self.active else "Preview"
         if delta := self.difference(width - len(title) - len(s.count) - 5):
             title += "   " + delta
+        nodes = joined_names(self.nodes, width) if self.nodes != (view.node,) else ""
+        if nodes and len(title + nodes + s.count) + 5 <= width:
+            title += "   " + nodes
+            nodes = ""
         yield TEAL, pair(title, s.count, width)
-        if len(self.nodes) > 1 or self.nodes != (view.node,):
-            yield SKY, joined_names(self.nodes, width)
-        for style, text in s.items:
-            yield from ((style, row) for row in prose(text, width))
+        if nodes:
+            yield SKY, nodes
+        for item in s.items:
+            yield item.style, item
         if s.missing:
             yield DIM, f"{s.missing} more on request"
         if s.rules or s.omitted_rules:
             yield SKY, s.rule_line(width)
         for notice in s.notices:
-            yield from ((SKY, row) for row in prose(notice, width))
+            yield SKY, notice
         if history := self.reply_line():
-            yield from ((TEAL, row) for row in prose(history, width))
+            yield TEAL, history
 
     def relations(self, view, width, node=None):
         node = node or view.node
@@ -531,14 +538,14 @@ class ContextPreview:
             room = max(3, room - 2 - bool(omitted))
         short = len(items) > min(room, BRIEF_CHOICES)
         rows = self.summary.highlights[: max(1, room - 1)] if short else items
-        for style, text in rows:
+        for choice in rows:
             if origin and view.panel.focus and len(out) < height:
                 # Only the leading ID belongs to the graph. A title can
                 # contain examples, filenames or arbitrary decision IDs.
-                code = text[2 : text.index(" ", 2)]
+                code = choice.number
                 if len(code) + 2 < width:
                     view.addresses(origin[0] + 2, origin[1] + len(out), code)
-            line(style, text)
+            line(choice.style, choice.heading)
         if short and room > 1:
             hint = f"  +{len(items)-len(rows)} more · View details"
             if origin and view.panel.focus and len(hint) <= width:

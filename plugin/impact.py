@@ -1,13 +1,24 @@
 """Read-only impact previews and resumable review receipts."""
 
 from itertools import islice
-from typing import NamedTuple
 
 from graph import Graph, LiveParents, tag
 from components import plain
 from context_pages import RECORD_LIMIT, revision
 from keys import ENTER, ESC, scroll
-from panel import ACCENT, BOLD, DIM, RESET, REVIEW, RULE, fit, pair, prose, wrap
+from panel import (
+    ACCENT,
+    BOLD,
+    DIM,
+    RESET,
+    REVIEW,
+    RULE,
+    ChoiceLine,
+    ChoiceList,
+    fit,
+    pair,
+    prose,
+)
 
 
 def outcome(old, row):
@@ -90,22 +101,6 @@ class Page:
         ]
 
 
-class ChoiceLine(NamedTuple):
-    number: str
-    relation: str
-    title: str
-    decision: str
-
-    def lines(self, cols, room):
-        # Bound the reader height without wrapping off-screen cards. Allow
-        # for one spare cell at each wrap before a wide character.
-        bound = len(self.decision) * (1 if self.decision.isascii() else 2)
-        height = 1 + (bound - 1) // (cols - 1)
-        if height <= room:
-            return height
-        return sum(1 for _ in islice(wrap(self.decision, cols), room + 1))
-
-
 class ReviewPage(Page):
     """Retain one layout for scrolling. Confirmation checks live inputs."""
 
@@ -114,56 +109,24 @@ class ReviewPage(Page):
 
     def body(self, ui, cols):
         key = cols, self.page, revision(ui.board)
-        if key == self.layout:
-            return self.wrapped
-        self.scope = ""
-        rows, details = [], {}
-        selected = self.details.get(self.cursor) if self.cursor is not None else None
-        cursor = None
-        self.tray = 0
-        room = min(4, self.page // 5)
-        for style, text in self.content(ui):
-            if isinstance(text, ChoiceLine):
-                height = text.lines(cols, room)
-                if height <= room:
-                    self.tray = max(self.tray, height)
-                    if selected and selected.number == text.number:
-                        cursor = len(rows)
-                    details[len(rows)] = text
-                    rows.append((style, "  " + text.number.ljust(5) + " " + text.title))
-                    continue
-                # Keep unusually long text in the main scrollback.
-                rows.append((BOLD, f"{text.number}   {text.relation}"))
-                text = text.decision
-            rows.extend((style, s) for s in prose(text, cols))
-        self.layout, self.wrapped, self.details = key, rows, details
-        self.cursor = cursor
-        return rows
+        if key != self.layout:
+            selected = self.listing.anchors.get(self.cursor) if self.layout else None
+            self.scope = ""
+            self.listing = ChoiceList(
+                self.content(ui), cols, self.page, min(4, self.page // 5)
+            )
+            self.layout = key
+            self.cursor = self.listing.locate(selected) if selected else None
+        return self.listing.rows
 
     def viewport(self, rows):
-        if not self.details:
+        if not self.listing.tray:
             return super().viewport(rows)
-        # Keep the full choice in a fixed area below the list. A longer
-        # choice must not shift the other targets as the cursor moves.
-        self.page -= self.tray + 1
+        self.page, self.limit = self.listing.page, self.listing.limit
         if self.cursor is None:
-            self.cursor = min(next(iter(self.details)), self.page - 1)
-            self.top = 0
-        # Keep unchanged rows in place over a slow PTY. Recenter only on
-        # crossing an edge so the next few moves only redraw the selection.
-        if not self.top <= self.cursor < self.top + self.page:
-            self.top = max(0, self.cursor - self.page // 2)
-        visible = super().viewport(rows)
-        i = self.cursor - self.top
-        if choice := self.details.get(self.cursor):
-            visible[i] = (ACCENT + BOLD, "› " + visible[i][1][2:])
-            visible.append((DIM, f"── {choice.number} · {choice.relation}"))
-            body = list(prose(choice.decision, self.cols))
-            if len(body) > self.tray:
-                body = wrap(choice.decision, self.cols)
-            visible.extend(("", s) for s in body)
-        else:
-            visible[i] = (BOLD + ACCENT, visible[i][1])
+            self.cursor = min(next(iter(self.listing.anchors)), self.page - 1)
+        visible = self.listing.visible(self.cursor)
+        self.top = self.listing.top
         return visible
 
     def move(self, key):
@@ -172,7 +135,7 @@ class ReviewPage(Page):
         target = scroll(key, self.cursor, self.page)
         if target is None:
             return False
-        self.cursor = min(target, len(self.wrapped) - 1)
+        self.cursor = min(target, len(self.listing.rows) - 1)
         return True
 
 
@@ -499,7 +462,7 @@ class Impact(ReviewPage):
             text = row["value"]["decision"]
             if compact:
                 title = row["value"].get("title") or text
-                yield "", ChoiceLine(tag(n), status + suffix, title, text)
+                yield "", ChoiceLine(tag(n), title, text, status + suffix)
             else:
                 yield style, heading
                 yield "", text

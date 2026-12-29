@@ -2547,6 +2547,151 @@ class WorkspaceLayout(unittest.TestCase):
             self.assertEqual(self.screen(10, width), top)
             ui.key(ESC)
 
+    def test_details_read_the_projected_choices_in_place_across_resizes(self):
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        bodies = (
+            "Keep the test set locked.",
+            "Compare the same subjects across folds. " * 3,
+            "\u6570\u636e" * 32 + " complete.",
+            "Report all results together.",
+        )
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        title=f"Setting {n}",
+                        decision=body,
+                        reason="Why",
+                        impact="Result",
+                        depends_on=[1, 2, 3] if n == 4 else [],
+                    )
+                    for n, body in enumerate(bodies, 1)
+                ]
+            )
+        )
+        c.use([4])
+        c.project("report", 128000, assistant_turns=[], complete_window=True)
+        self.screen(19, 139)
+        ui.focus = True
+        original = self.screen(19, 139)
+        state = b.seq, c.work, c.basis, v.prompt_selection()
+        request, pages = c.cache, c.native_pages
+        with patch.object(c, "plan", side_effect=AssertionError):
+            v.mouse(0, *self.point("Context", 19, 139), False)
+            start = self.screen(19, 139)
+            self.assertIn("↳ D01  Keep the test set locked.", start)
+            self.assertNotIn("Setting 1", start)
+            self.assertIn("↳ D02  Setting 2", start)
+            with patch.object(v, "card_info", side_effect=AssertionError):
+                for number in (1, 2, 3):
+                    ui.key(DOWN)
+                    frame = self.screen(19, 139)
+                    if number > 1:
+                        self.assertIn(f"── D0{number}", frame)
+                        self.assertIn(
+                            "".join(bodies[number - 1].split()),
+                            "".join(
+                                line.split("│")[-1].strip().replace(" ", "")
+                                for line in frame.splitlines()
+                            ),
+                        )
+            for width in (79, 147, 99, 100):
+                self.assertIn("── D03", self.screen(19, width))
+                x, y = self.point("Setting 2", 19, width)
+                v.mouse(0, width - 1, y, False)
+                v.mouse(35, x, y, False)
+                self.assertIn("── D03", self.screen(19, width))
+                v.mouse(0, x, y, False)
+                self.assertIn("── D02", self.screen(19, width))
+                v.mouse(0, *self.point("── D02", 19, width), False)
+                self.assertIn("── D02", self.screen(19, width))
+                ui.key(DOWN)
+            ui.key(ESC)
+            self.assertEqual(self.screen(19, 139), original)
+            self.assertIsNone(v.inspection)
+        self.assertEqual((b.seq, c.work, c.basis, v.prompt_selection()), state)
+        self.assertIs(request, c.cache)
+        self.assertIs(pages, c.native_pages)
+        self.assertFalse(ui.bridge.writer)
+
+        v.act("details")
+        point = self.point("Setting 2", 19, 139)
+        previous = v.page
+        b.change(b.rows[2], needs_review=True)
+        v.mouse(0, *point, False)
+        self.assertEqual(v.page, previous)
+        self.assertIn("↳ D02  Review", self.screen(19, 139))
+
+    def test_card_and_oversized_inputs_are_readable_to_the_last_line(self):
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        title="Limits",
+                        decision="Bound each group. " * 11 + "Input end.",
+                        reason="Why",
+                        impact="Result",
+                    ),
+                    dict(
+                        title="Method",
+                        decision="Group the same subjects. " * 4,
+                        reason="Why",
+                        impact="Result",
+                    ),
+                    dict(
+                        title="Report",
+                        decision="Show the groups.",
+                        depends_on=[1, 2],
+                        reason="\u6570\u636e" * 196,
+                        impact="Card end.",
+                    ),
+                ]
+            )
+        )
+        c.use([3])
+        self.screen(12, 119)
+        ui.focus = True
+        v.act("details")
+        start = self.screen(12, 119)
+        self.assertIn("D03  Report", start.splitlines()[0])
+        seen = []
+        for _ in range(64):
+            seen.append(self.screen(12, 119))
+            ui.key(DOWN)
+        for text in ("Input end.", "── D02", "Card end."):
+            self.assertTrue(any(text in screen for screen in seen), text)
+        ui.key(END)
+        self.assertIn("Card end.", self.screen(12, 119))
+        ui.key(HOME)
+        self.assertEqual(start.splitlines()[0], self.screen(12, 119).splitlines()[0])
+
+    def test_open_input_list_follows_a_changed_packet_without_loading_pages(self):
+        self.long_path()
+        v, b, c = self.view, self.board, self.composer
+        c.project("work", 128000)
+        v.act("details")
+        self.assertIn("↳ D10  Choice 10 for the report.", self.screen(25, 147))
+        packet = c.project("work", 8192)["context"]
+        self.assertGreater(packet["omitted_count"], 0)
+        self.assertTrue(
+            any(item.get("status") == "read_details" for item in packet["choices"])
+        )
+        with patch.object(c, "plan", side_effect=AssertionError):
+            frame = self.screen(25, 147)
+            self.assertIn("ID only · budget", frame)
+            self.assertNotIn("Choice 10 for the report.", frame)
+            for item in packet["choices"]:
+                n = int(item["id"][1:])
+                if "decision" not in item:
+                    self.assertNotIn(f"Choice {n} for the report.", frame)
+        b.change(b.rows[10], needs_review=True)
+        c.project("work", 128000)
+        frame = self.screen(25, 147)
+        self.assertNotIn("Choice 10 for the report.", frame)
+        self.assertIn("↳ D10  Review", frame)
+        self.assertNotIn("ID only · budget", frame)
+
     def test_details_reuse_the_split_and_scroll_both_columns_to_the_end(self):
         self.long_path()
         v = self.view

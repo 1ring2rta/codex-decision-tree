@@ -1186,7 +1186,13 @@ class GraphPreview(unittest.TestCase):
         self.assertNotIn(6, ids)
         self.assertEqual(preview.summary.order, ids)
         self.assertEqual(tuple(preview.baseline), c.cache.projection.selection.order)
-        self.assertIn("D01  Decision 1", str(preview.summary.items))
+        self.assertIn(
+            "↳ D01  Decision 1", [item.heading for item in preview.summary.items]
+        )
+        self.assertEqual(
+            [item.decision for item in preview.summary.items],
+            [item.get("decision", "") for item in packet["choices"]],
+        )
         self.assertEqual(preview.summary.missing, packet["omitted_count"])
 
         # Making an already reachable card the tip can move many entries

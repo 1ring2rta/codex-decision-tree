@@ -180,7 +180,9 @@ Move the cursor to see **Context** on the right or below the graph on smaller sc
 
 On a long path, the side panel highlights up to six choices. Selected decisions come first, followed by prerequisites awaiting review or unavailable here, then choices the preview adds. **+35 more** means 35 other entries fit in the request. **On request** means Main can look up additional material separately.
 
-Click **Context** or **Preview** to go straight to the inputs in request order. To start at the card, choose **Enter → Explore project → View details**. With just one card, choose **Enter → View details**. Wide terminals show both side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
+Click **Context** or **Preview** to see the inputs in request order. Short choices fit on one line. Click a title or use **↑ / ↓** to read a longer choice below the list. Very long choices stay in the scrolling text. Entries marked **ID only**, pending review or unavailable keep their status. Browsing leaves later pages unloaded and preserves your next input.
+
+To start at the card, choose **Enter → Explore project → View details**. With one card, choose **Enter → View details**. Wide terminals show the card and inputs side by side. On narrow screens, scroll up from the inputs to read the card. **Esc** returns to the same position and selection.
 
 **Rules 5/31** means five of the 31 applicable user rules fit directly in the request. Main can [read the rest in pages](context-selector.md#when-the-rules-exceed-the-context-budget). On a wider screen, **shown** counts the quotes visible in the panel. The selector takes turns across scopes so branch-specific rules get space alongside project requirements. Use **View details** on a card to read the full quotations.
 

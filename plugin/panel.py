@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from functools import lru_cache
 from itertools import islice
+from typing import NamedTuple
 import re
 import unicodedata
 from board import clean, processed
@@ -125,6 +126,112 @@ def fit(text, limit):
     if len(line) < len(text):
         line = next(wrap(line, limit - 1)) + "…"
     return line + " " * max(0, limit - cell_width(line))
+
+
+class ChoiceLine(NamedTuple):
+    number: str
+    title: str
+    decision: str
+    relation: str = ""
+    marker: str = ""
+    style: str = ""
+
+    @property
+    def heading(self):
+        if self.marker:
+            return self.marker + self.number + "  " + self.title
+        return self.number.ljust(5) + " " + self.title
+
+    def lines(self, cols, room):
+        # Allow one spare cell per wrap before a wide character. Avoid
+        # measuring off-screen decisions whose upper bound already fits.
+        bound = len(self.decision) * (1 if self.decision.isascii() else 2)
+        height = 1 + (bound - 1) // (cols - 1)
+        if height <= room:
+            return height
+        return sum(1 for _ in islice(wrap(self.decision, cols), room + 1))
+
+
+class ChoiceList:
+    """One read-only list for a review or an inspection of the next request."""
+
+    def __init__(self, rows, cols, height, capacity, *, before=(), left=0):
+        self.cols = cols
+        self.height = height
+        self.left = left
+        self.rows = list(before)
+        self.start = len(self.rows)
+        self.anchors = {}
+        self.top = self.shown = 0
+        tray = 0
+        for style, text in rows:
+            if isinstance(text, ChoiceLine):
+                if text.marker:
+                    self.anchors[len(self.rows)] = text.number
+                if not text.decision:
+                    self.rows.extend((style, s) for s in prose(text.heading, cols))
+                    continue
+                prefix = text.marker + text.number + "  "
+                if text.marker and len(prefix) + cell_width(text.decision) <= cols:
+                    self.rows.append((style, prefix + text.decision))
+                    continue
+                size = text.lines(cols, capacity) if capacity else 1
+                if size <= capacity:
+                    tray = max(tray, size)
+                    self.anchors[len(self.rows)] = text.number
+                    self.rows.append((style, text))
+                    continue
+                # Long decisions remain readable in the main scrollback.
+                if text.marker:
+                    text = prefix + text.decision
+                else:
+                    self.rows.append((BOLD, f"{text.number}   {text.relation}"))
+                    text = text.decision
+            self.rows.extend((style, s) for s in prose(text, cols))
+        self.tray = tray
+        self.page = height - (tray + 1 if tray else 0)
+        self.limit = max(0, len(self.rows) - self.page)
+
+    def locate(self, number):
+        return next((i for i, n in self.anchors.items() if n == number), None)
+
+    def hit(self, x, y):
+        """Only visible titles can move the reader. Ignore the text beneath."""
+        x -= self.left
+        i = self.top + y
+        if 0 <= y < self.shown and 0 <= x < self.cols:
+            text = self.rows[i][1]
+            if isinstance(text, ChoiceLine) and x < cell_width(text.heading):
+                return i
+
+    def visible(self, cursor):
+        # Only move the list at an edge. On slow links most keystrokes
+        # should repaint two rows and the reader below the list.
+        if cursor < self.start:
+            self.top = min(cursor, self.limit)
+        elif not self.top <= cursor < self.top + self.page:
+            self.top = min(self.limit, max(0, cursor - self.page // 2))
+        choice = self.rows[cursor][1]
+        reading = isinstance(choice, ChoiceLine)
+        room = self.page if reading else self.height
+        lines = self.rows[self.top : self.top + room]
+        self.shown = len(lines)
+        for i, (style, text) in enumerate(lines):
+            selected = self.top + i == cursor and cursor >= self.start
+            if isinstance(text, ChoiceLine):
+                pointer = "" if text.marker else ("› " if selected else "  ")
+                text = pointer + text.heading
+            lines[i] = (BOLD + ACCENT if selected else style, text)
+        if reading:
+            title = "── " + choice.number
+            if choice.relation:
+                title += " · " + choice.relation
+            lines.append((DIM, title))
+            body = list(prose(choice.decision, self.cols))
+            if len(body) > self.tray:
+                body = wrap(choice.decision, self.cols)
+            lines.extend(("", s) for s in body)
+        return lines
 
 
 class Panel:

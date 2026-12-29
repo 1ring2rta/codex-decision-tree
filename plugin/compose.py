@@ -8,7 +8,7 @@ import json
 import hashlib
 import sqlite3
 from uuid import uuid4
-from weakref import ref
+import weakref
 
 import agent_results
 import result_sources
@@ -515,7 +515,6 @@ def choice_bytes(n, item, sizes):
 def promote_keys(packet, rows, owners, index, selection, charges, available, sizes):
     """Trade distant wording for key choices after reserving all other inputs."""
     visible = dict(zip(charges, packet["choices"], strict=True))
-    full = {n for n, item in visible.items() if "decision" in item}
     pinned = set(owners).union(
         selection.review,
         selection.result_prerequisites,
@@ -524,13 +523,18 @@ def promote_keys(packet, rows, owners, index, selection, charges, available, siz
     )
     for owner in owners:
         pinned.update(selection.result_changes.get(owner, ()))
-    pinned.update(
-        n
-        for n, item in visible.items()
-        if n in index.result_citations
-        or "dependency_count" in item
-        or item.get("status") not in (None, "read_details")
-    )
+    shown, markers = {}, {}
+    for n, item in visible.items():
+        if (
+            n in index.result_citations
+            or "dependency_count" in item
+            or item.get("status") not in (None, "read_details")
+        ):
+            pinned.add(n)
+        if "decision" in item:
+            shown[n] = charges[n]
+        elif n not in pinned:
+            markers[n] = charges[n]
     keys = {
         n
         for n, row in rows.items()
@@ -540,7 +544,7 @@ def promote_keys(packet, rows, owners, index, selection, charges, available, siz
         and not row.get("correction")
         and not row.get("result_hold")
     }
-    if keys.issubset(full):
+    if keys.issubset(shown):
         return available, visible
 
     def size(item, n=None):
@@ -548,12 +552,12 @@ def promote_keys(packet, rows, owners, index, selection, charges, available, siz
         return choice_bytes(n, item, sizes) + len(item["id"]) + 6
 
     def cost(n):
+        # Only complete, unpinned choices are eligible here. A warm price
+        # lets us skip building their dependency lists until they win space.
+        if sizes is not None and n in sizes:
+            return sizes[n] + len(label(n)) + 6
         return size(choice(n, rows[n], rows), n)
 
-    shown = {n: value for n, value in charges.items() if n in full}
-    markers = {
-        n: value for n, value in charges.items() if n not in full and n not in pinned
-    }
     # Only exchange bytes already charged to choices. Reply excerpts and
     # file paths still have at least as much space as in the first pass.
     spare = sum(markers.values())
@@ -572,7 +576,7 @@ def promote_keys(packet, rows, owners, index, selection, charges, available, siz
     )
     if selected == tuple(shown):
         return available, visible
-    chosen = {n: visible[n] for n in pinned if n in visible and n not in full}
+    chosen = {n: visible[n] for n in pinned if n in visible and n not in shown}
     room = spare + sum(shown.values())
     for n in selected:
         if n in shown:
@@ -1684,7 +1688,7 @@ class Composer:
             if self._planned_history and self._planned_history() is history:
                 replies = history.indexed
             else:
-                self._planned_history = ref(history)
+                self._planned_history = weakref.ref(history)
         selection, context, space = self.context(
             nodes,
             window,
