@@ -13,7 +13,7 @@ from context_selector import (
     replacement_choices,
 )
 from reviews import live_sources, read_receipt
-from wording import TypedEdit, mark_wording, quote_spans
+from wording import TypedEdit, comparable_words, mark_wording, quote_spans
 
 INLINE_CANDIDATES = 32
 REVIEW_PAGE_BYTES = 4096
@@ -21,7 +21,6 @@ SCOPE_CHANGE = (
     "Keep the rule on its direct targets. To change scope, retire it with "
     "the user's release_quote and add a separately quoted rule in the same batch."
 )
-_OUTER_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
 
 
 def _last_review(nodes, rows):
@@ -622,22 +621,6 @@ def check_targets(updates, rows, inspected):
                 )
 
 
-def _rule_words(text):
-    """Compare quotation boundaries only. Keep the exact evidence in storage."""
-    text = text.strip()
-    while len(text) > 1:
-        # Preserve an ellipsis or a dot used as a path, pattern or argument.
-        if (text[-1] == "。" and text[-2] != "。") or (
-            text[-1] == "." and not text[-2].isspace() and text[-2] not in "./\\*="
-        ):
-            text = text[:-1].rstrip()
-        elif _OUTER_QUOTES.get(text[0]) == text[-1]:
-            text = text[1:-1].strip()
-        else:
-            break
-    return text
-
-
 def _check_quote(quote, texts):
     if (
         not isinstance(quote, str)
@@ -659,10 +642,10 @@ def _covered_until(text, rule, at, size):
 
 def _withdrawal_words(quote, old_quote, texts):
     """Require a letter or number outside all copies of the previous rule."""
-    rule = _rule_words(old_quote)
+    rule = comparable_words(old_quote)
     if not rule:
         return True
-    if _rule_words(quote) == rule:
+    if comparable_words(quote) == rule:
         return False
     for text, start, end in quote_spans(texts):
         pos = start
@@ -1021,7 +1004,7 @@ def _project_changes(db, cutoff, batch):
     # Repeating an existing project rule is a no-op, including on older maps
     # with both scopes. The unique index covers the exact lookup.
     new = [
-        (q, _rule_words(q), evidence)
+        (q, comparable_words(q), evidence)
         for item, q, _, _, evidence in batch
         if item.get("project")
         and not db.execute(
@@ -1034,7 +1017,7 @@ def _project_changes(db, cutoff, batch):
     # One scan, with at most eight literal substrings. Keep unrelated rules in SQLite.
     matches = " OR ".join("instr(quote, ?)" for _ in new)
     owners = {
-        ref: _rule_words(quote)
+        ref: comparable_words(quote)
         for ref, quote in db.execute(
             "SELECT id,quote FROM intents WHERE cutoff=? AND quote IS NOT NULL "
             f"AND nodes!='[]' AND ({matches})",
@@ -1125,7 +1108,7 @@ def save(db, cutoff, rows, intents, *, turn, texts, review=None, historical=None
     if projects:
         scoped = set(owners.values())
         scoped.update(
-            _rule_words(q) for item, q, *_ in batch if q and item.get("nodes")
+            comparable_words(q) for item, q, *_ in batch if q and item.get("nodes")
         )
         for quote, words, evidence in projects:
             _check_project_quote(quote, words, evidence, scoped)

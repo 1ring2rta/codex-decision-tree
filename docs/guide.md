@@ -62,6 +62,8 @@ Open **Context** or **View details** and look beside the decision text.
 | **Main reworded** | Main rewrote your edit. Check whether it still says what you meant. |
 | **Edit pending** | Main has yet to apply the edit. |
 
+If Main copies the old choice back over your edit, the graph [rejects that batch](context-selector.md#decision-wording). Main can retry without asking you to type the edit again. You can still choose the original option in a new edit.
+
 Suppose you pick “Group by person” and add “Keep all labels.” Both sentences change the decision. Only “Keep all labels.” is eligible for [User intent](context-selector.md#user-intent). To write the whole edit yourself, choose **Other** or clear the suggested text and type your replacement.
 
 If you [recall that edit in chat](context-selector.md#editing-a-previous-prompt) and resend it with the `Edit D01` heading, Main still gets your message. Chat has lost the distinction between picked and typed words. To add or drop a lasting rule, send it separately or type it in the graph editor.

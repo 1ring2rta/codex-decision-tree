@@ -4,6 +4,24 @@ from dataclasses import dataclass
 import json
 import re
 
+_OUTER_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』"}
+
+
+def comparable_words(text):
+    """Compare quotation boundaries only. Keep the exact evidence in storage."""
+    text = text.strip()
+    while len(text) > 1:
+        # Preserve an ellipsis or a dot used as a path, pattern or argument.
+        if (text[-1] == "。" and text[-2] != "。") or (
+            text[-1] == "." and not text[-2].isspace() and text[-2] not in "./\\*="
+        ):
+            text = text[:-1].rstrip()
+        elif _OUTER_QUOTES.get(text[0]) == text[-1]:
+            text = text[1:-1].strip()
+        else:
+            break
+    return text
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class TypedEdit:

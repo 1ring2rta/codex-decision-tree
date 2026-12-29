@@ -147,6 +147,87 @@ class Requests(unittest.TestCase):
             self.assertNotIn("edit", read())
             self.assertNotIn("edit_source", read())
 
+    def test_repeating_the_replaced_choice_leaves_the_entire_batch_pending(self):
+        self.save_reply(5, "old", "Window split accuracy")
+        b = self.b
+        submitted = "Hold out each person as a group"
+        b.correct(b.rows[1], submitted, edit_source="picked_suggestion")
+        b.change(b.rows[1], key_override=True)
+        b.rollback(b.correct(b.rows[1], "Undelivered edit"))
+        before = Board(self.home, self.thread)
+        source = dict(id=1, revision=b.rows[1]["revision"])
+        keep = [
+            dict(id=n, revision=b.rows[n]["revision"], review="keep") for n in (2, 3, 5)
+        ]
+        quote = "Keep fold counts in the report."
+        for copy in ("Split by window", "「“Split by window.”」。"):
+            with self.assertRaisesRegex(ValueError, "D01 repeats the choice"):
+                b.record(
+                    dict(
+                        decisions=[
+                            *keep,
+                            choice("New plot"),
+                            dict(**source, decision=copy),
+                        ],
+                        intents=[dict(quote=quote, nodes=[5])],
+                    ),
+                    turn="edit",
+                    texts=(quote,),
+                )
+            b = Board(self.home, self.thread)
+            self.assertEqual((b.seq, b.rows), (before.seq, before.rows))
+            self.assertFalse(b.intents)
+            self.assertEqual(b.rows[1]["correction"], submitted)
+            self.assertTrue(all(b.rows[n]["needs_review"] for n in (2, 3, 5)))
+
+        b.record(dict(decisions=[dict(**source, decision="Split by person"), *keep]))
+        replay = Composer(Board(self.home, self.thread)).project("read", 128000, 1)
+        self.assertEqual(replay["omit"], ["old"])
+        self.assertFalse(replay["recalled"])
+        item = next(d for d in replay["context"]["choices"] if d["id"] == "D01")
+        self.assertEqual(item["decision"], "Split by person")
+        self.assertEqual(item["edit"], "reworded")
+        self.assertEqual(item["edit_source"], "picked_suggestion")
+
+    def test_an_edit_is_checked_across_writes_only_in_its_own_review(self):
+        b = self.b
+        b.correct(b.rows[1], "Split by person")
+        review = (1, b.rows[1]["review_span"][0])
+        ack = dict(id=1, revision=2, decision="Split by person")
+        old = dict(choice("Split by window"), id=1, revision=3)
+        with self.assertRaisesRegex(ValueError, "D01 repeats"):
+            b.record(dict(decisions=[ack, old]), review=review, turn="edit")
+        b.record(dict(decisions=[ack]), review=review, turn="edit")
+        b = Board(self.home, self.thread)
+        with self.assertRaisesRegex(ValueError, "D01 repeats"):
+            b.record(dict(decisions=[old]), review=review, turn="edit")
+        self.assertEqual(b.rows[1]["edit"], "as_submitted")
+        b.record(dict(decisions=[old]), turn="later")
+        self.assertEqual(b.rows[1]["value"]["decision"], "Split by window")
+        self.assertNotIn("edit", b.rows[1])
+
+    def test_user_can_choose_the_old_text_and_technical_changes_still_count(self):
+        b = self.b
+        for original, submission, answer in (
+            ("Split by window", "「Split by window。」", "Split by window"),
+            ("Use CPU", "Use lowercase", "Use cpu"),
+            ("Run in ./", "Use this directory", "Run in ./."),
+            ("Keep both files", "Keep one file", "Keep  both files"),
+        ):
+            if b.rows[1]["value"]["decision"] != original:
+                update = dict(choice(original), id=1, revision=b.rows[1]["revision"])
+                b.record(dict(decisions=[update]))
+            b.correct(b.rows[1], submission)
+            ack = dict(id=1, revision=b.rows[1]["revision"], decision=answer)
+            b.record(dict(decisions=[ack]))
+            self.assertEqual(b.rows[1]["value"]["decision"], answer)
+        b.correct(b.rows[1], "Group by person")
+        b.correct(b.rows[1], "Keep  both files")
+        ack = dict(id=1, revision=b.rows[1]["revision"], decision="Keep  both files")
+        with patch("reviews.receipt_root", side_effect=AssertionError("unexpected read")):
+            b.record(dict(decisions=[ack]))
+        self.assertEqual(b.rows[1]["edit"], "as_submitted")
+
     def test_earlier_adapters_need_a_verified_pair_not_a_processed_flag(self):
         b = self.b
         # Old maps have no edit annotation. Read just the adjacent revisions

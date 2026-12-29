@@ -21,6 +21,7 @@ from reviews import (
     changed_inputs,
     opening_change,
     read_receipt,
+    repeats_previous_choice,
 )
 from reconcile import mark_inherited
 from context_pages import (
@@ -1556,6 +1557,22 @@ class Board:
             # Nothing has been appended yet, including quotes in this batch.
             if check_inputs is not None and not navigation:
                 check_inputs()
+            # Check against the original rows even if the batch writes one
+            # card twice or confirms a dependent before its source.
+            for n, _, value in changes:
+                if "decision" not in value or n not in self.rows:
+                    continue
+                row = self.rows[n]
+                if not row["correction"] and not (review and n == review[0]):
+                    continue
+                if repeats_previous_choice(
+                    db, self.cutoff, row, self.files.workspace, value["decision"]
+                ):
+                    raise ValueError(
+                        f"{label(n)} repeats the choice the user replaced. "
+                        "No decisions or rules were saved in this batch. "
+                        "Retry with the edited choice or leave it pending if unclear."
+                    )
             for n in cited:
                 refs = rows[n].get("result_refs")
                 if (

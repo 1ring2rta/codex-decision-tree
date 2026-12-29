@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import json
 
 from context_selector import dependency_order
-from wording import mark_wording, read_row
+from wording import comparable_words, mark_wording, read_row
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +190,7 @@ def citation_delta(before, after, lost=()):
     """Compare versioned report bindings without disclosing the bindings."""
     removed = set(map(int, before.keys() - after.keys())).difference(lost)
     result = {}
-    for field, ids in (
+    for key, ids in (
         ("added_results", after.keys() - before.keys()),
         ("removed_results", removed),
         (
@@ -199,7 +199,7 @@ def citation_delta(before, after, lost=()):
         ),
     ):
         if ids:
-            result[field] = sorted(map(int, ids))
+            result[key] = sorted(map(int, ids))
     return result
 
 
@@ -232,7 +232,7 @@ def changed_inputs(db, board, rows, changes):
         current = row["value"].get("depends_on", ())
         if previous != current:
             previous, current = set(previous), set(current)
-            for field, diff in (
+            for key, diff in (
                 ("added", current - previous),
                 ("removed", previous - current),
             ):
@@ -240,9 +240,9 @@ def changed_inputs(db, board, rows, changes):
                     p for p in diff if p in rows and not rows[p].get("retired")
                 )
                 if live:
-                    change[field] = live[:4]
+                    change[key] = live[:4]
                     if len(live) > 4:
-                        change["more_" + field] = len(live) - 4
+                        change["more_" + key] = len(live) - 4
         if change:
             result[n] = change
     return result
@@ -266,7 +266,7 @@ def read_receipt(db, cutoff, owner):
         return root["id"], root["review_span"], root.get("review_base", owner)
 
 
-def opening_change(db, cutoff, row, workspace):
+def _opening_rows(db, cutoff, row, workspace):
     """Seek just the edit and the last version before its entire transaction."""
     owner = row["review_span"][0]
     root = receipt_root(db, cutoff, owner)
@@ -289,6 +289,30 @@ def opening_change(db, cutoff, row, workspace):
         refs = item.get("result_refs")
         if refs and refs.get("workspace") != workspace:
             return
+    return old, root
+
+
+def repeats_previous_choice(db, cutoff, row, workspace, proposed):
+    """Check the user's edit even if Main already acknowledged it in this review."""
+    if proposed == row["value"]["decision"] or not row.get("review_span"):
+        return False
+    pair = _opening_rows(db, cutoff, row, workspace)
+    if not pair:
+        return False
+    old, root = pair
+    submitted = root.get("correction")
+    if not submitted:
+        return False  # A review opened by a chat rewrite has no submitted edit.
+    previous = old.get("correction") or old["value"]["decision"]
+    words = comparable_words(proposed)
+    return words == comparable_words(previous) and words != comparable_words(submitted)
+
+
+def opening_change(db, cutoff, row, workspace):
+    pair = _opening_rows(db, cutoff, row, workspace)
+    if not pair:
+        return
+    old, root = pair
     previous = old.get("correction") or old["value"]["decision"]
     change = dict(previous_revision=old["revision"])
     if previous != row["value"]["decision"]:

@@ -121,12 +121,20 @@ def repair(first):
     assert "Human review 6900/7352" in output(verified)
     event = events["decision_event"]
     assert {row["id"] for row in event["review"]} == {2, 4}
-    updates = [
-        dict(id=1, revision=event["revision"], decision="Hold out people"),
-        *(dict(**row, review="keep") for row in event["review"]),
-    ]
+    assert event["previous"] == "Split by window"
+    # The previous wording is still visible in the tool history. Copying
+    # it back must leave both downstream revisions available for the retry.
+    source = dict(id=1, revision=event["revision"])
+    keep = [dict(**row, review="keep") for row in event["review"]]
+    stale = [*keep, dict(**source, decision=event["previous"])]
+    retry = yield tui.record_call(
+        verified, str(len(tui.requests)), dict(decisions=stale)
+    )
+    failed = tui.record_result(retry)
+    assert "D01 repeats the choice" in failed["error"] and "saved" not in failed
+    updates = [dict(**source, decision="Hold out people"), *keep]
     answer = yield tui.record_call(
-        verified, str(len(tui.requests)), dict(decisions=updates)
+        retry, str(len(tui.requests)), dict(decisions=updates)
     )
     assert "error" not in tui.record_result(answer)
 
@@ -211,8 +219,8 @@ def edit_split():
     tui.wait_for("Downstream review · 2")
     start = len(tui.requests)
     tui.key("Enter")
-    tui.wait_for(f"Local response {start+5}", 24)
-    assert len(tui.requests) == start + 5
+    tui.wait_for(f"Local response {start + 6}", 24)
+    assert len(tui.requests) == start + 6
     packet = tui.requests[start]
     assert "Human review" not in str(packet["input"])
     return packet
