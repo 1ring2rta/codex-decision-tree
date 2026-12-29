@@ -1,12 +1,14 @@
 # Codex Decision Tree
 
-**Change an early decision in Codex CLI. Keep working in the same chat.**
+*Towards an unbiased human-on-the-loop workflow*
 
-Codex fills in details you leave open. Type `/decision` to see those choices, change one and find the work that depends on it.
+**What did Codex decide for you?** A choice the model made on turn one can look like your requirement by turn fifty. Type `/decision` in Codex CLI to find it, change it and keep working in the same chat.
 
 [![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](#quick-start)
 
 In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. Click **› 11 to review** to see those choices. Leave the other 98 for later.
+
+Our goal is to make a model's assumption easy to question even after work has built up around it. You can [inspect your original words alongside the decisions](docs/context-selector.md#user-intent) and check which ones shape the next request.
 
 [Try it](#quick-start) · [Controls](docs/guide.md#controls) · [How context works](docs/context-selector.md) · [Agent handoffs](docs/handoff.md) · [Compatibility](docs/guide.md#compatibility) · [Upstream proposal](https://github.com/openai/codex/issues/70469)
 
