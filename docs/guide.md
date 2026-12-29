@@ -212,6 +212,10 @@ Run `/decision`, click D03 or move to it with the arrows, then press **Esc**. **
 
 When **Working · D03 + D04** is visible, click **D04** in the heading to preview just that path, even if the card is off screen. This works like `/decision D04`. Click **D03** to compare. Automatic goal continuations still use both cards.
 
+To trace a result, click **D02** in **From D02** on the card. You can also click a connection in the zoomed view or the ID at the start of a **Context** row. Only complete IDs in graph labels open cards. IDs in prose, quotes and filenames stay plain text.
+
+Click **‹ Back** to restore your previous preview, including any cards you combined. On a narrow screen use **Enter → Explore project → Return from branch**.
+
 To cancel a preview, click **↩ Working** at the top right or choose **Enter → More actions → Cancel preview**. Both return to chat and clear any cards you temporarily selected. If a turn finished while you were exploring, your next input follows the latest working branches. This also works with **Full conversation**. If you already pressed **Esc**, use `/decision` to focus the graph again.
 
 Type `/decision D03+D04` to preview two cards together. To pick them on the map, open D04, choose **More actions → Select to combine** and move to D03. Choose **Work from 2 cards** to set the position immediately. One selection can include up to eight cards.
@@ -627,4 +631,6 @@ python3 tests/rewind.py bin/codex --resume-with "$other"
 
 These tests inspect model requests for the goal, user rules, review scope, recovered working cards and [rewound prompts](context-selector.md#editing-a-previous-prompt). To start in portable mode, replace `--compose` with `--portable` for continuity and add `--portable` for goal review, reconnect and rewind.
 
-The performance probe compares stock Codex, the dormant adapter and active tracking at 148 × 38. The dormant adapter still handles slash commands. After `/decisions off`, stock Codex handles the session. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The graph uses changed rows for navigation. The sidebar caches rendered rows, limits ordinary line clears to the chat area, and sleeps between events. The additional display process defaults to at most four Tokio workers and respects an existing `TOKIO_WORKER_THREADS`. The private backend also receives the path to its local composition socket.
+The performance probe compares stock Codex, the dormant adapter and active tracking at 148 × 38. It measures time to first model label, one second of idle process-tree CPU and output, proportional memory, and echoed input for 32 keystrokes. The dormant adapter still handles slash commands. After `/decisions off`, stock Codex handles the session.
+
+The graph repaints changed rows and checks the tracking flag once per frame. The extra display process defaults to at most four Tokio workers and, on builds using prefixed jemalloc, two arenas. Existing `TOKIO_WORKER_THREADS` and `_RJEM_MALLOC_CONF` values take precedence. These defaults apply only to the display process.

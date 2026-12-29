@@ -69,6 +69,15 @@ EOL = re.compile(rb"(\x1b\[[0-9]+;([0-9]+)H(?:\x1b\[[0-9;]*m)*)\x1b\[(?:0)?K")
 ERASE = re.compile(rb"\x1b\[[0-9;?]*[JKST]|\n|\x1b[DM]")
 
 
+def display_env():
+    """Limit the extra TUI's worker and jemalloc pools on large hosts."""
+    return {
+        "TOKIO_WORKER_THREADS": str(min(4, os.cpu_count() or 1)),
+        "_RJEM_MALLOC_CONF": "narenas:2",
+        **os.environ,
+    }
+
+
 def emit(fd, data):
     view = memoryview(data)
     while view:
@@ -206,6 +215,10 @@ class Terminal:
         self.delayed_draw = None
         if self.master is None or self.released:
             return
+        with self.panel.drawing():
+            self.draw_panel(menu_only)
+
+    def draw_panel(self, menu_only):
         if self.kitty_keys:
             self.graph_keyboard(
                 self.panel.captured
@@ -1065,11 +1078,7 @@ class Terminal:
                     signal.SIGTERM,
                 ):
                     signal.signal(sig, signal.SIG_DFL)
-                # Only the display client. Keep the backend and user shells untouched.
-                os.environ.setdefault(
-                    "TOKIO_WORKER_THREADS", str(min(4, os.cpu_count() or 1))
-                )
-                os.execv(args[0], args)
+                os.execve(args[0], args, display_env())
             finally:
                 os._exit(127)
         os.set_blocking(master, False)

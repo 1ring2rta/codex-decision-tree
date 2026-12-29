@@ -644,6 +644,143 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIsNone(v.prompt_selection())
         self.assertEqual(c.work, (note, 3))
 
+    def test_follow_a_source_and_restore_an_explicit_join_in_one_click(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        ui.command("D04+D03")
+        for size in ((12, 79), (24, 151)):
+            before = self.screen(*size)
+            x, y = self.point("From D02", *size)
+            for button, release in ((35, False), (0, True), (2, False)):
+                v.mouse(button, x + 6, y, release)
+                self.assertEqual(v.prompt_selection(), (4, 3))
+            v.mouse(0, x + 6, y, False)
+            self.assertEqual(v.prompt_selection(), (2,))
+            # A second press before repaint must not select the old card.
+            v.mouse(0, x + 6, y, False)
+            self.assertEqual(v.prompt_selection(), (2,))
+            self.assertFalse(v.menu)
+            self.assertIn("‹ Back", self.screen(*size))
+            self.assertEqual(v.context_preview.nodes, (2,))
+            v.mouse(0, *self.point("‹ Back", *size), False)
+            self.assertEqual(v.prompt_selection(), (4, 3))
+            self.assertEqual(self.screen(*size), before)
+            self.assertEqual(c.work, (3, 4))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_return_restores_the_viewport_after_a_source_scrolled_off_screen(self):
+        chain = [
+            dict(
+                decision=f"Choice {n}",
+                reason="Why",
+                impact="What",
+                depends_on=[n - 1] if n > 1 else [],
+            )
+            for n in range(1, 10)
+        ]
+        self.board.record(dict(decisions=chain))
+        self.composer.use([9])
+        self.ui.command("D09")
+        v = self.view
+        x, y = self.point("From D08", 12, 79)
+        v.mouse(0, x + 5, y, False)
+        before = self.screen(12, 79)
+        self.assertIn("8–9 / 9", before)
+        x, y = self.point("From D07", 12, 79)
+        v.mouse(0, x + 5, y, False)
+        self.assertIn("7–8 / 9", self.screen(12, 79))
+        v.mouse(0, *self.point("‹ Back", 12, 79), False)
+        self.assertEqual(self.screen(12, 79), before)
+
+    def test_source_count_and_separators_keep_the_selection(self):
+        self.fork()
+        result = dict(
+            decision="Report", reason="Why", impact="What", depends_on=[1, 2, 3, 4, 5]
+        )
+        self.board.record(dict(decisions=[result]))
+        self.ui.command("D06+D04")
+        v = self.view
+        x, y = self.point("From D01 D02 D03 +2", 17, 61)
+        for offset in (8, 17, 18):
+            v.mouse(0, x + offset, y, False)
+            self.assertEqual(v.prompt_selection(), (6, 4))
+        v.mouse(0, x + 15, y, False)
+        self.assertEqual(v.prompt_selection(), (3,))
+
+    def test_compact_and_wide_generated_ids_open_the_same_card(self):
+        self.fork()
+        ui, v, c = self.ui, self.view, self.composer
+        self.screen(12, 79)
+        ui.focus = True
+        for rows, cols, part, target in (
+            (12, 79, "Context   D03 D04 D02 D01", 1),
+            (12, 79, "Related D05", 5),
+            (26, 148, "↳ D02", 2),
+            (26, 148, "Depends on", 1),
+            (26, 148, "Feeds", 4),
+            (26, 148, "Related", 5),
+        ):
+            if part in ("Related D05", "Depends on", "Feeds", "Related"):
+                v.select(2)
+            elif part == "↳ D02":
+                v.select(3)
+            lines = self.screen(rows, cols).splitlines()
+            y = next(i for i, row in enumerate(lines) if part in row)
+            x = lines[y].rindex(f"D{target:02}")
+            v.mouse(0, sum(map(width, lines[y][:x])) + 2, y, False)
+            self.assertEqual(v.prompt_selection(), (target,), (part, lines[y]))
+            self.assertTrue(ui.focus)
+        self.assertEqual(c.work, (3, 4))
+        self.assertFalse(ui.bridge.writer)
+
+    def test_click_only_generated_ids_and_never_the_contents_of_a_row(self):
+        self.fork()
+        ui, v, b = self.ui, self.view, self.board
+        b.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Inspect output D05 and keep the original JSON.",
+                        title="Read D04.json",
+                        depends_on=[3],
+                        reason="Check D02.",
+                        impact="D01 in the text.",
+                    )
+                ]
+            ),
+            origins=(4,),
+        )
+        ui.focus = True
+        v.select(6)
+        rows, cols = 30, 168
+        text = self.screen(rows, cols)
+        row = next(s for s in text.splitlines() if "● D06" in s)
+        x = sum(map(width, row[: row.rindex("D04.json")]))
+        v.mouse(0, x, text.splitlines().index(row), False)
+        self.assertEqual(v.prompt_selection(), (6,))
+        v.mouse(0, *self.point("D05 and", rows, cols), False)
+        self.assertEqual(v.prompt_selection(), (6,))
+        v.act("scale")
+        line = next(
+            s for s in self.screen(rows, cols).splitlines() if "Derived from" in s
+        )
+        y = self.point("Derived from", rows, cols)[1]
+        x = sum(map(width, line[: line.rindex("D04")]))
+        v.mouse(0, x + 1, y, False)
+        self.assertEqual(v.prompt_selection(), (4,))
+        self.assertTrue(v.canvas.overview)
+        v.mouse(0, *self.point("‹ Back", rows, cols), False)
+        self.assertEqual(v.prompt_selection(), (6,))
+        v.canvas.hover = 2
+        x, y = self.point("Related", rows, cols)
+        v.mouse(0, cols - 2, y, False)
+        self.assertEqual(v.prompt_selection(), (6,))
+        v.canvas.hover = None
+        y = self.point("Derived from", rows, cols)[1]
+        b.change(b.rows[4], key_override=True)
+        v.mouse(0, cols - 2, y, False)
+        self.assertEqual(v.prompt_selection(), (6,))
+
     def test_cancel_preview_from_more_actions_leaves_no_temporary_selection(self):
         self.fork()
         ui, v = self.ui, self.view

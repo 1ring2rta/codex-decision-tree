@@ -2242,6 +2242,52 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.ui.board.flag.unlink()
         self.assertFalse(self.ui.workspace)
 
+    async def test_one_tracking_read_per_frame_including_clickable_labels(self):
+        self.fixture()
+        t, ui = self.term, self.ui
+        ui.board.record(
+            dict(
+                decisions=[
+                    dict(
+                        decision="Report",
+                        reason="why",
+                        impact="what",
+                        depends_on=[1, 2],
+                    )
+                ]
+            )
+        )
+        self.focus_graph("/decision D03")
+        flag = ui.board.flag
+        original = Path.is_file
+        reads = Mock()
+
+        def inspect(path):
+            if path == flag:
+                reads()
+            return original(path)
+
+        with (
+            patch("terminal.emit"),
+            patch("terminal.termios.tcgetwinsize", return_value=(48, 158)),
+            patch("terminal.termios.tcsetwinsize"),
+            patch.object(t, "master", 10),
+            patch.object(Path, "is_file", inspect),
+        ):
+            for zoom in (False, True):
+                if zoom:
+                    ui.project.act("scale")
+                reads.reset_mock()
+                t.draw()
+                reads.assert_called_once_with()
+            with patch.object(t, "draw_workspace", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    t.draw()
+            flag.unlink()
+            self.assertFalse(ui.workspace)
+            self.assertFalse(ui.project.tracking)
+        t.send.assert_not_called()
+
     async def test_short_action_menu_keeps_the_composer_and_viewport(self):
         self.open()
         t = self.term

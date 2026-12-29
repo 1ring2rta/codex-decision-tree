@@ -1,5 +1,6 @@
 """Terminal-independent panel model. Navigation keys never pass through to Codex."""
 
+from contextlib import contextmanager
 from functools import lru_cache
 from itertools import islice
 import re
@@ -52,16 +53,21 @@ def pair(left, right, cols):
     return left + " " * gap + right if gap > 0 else left
 
 
+def names(nodes, width, separator=" ", *, format_id=card_label):
+    """Show complete IDs and the number of hidden IDs."""
+    result = ""
+    for i, n in enumerate(nodes):
+        candidate = (result + separator if result else "") + format_id(n)
+        left = len(nodes) - i - 1
+        if len(candidate) + (len(f" +{left}") if left else 0) > width:
+            return (result + f" +{left+1}").strip()
+        result = candidate
+    return result
+
+
 def preview_ids(affected, cols):
-    label = f"Affects {len(affected)} "
-    for i, number in enumerate(affected):
-        rest = len(affected) - i - 1
-        suffix = f" +{rest}" if rest else ""
-        candidate = label + " " + tag(number)
-        if len(candidate + suffix) > cols:
-            return label + f" +{rest + 1}"
-        label = candidate
-    return label
+    prefix = f"Affects {len(affected)}  "
+    return prefix + names(affected, cols - len(prefix))
 
 
 def wrap(text, limit):
@@ -125,6 +131,7 @@ class Panel:
     def __init__(self, repaint, *, graph_native=False):
         self.repaint = repaint
         self.graph_native = graph_native
+        self._frame_tracking = None
         self.bridge = None
         self.select(None)
 
@@ -169,11 +176,26 @@ class Panel:
             self.open_project()
         self.repaint()
 
+    @contextmanager
+    def drawing(self):
+        """Use one flag read across the synchronous layout, image and text passes."""
+        previous = self._frame_tracking
+        if self.project:
+            self._frame_tracking = self.board.tracking_requested
+        try:
+            yield
+        finally:
+            self._frame_tracking = previous
+
+    @property
+    def tracking(self):
+        if self._frame_tracking is not None:
+            return self._frame_tracking
+        return self.board.tracking_requested
+
     @property
     def workspace(self):
-        return bool(
-            self.graph_native and self.project and self.board.tracking_requested
-        )
+        return bool(self.graph_native and self.project and self.tracking)
 
     @property
     def side_open(self):

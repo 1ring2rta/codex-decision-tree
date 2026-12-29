@@ -25,7 +25,7 @@ from mcp import TOOL
 from graph import Graph, is_key
 from panel import HOME, END, DOWN, UP, LEFT, RIGHT, ENTER, ESC
 from panel import INPUT, RESET, Panel, prose
-from terminal import Terminal
+from terminal import Terminal, display_env
 
 CHOICE = dict(
     group=["Export", "Format"],
@@ -1360,6 +1360,17 @@ class TestGraph(unittest.TestCase):
 
 
 class TestAppStartup(unittest.IsolatedAsyncioTestCase):
+    def test_display_defaults_are_local_and_respect_explicit_settings(self):
+        with patch.dict(os.environ, {"TERM": "xterm"}, clear=True):
+            env = display_env()
+            self.assertEqual(env["_RJEM_MALLOC_CONF"], "narenas:2")
+            self.assertEqual(
+                env["TOKIO_WORKER_THREADS"], str(min(4, os.cpu_count() or 1))
+            )
+            self.assertEqual(dict(os.environ), {"TERM": "xterm"})
+            os.environ.update(_RJEM_MALLOC_CONF="narenas:8", TOKIO_WORKER_THREADS="3")
+            self.assertEqual(display_env(), dict(os.environ))
+
     async def asyncSetUp(self):
         from main import app_servers
 

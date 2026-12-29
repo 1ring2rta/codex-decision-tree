@@ -511,7 +511,7 @@ class Graphics:
 
     def draw(self, view, size, render, *args, **kwargs):
         canvas = view.canvas
-        if self.opt_in and view.board.enabled and self.multiplexed():
+        if self.opt_in and view.tracking and self.multiplexed():
             canvas.tmux_images = True
             self.opt_in = False
         retry = canvas.retry_images
@@ -530,7 +530,7 @@ class Graphics:
         enabled = (
             canvas.overview
             and not view.modal
-            and view.board.enabled
+            and view.tracking
             and size[0] >= 6
             and size[1] >= 32
         )
@@ -542,7 +542,7 @@ class Graphics:
             if canvas.overview and not view.modal:
                 canvas.display = (
                     "Enlarge the terminal for inline images."
-                    if view.board.enabled
+                    if view.tracking
                     else "Inline images require an active graph."
                 )
         elif self.checked != check or (

@@ -8,7 +8,7 @@ from itertools import islice
 
 from components import label
 from context_selector import dependency_order
-from panel import BOLD, DIM, RESET, REVIEW, cell_width, fit, prose
+from panel import BOLD, DIM, RESET, REVIEW, cell_width, fit, names, prose
 
 TEAL = "\033[38;5;80m"
 CURSOR = "\033[1;48;5;80;38;5;16m"
@@ -92,14 +92,14 @@ def card_lines(
     parents=(),
     origins=(),
 ):
-    """Return both headings and one shared body for every highlight color."""
+    """Keep the generated source legend separate from arbitrary card text."""
     name = f"{symbol} {label(node)}"
     if height < 3 or cols < 12:
         if height == 1 or cols < 3:
             head = fit(name + " " + (caption or text), cols)
-            return (head, head), ()
+            return (head, head), (), ""
         head = fit(name, cols - 2) + (status or " ")
-        return (" " + head, "▸" + head), (fit(caption or text, cols),)
+        return (" " + head, "▸" + head), (fit(caption or text, cols),), ""
 
     prefix = fit(name, cols - 5).rstrip()
     tail = f" {status} " if status else " "
@@ -121,18 +121,12 @@ def card_lines(
     legend = ""
     sources = parents or origins
     if sources and cols >= 16:
-        text = "From" if parents else "Derived from" if cols >= 22 else "Via"
-        for i, parent in enumerate(sources):
-            remainder = len(sources) - i - 1
-            candidate = text + " " + label(parent)
-            if len(candidate) + (len(f" +{remainder}") if remainder else 0) > cols - 6:
-                text += f" +{remainder + 1}"
-                break
-            text = candidate
+        source = "From" if parents else "Derived from" if cols >= 22 else "Via"
+        text = source + " " + names(sources, cols - len(source) - 7)
         if len(text) <= cols - 6:
             legend = text
     lines.append(DIM + "╰ " + legend.ljust(cols - 2))
-    return ("╭" + head, "┏" + head), lines
+    return ("╭" + head, "┏" + head), lines, legend
 
 
 class Layout:
@@ -734,11 +728,13 @@ class Canvas:
                     view.graph.parents.get(node, ()),
                     view.graph.origins.get(node, ()),
                 )
-            heads, body = painted[style]
+            heads, body, legend = painted[style]
             x = left(i)
             grid[top].append((x, card, (CURSOR if active else shade) + heads[active]))
             if workspace and view.panel.focus:
                 y = top + self.offset
+                if legend:
+                    view.addresses(x + 2, y + len(body), legend)
                 view.hits.append((x, x + card, y, y + 1 + len(body), node))
             for y, line in enumerate(body, top + 1):
                 grid[y].append((x, card, line))

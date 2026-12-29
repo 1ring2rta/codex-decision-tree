@@ -4,6 +4,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from copy import copy
 from itertools import islice
+from typing import NamedTuple
 
 from actions import (
     Actions,
@@ -15,7 +16,7 @@ from actions import (
     ReviewTarget,
 )
 from board import processed
-from graph import card_ids, is_key, tag
+from graph import CARD, card_ids, is_key, tag
 from panel import (
     ACCENT,
     BOLD,
@@ -50,6 +51,16 @@ def cell(style, text, width):
 
 def ids(numbers):
     return "  ".join(map(label, numbers))
+
+
+class CardLinks(NamedTuple):
+    text: str
+    work: tuple = ()
+
+    def at(self, offset):
+        for match in CARD.finditer(self.text):
+            if match.start() <= offset < match.end():
+                return match[0]
 
 
 class Project:
@@ -161,14 +172,18 @@ class Project:
         self.clear_seq = self.board.seq, self.board.input_version
         self.clear_picker = Picker(["Cancel", "Clear this chat’s map"])
 
+    def remember(self, preview=None):
+        self.trail.append((self.node, preview, self.canvas.overview, self.canvas.origin))
+
     def visit(self, n):
         """Browse a branch and preserve the previous preview for Return."""
-        self.trail.append((self.node, (tuple(self.picks), self.browsed)))
+        self.remember((tuple(self.picks), self.browsed))
         self.picks.clear()
         self.select(n)
 
     def select(self, n):
         self.controls.clear()
+        self.hits.clear()
         self.canvas.hover = None
         self.preview_revision += 1
         self.browsed = True
@@ -299,6 +314,7 @@ class Project:
             self.browsed = False
         if captured and height <= 2:
             self.hits.clear()
+            self.controls.clear()
             # A short split can leave room for a title but no map. Keep
             # both the focused card and the way back to chat visible.
             card = "No active decisions"
@@ -329,7 +345,7 @@ class Project:
                     action = " Connections" if linked else " Actions"
                     if len(hint + action) + 2 <= width:
                         hint += action
-            elif self.board.enabled and self.board.can_undo_clear:
+            elif self.tracking and self.board.can_undo_clear:
                 hint += "   Enter Restore"
             self.navigation(
                 "  Esc Chat" if ui.message else "  " + hint,
@@ -346,6 +362,21 @@ class Project:
                 and start >= len(hint) + 6
                 and (zoom := self.zoom_label)
             ):
+                # A jump out of an existing preview can be reversed without
+                # reopening Connections. Keep Zoom in the same cells.
+                if self.browsed and self.trail:
+                    previous, preview, _, _ = self.trail[-1]
+                    back = "‹ Back"
+                    x = start - len(back) - 4
+                    if (
+                        x >= len(hint) + 6
+                        and preview
+                        and any(preview)
+                        and self.available(previous)
+                        and all(map(self.available, preview[0]))
+                    ):
+                        hint = hint.ljust(x - 2) + back
+                        self.controls.append((height - 1, x, x + len(back), "return"))
                 hint = hint.ljust(start - 2) + zoom
                 self.controls.append((height - 1, start, start + len(zoom), "scale"))
         elif ui.message:
@@ -377,6 +408,11 @@ class Project:
     def clickable(self):
         return bool(self.controls or self.bar or self.hits)
 
+    def addresses(self, x, y, text, *, work=()):
+        """Register a generated label run. Resolve the clicked ID only on press."""
+        if text and self.panel.focus and not self.board.read_only:
+            self.controls.append((y, x, x + len(text), CardLinks(text, work)))
+
     def navigation(self, hint, height, width, *, enter=None):
         """Only register visible navigation labels. A confirmation still needs Enter."""
         for label, key in (("Esc", ESC), ("Enter", enter)):
@@ -395,6 +431,11 @@ class Project:
             self.board.seq,
             self.parts.version,
         )
+
+    @property
+    def tracking(self):
+        """Display only. Input and writes check the live board."""
+        return not self.board.read_only and self.panel.tracking
 
     @property
     def pointing(self):
@@ -424,7 +465,7 @@ class Project:
             self.menu = None
             self.panel.message = "Connections changed. Open the card again."
             return
-        self.trail.append((self.node, None))
+        self.remember()
         if node < 0:
             self.timeline = False
         self.select(node)
@@ -440,7 +481,25 @@ class Project:
         if button == 0 and self.panel.focus:
             for row, left, right, key in self.controls:
                 if row == y and left <= x < right:
-                    if key in ("details", "scale", "pixels"):
+                    if isinstance(key, CardLinks):
+                        address = key.at(x - left)
+                        if (
+                            not address
+                            or not self.map_current
+                            or not self.board.enabled
+                        ):
+                            return
+                        # Work can advance without changing the displayed graph.
+                        c = self.panel.composer
+                        if key.work and (not c or key.work != c.valid(c.work)):
+                            return
+                        if (
+                            self.picks
+                            or not self.browsed
+                            or address != label(self.node)
+                        ):
+                            self.open_address(address, focus=True)
+                    elif key in ("details", "scale", "pixels", "return"):
                         self.controls.clear()
                         if not self.map_current:
                             return
@@ -475,17 +534,6 @@ class Project:
                 if left <= x < right and top <= y < bottom:
                     if node is None:
                         self.act("cancel_preview")
-                    elif isinstance(node, tuple):
-                        # Work can advance without changing the displayed graph.
-                        saved, target = node
-                        composer = self.panel.composer
-                        if (
-                            self.board.enabled
-                            and composer
-                            and saved == composer.valid(composer.work)
-                            and (self.picks or self.prompt_selection() != (target,))
-                        ):
-                            return self.open_address(label(target), focus=True)
                     else:
                         self.select(node)
                     self.panel.repaint()
@@ -762,7 +810,7 @@ class Project:
             self.jump_key(True)
         elif action == "return":
             while self.trail:
-                previous, preview = self.trail.pop()
+                previous, preview, overview, origin = self.trail.pop()
                 if self.available(previous) and (previous > 0 or not self.timeline):
                     if preview:
                         picks, browsed = preview
@@ -770,6 +818,9 @@ class Project:
                             continue
                         self.picks = dict.fromkeys(picks)
                     self.select(previous)
+                    # Pan will still clamp the position after a resize.
+                    if overview == self.canvas.overview:
+                        self.canvas.origin = origin
                     if preview:
                         self.browsed = browsed
                     return

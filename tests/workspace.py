@@ -31,10 +31,10 @@ def back_to_chat():
     assert tui.cursor()[2]
 
 
-def click(text):
+def click(text, offset=0):
     wait_for(text)
     y, x = next(
-        (y, line.index(text) + 1)
+        (y, line.index(text) + 1 + offset)
         for y, line in enumerate(screen().splitlines(), 1)
         if text in line
     )
@@ -322,6 +322,10 @@ def workspace():
     click("Bundle files")
     wait_for("┏◇ D02")
     click("D10")
+    wait_for("┏◇ D10")
+    click("From D08", len("From "))
+    wait_for("┏◇ D08")
+    click("‹ Back")
     wait_for("┏◇ D10")
     click("Working · D09 + D10")
     wait_for("/decision Graph")

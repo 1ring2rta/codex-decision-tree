@@ -12,7 +12,6 @@ from components import label, plain
 from compose import History, PORTABLE_WINDOW
 from context_pages import inline_nodes
 from context_selector import dependency_order
-from graph import CARD
 from panel import (
     ACCENT,
     BOLD,
@@ -22,6 +21,7 @@ from panel import (
     RULE,
     cell_width,
     fit,
+    names,
     pair,
     prose,
 )
@@ -46,18 +46,6 @@ def empty_rows(view, width):
     if cell_width(row) <= width - 4:
         return [row]
     return [title, *prose(hint, width - 4)][:5]
-
-
-def names(nodes, width, separator=" ", *, format_id=label):
-    """Show complete IDs and the number of hidden IDs."""
-    result = ""
-    for i, n in enumerate(nodes):
-        candidate = (result + separator if result else "") + format_id(n)
-        left = len(nodes) - i - 1
-        if len(candidate) + (len(f" +{left}") if left else 0) > width:
-            return (result + f" +{left+1}").strip()
-        result = candidate
-    return result
 
 
 def joined_names(nodes, width):
@@ -471,7 +459,8 @@ class ContextPreview:
     def heading(self, view, width, x, y):
         title = "Context" if self.active else "Preview"
         if view.panel.focus and len(title) <= width:
-            view.controls.append((y, x, x + len(title), "details"))
+            # The heading shares a line with the compact path.
+            view.controls.insert(0, (y, x, x + len(title), "details"))
         return title
 
     def render(self, view, height, width, *, origin=None, shown_work=()):
@@ -479,8 +468,11 @@ class ContextPreview:
         self.update(view, workspace=workspace)
         out = []
 
-        def line(style, text, right=""):
-            out.append(style + fit(pair(text, right, width), width) + RESET)
+        def line(style, text, right="", *, links=False):
+            row = pair(text, right, width)
+            if links and origin and len(out) < height and len(row) <= width:
+                view.addresses(origin[0], origin[1] + len(out), row)
+            out.append(style + fit(row, width) + RESET)
 
         counted = False
         if workspace:
@@ -494,11 +486,11 @@ class ContextPreview:
             choices = self.summary.count if counted else joined_names(self.nodes, room)
             delta = self.difference(width)
             if delta and len(heading) + len(choices) + len(delta) + 5 <= width:
-                line(TEAL + BOLD, heading + "   " + choices, delta)
+                line(TEAL + BOLD, heading + "   " + choices, delta, links=True)
             else:
-                line(TEAL + BOLD, heading, choices)
+                line(TEAL + BOLD, heading, choices, links=True)
                 if delta:
-                    line(SKY, delta)
+                    line(SKY, delta, links=True)
         else:
             line(TEAL + BOLD, "Context", "Working" if self.active else "Preview")
             line(TEXT, names(self.nodes, width, " + "))
@@ -508,7 +500,7 @@ class ContextPreview:
         for style, text, right in self.relations(view, width):
             if workspace and len(out) >= height - 12:
                 break
-            line(style, text, right)
+            line(style, text, right, links=True)
         line(RULE, "─" * width)
         if not counted:
             line(BOLD, "Main input", self.summary.count)
@@ -540,6 +532,12 @@ class ContextPreview:
         short = len(items) > min(room, BRIEF_CHOICES)
         rows = self.summary.highlights[: max(1, room - 1)] if short else items
         for style, text in rows:
+            if origin and view.panel.focus and len(out) < height:
+                # Only the leading ID belongs to the graph. A title can
+                # contain examples, filenames or arbitrary decision IDs.
+                code = text[2 : text.index(" ", 2)]
+                if len(code) + 2 < width:
+                    view.addresses(origin[0] + 2, origin[1] + len(out), code)
             line(style, text)
         if short and room > 1:
             hint = f"  +{len(items)-len(rows)} more · View details"
@@ -688,12 +686,8 @@ class ContextPreview:
                 work = "↩ " + work
             left = width - len(work) - 1
             if len(saved) > 1:
-                # Only printed addresses are targets. Separators and the
-                # count of hidden cards never change the next input.
-                for n, span in zip(saved, CARD.finditer(work)):
-                    view.hits.append(
-                        (left + span.start(), left + span.end(), 0, 1, (saved, n))
-                    )
+                ids = work.partition(" · ")[2]
+                view.addresses(width - 1 - len(ids), 0, ids, work=saved)
             if back:
                 target = work.partition(" · ")[0] if len(saved) > 1 else work
                 view.hits.append((left, left + len(target), 0, 1, None))
@@ -754,7 +748,7 @@ class ContextPreview:
             self.update(view, workspace=True)
             brief = self.summary.missing or len(self.summary.items) > BRIEF_CHOICES
             title, shown, history = self.header(width, view.picks, brief, shown_work)
-            yield TEAL, title
+            yield TEAL, title, True
             warnings = []
             if pending := self.summary.review:
                 origins = view.graph.review_sources
@@ -773,7 +767,7 @@ class ContextPreview:
             if history:
                 warnings.append(history)
             if extra := self.summary.notice_line(warnings, width, "   ", shown=shown):
-                yield ink, extra
+                yield ink, extra, False
             if brief:
                 # The card shows the nearest inputs. Enter exposes every
                 # connection without filling the footer with repeated IDs.
@@ -782,11 +776,11 @@ class ContextPreview:
         for _, name, ids in self.relations(view, max(20, width // 2)):
             entry = (name + " " + ids).rstrip()
             if relations and len(relations) + len(entry) + 3 > width:
-                yield SKY, relations
+                yield SKY, relations, True
                 relations = ""
             relations = (relations + "   " + entry).lstrip()
         if relations:
-            yield SKY, relations
+            yield SKY, relations, True
 
     @staticmethod
     def workspace_height(view, height, width):
@@ -818,7 +812,7 @@ class ContextPreview:
             return width
         return width - min(42, max(26, width // 3), width // 2) - 3
 
-    def inspect_node(self, view, height, width):
+    def inspect_node(self, view, height, width, *, origin=None):
         """Local hover must never select a prompt or ask the model for context."""
         canvas, ui = view.canvas, view.panel
         n = canvas.hover or view.node
@@ -873,6 +867,12 @@ class ContextPreview:
                     line(TEAL, f"{len(path.targets)} results · {label(path.source)}")
                 line(TEAL, summary)
             for style, name, ids in self.relations(view, width, n):
+                if len(out) >= height:
+                    break
+                if origin and n == view.node and len(name) + len(ids) < width:
+                    view.addresses(
+                        origin[0] + width - len(ids), origin[1] + len(out), ids
+                    )
                 line(style, name, ids)
             if (
                 height >= len(out) + 6
@@ -905,7 +905,7 @@ class ContextPreview:
         view.visible_rows = canvas.viewport[3]
         if width == left:
             return drawing
-        details = self.inspect_node(view, height, width - left - 3)
+        details = self.inspect_node(view, height, width - left - 3, origin=(left + 3, offset))
         _, first, _, count = canvas.viewport
         total = canvas.layout.height
         top = first * height // total
@@ -935,7 +935,7 @@ class ContextPreview:
     def workspace(self, view, height, width, *, split=False):
         """Render just the browsing surface, above the native composer."""
         ui, canvas = view.panel, view.canvas
-        enabled = view.board.enabled
+        enabled = view.tracking
         view.bar = None
         if height <= 1 or width < 1:
             view.drag = None
@@ -1035,7 +1035,10 @@ class ContextPreview:
             rows = self.workspace_context(
                 view, width - 4, show_context, shown_work=shown_work
             )
-            notes.extend(islice(rows, slots - summary_row))
+            for style, text, links in islice(rows, slots - summary_row):
+                if links and not view.single_card and len(text) <= width - 4:
+                    view.addresses(2, height - slots + len(notes), text)
+                notes.append((style, text))
         if len(notes) < slots and (routes := view.routes_by_id.get(view.node)):
             titles = "   ".join(name for name, _ in routes[:2])
             if len(routes) > 2:
@@ -1086,7 +1089,9 @@ class ContextPreview:
                     shown_work=shown_work,
                 )
                 if show_context
-                else self.inspect_node(view, rows, right)
+                else self.inspect_node(
+                    view, rows, right, origin=(width - right, len(out))
+                )
             )
             if scroll:
                 info.append(DIM + fit("Columns  " + page, right) + RESET)
