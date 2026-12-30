@@ -23,8 +23,9 @@ def choice(*parents, text="Summarize the two groups"):
 class Join(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = client = workspace_input.Input()
-        await client.asyncSetUp()
-        self.addCleanup(client.doCleanups)
+        # Register cleanup with the running test's event loop.
+        with patch.object(client, "addCleanup", self.addCleanup):
+            await client.asyncSetUp()
         self.board, self.c = client.portable_goal()
         self.call = client.tool_call
         self.client.b.native = True
