@@ -727,6 +727,11 @@ class Bridge:
             # Direct asks and reviews establish temporary focus on start.
             # Only the delivered user item proves which packet was consumed.
             c.delivered(submitted.portable, submitted.snapshots)
+            question = self.answers.get((self.board.thread, turn))
+            if question and question.reask and question.matches(c, turn):
+                question.delivered = True
+                if not self.native:
+                    question.verify(c.portable)
             if submitted.review:
                 submitted.review.remember_edit(c, texts)
             return
@@ -1004,11 +1009,13 @@ class Bridge:
                         "done" if done else "interrupted", turn=token[1]
                     )
                     if question.reask and self.board is question.store.board:
-                        self.ui.message = (
-                            f"Updated {label(question.node)}"
-                            if saved
-                            else "No answer replaced. Check the discussion."
-                        )
+                        card = label(question.node)
+                        if saved:
+                            self.ui.message = f"Updated {card}"
+                        elif done and question.answer:
+                            self.ui.message = f"{card} unchanged. Reply in chat only."
+                        else:
+                            self.ui.message = f"{card} unchanged."
                     if done and question.answer:
                         discussion = question.node
                     self.ui.repaint()
@@ -1112,6 +1119,7 @@ class Bridge:
         return True
 
     async def projection(self, reader, writer):
+        question = None
         try:
             payload = b"{}"
             request = None
@@ -1122,6 +1130,7 @@ class Bridge:
                     and self.board.enabled
                     and data["thread"] == self.board.thread
                 ):
+                    question = self.answers.get((data["thread"], data["turn"]))
                     if data.get("protocol") == 1:
                         self.tracking = True
                         turns = data.get("assistant_turns")
@@ -1134,7 +1143,6 @@ class Bridge:
                         ):
                             raise ValueError("Invalid assistant message index")
                         previous = self.composer.cache
-                        question = self.answers.get((data["thread"], data["turn"]))
                         if question and not question.matches(
                             self.composer, data["turn"]
                         ):
@@ -1156,12 +1164,16 @@ class Bridge:
                             )
                         else:
                             payload = request.encoded
+                        if question:
+                            question.check_scope(self.composer)
                         if self.ui.project and request is not previous:
                             self.ui.repaint()
             except ERRORS:
                 payload, request = b"{}", None
                 self.ui.notice("Context unavailable · Using full history")
             writer.write(payload)
+            if question and question.reask:
+                question.verify(request)
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
                 # and cache invalidations do not replace a delivered basis.
@@ -1171,7 +1183,8 @@ class Bridge:
                     question.inherited = basis.inherited if basis else None
             await writer.drain()
         except (TimeoutError, ConnectionError):
-            pass
+            if question and question.reask:
+                question.verified = False
         finally:
             writer.close()
 
@@ -1246,15 +1259,19 @@ class Bridge:
                 if portable_turn and c.portable and c.basis:
                     self.board.refresh()
                     if c.inputs_changed(c.basis):
+                        if question.reask:
+                            question.verified = False
                         return dict(
                             error="Inputs changed. " + questions.READ_ONLY,
                             **c.temporary_selection(asking=True),
                         )
                 raise ValueError(questions.READ_ONLY)
             if args.keys() <= {"decisions", "after_id"}:
-                return questions.records(
+                records = questions.records(
                     self.board, map(c.parts.root, c.focus), args.get("after_id", 0)
                 )
+                question.check_scope(c)
+                return records
         patch_input = None
         if "patched_paths" in args:
             if not live or set(args) - {
@@ -1627,6 +1644,9 @@ class Bridge:
         if reask:
             if not self.native and not packet:
                 raise ValueError("Question context unavailable. Try again later.")
+            store.refresh(if_changed=True)
+            if reask != questions.reask_plan(store, index, reask.node):
+                raise ValueError("Inputs changed. Reopen the discussion.")
             node = reask.node
         else:
             node = store.add(parent, row, text, "sent", also, sources=sources)

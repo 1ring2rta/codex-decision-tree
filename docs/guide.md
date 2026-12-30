@@ -299,6 +299,8 @@ Suppose C02 asked how to name a row in a report. You changed the validation spli
 
 The working position stays put. Follow-ups keep their own status. For a different question, use **More actions → Ask once**. That creates a new card.
 
+**Reply in chat only** means the original answer stayed on the card. Reopen the discussion to check its current inputs before trying again.
+
 **Ask again** appears on a single outdated discussion when the graph can [verify the sources](context-selector.md#notes-and-discussions) and fit the selection. If a source needs review, check that decision first.
 
 In native mode, a reply to a prompt on one note stays with its path. A second note under the same decision can explore a different idea. If a follow-up received an answer from a joint discussion, the graph [checks the other sources too](context-selector.md#notes-and-discussions). Older replies keep their recorded scope. Portable mode keeps the existing chat history, which can include earlier answers.

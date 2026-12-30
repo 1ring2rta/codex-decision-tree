@@ -2249,6 +2249,193 @@ class Input(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(p.earlier_answers(plan.node))
                 self.assertFalse(b.questions or b.answers)
 
+    async def test_reask_requires_the_delivered_question_and_confirmed_scope(self):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        p = c.parts
+        old = p.items[plan.node].copy()
+        for native in (True, False):
+            b.native = native
+            cases = ["no_prompt"]
+            if native:
+                cases += ["no_request", "fallback", "second_request"]
+            for case in cases:
+                turn = f"{case}-{native}"
+                with self.subTest(case=case, native=native):
+                    b.reask(p, plan)
+                    msg = json.loads(b.writer.write.call_args.args[0])
+                    self.ack(turn, req=msg["id"])
+                    if case != "no_prompt":
+                        self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+                    if native and case != "no_request":
+                        await self.native_request(turn)
+                        if case == "fallback":
+                            self.assertEqual(
+                                await self.native_request(turn, protocol=2), {}
+                            )
+                        elif case == "second_request":
+                            self.change_rule(2, "Use one fold per group.")
+                            data = await self.native_request(turn)
+                            self.assertIn("Use one fold per group.", str(data))
+                    self.complete(turn, reply="Unverified response")
+                    p.refresh()
+                    self.assertEqual(p.items[plan.node], old)
+                    self.assertFalse(p.earlier_answers(plan.node))
+                    self.assertIn("Reply in chat only", self.ui.message)
+                    self.assertFalse(b.answers or b.questions or b.inputs)
+                    plan = reask_plan(p, c.decision_index(), plan.node)
+
+    async def test_reask_rechecks_the_cards_returned_by_the_read_only_tool(self):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        p = c.parts
+        for native in (False, True):
+            b.native = native
+            turn = f"read-{native}"
+            b.reask(p, plan)
+            msg = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=msg["id"])
+            self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+            if native:
+                await self.native_request(turn)
+            row = self.ui.board.rows[2]
+            decision = f"Group by household for {turn}."
+            self.another_client().record(
+                dict(
+                    decisions=[
+                        dict(
+                            id=2,
+                            revision=row["revision"],
+                            decision=decision,
+                            reason="Avoid overlap",
+                            impact="New groups",
+                        )
+                    ]
+                )
+            )
+            read = await self.tool_call(after_id=0)
+            self.assertEqual(read["records"][1]["decision"], decision)
+            self.complete(turn, reply="The second source changed.")
+            p.refresh()
+            self.assertEqual(p.items[plan.node]["answer"], "By label")
+            self.assertFalse(p.earlier_answers(plan.node))
+            self.assertIn("Reply in chat only", self.ui.message)
+            plan = reask_plan(p, c.decision_index(), plan.node)
+
+    async def test_reask_never_uses_a_changed_portable_selection_after_a_refused_write(
+        self,
+    ):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        b.native = False
+        node = b.reask(c.parts, plan)
+        msg = json.loads(b.writer.write.call_args.args[0])
+        self.ack("refresh", req=msg["id"])
+        self.deliver(msg["params"]["input"][0]["text"], turn="refresh")
+        self.change_rule(1, "Keep family members in the same group.")
+        result = await self.tool_call([dict(id=1, revision=1, key=True)])
+        self.assertIn("read-only", result["error"])
+        self.assertIn("Keep family members", str(result["decision_context"]))
+        self.complete("refresh", reply="Answer to the revised question")
+        c.parts.refresh()
+        self.assertEqual(c.parts.items[node]["answer"], "By label")
+        self.assertFalse(c.parts.earlier_answers(node))
+        self.assertEqual(c.work, (2,))
+
+    async def test_reask_distinguishes_a_changed_parent_answer_from_an_unrelated_note(
+        self,
+    ):
+        self.outdated_question()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.native = True
+        p = c.parts
+        versions = c.decision_index().answer_versions
+        parent = p.add(
+            1, board.rows[1], "Which field?", "sent", sources={1: versions[1]}
+        )
+        p.finish(parent, "done", "User ID", turn="parent")
+        node = p.add(
+            parent,
+            board.rows[1],
+            "Name a row?",
+            "sent",
+            sources={1: versions[1], 2: versions[2]},
+        )
+        p.finish(node, "done", "User", turn="old-label")
+        self.change_rule(2, "Measure once per device.")
+        board.refresh()
+        for turn in ("new-parent", "other-note"):
+            plan = reask_plan(p, c.decision_index(), node)
+            b.reask(p, plan)
+            msg = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=msg["id"])
+            self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+            other = Composer(self.another_client()).parts
+            other.refresh()
+            if turn == "new-parent":
+                other.finish(
+                    parent,
+                    "done",
+                    "Device ID",
+                    turn="new-field",
+                    previous="parent",
+                    sources={1: versions[1]},
+                )
+            else:
+                other.add(1, board.rows[1], "An independent note")
+            req = await self.native_request(turn)
+            self.assertIn("Device ID", str(req["context"]["material"]))
+            self.complete(turn, reply="Device")
+            p.refresh()
+            if turn == "new-parent":
+                self.assertEqual(p.items[node]["answer"], "User")
+                self.assertFalse(p.earlier_answers(node))
+            else:
+                self.assertEqual(p.items[node]["answer"], "Device")
+                self.assertEqual(p.earlier_answers(node), ("User",))
+
+    async def test_reask_rechecks_the_actual_packet_before_sending(self):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        for native in (True, False):
+            b.native = native
+            build = b.portable_context
+
+            def concurrent_change(*args, **kwargs):
+                self.change_rule(1, f"Update the grouping for {native}.")
+                self.ui.board.refresh()
+                return build(*args, **kwargs)
+
+            with patch.object(b, "portable_context", side_effect=concurrent_change):
+                with self.assertRaisesRegex(ValueError, "Inputs changed"):
+                    b.reask(c.parts, plan)
+            b.writer.write.assert_not_called()
+            self.assertFalse(b.questions or b.inputs)
+            plan = reask_plan(c.parts, c.decision_index(), plan.node)
+
+    async def test_reask_uses_the_delivered_snapshot_when_inputs_change_later(self):
+        plan = self.outdated_question()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        p = c.parts
+        for native in (False, True):
+            b.native = native
+            turn = f"retry-{native}"
+            node = b.reask(p, plan)
+            msg = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=msg["id"])
+            if native:
+                # Separate channels can deliver the input notification last.
+                await self.native_request(turn)
+            self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+            self.change_rule(2, f"Later requirement for {native}.")
+            self.complete(turn, reply="Snapshot answer " + turn)
+            board.refresh()
+            p.refresh()
+            self.assertEqual(p.items[node]["answer"], "Snapshot answer " + turn)
+            self.assertTrue(p.earlier_answers(node))
+            plan = reask_plan(p, c.decision_index(), node)
+            self.assertEqual(plan.changed, (2,))
+
     async def test_reask_updates_only_its_card_and_checks_visible_versions(self):
         plan = self.outdated_question()
         b, c, board = self.b, self.ui.composer, self.ui.board

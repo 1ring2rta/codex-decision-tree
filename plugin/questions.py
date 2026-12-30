@@ -104,13 +104,39 @@ class Question:
     interrupted: bool = False
     inherited: dict[int, str] | None = None
     reask: Reask | None = None
+    delivered: bool = False
+    verified: bool | None = None
+
+    def check_scope(self, composer):
+        """Check the same snapshot used to build this request or tool result."""
+        if not self.reask or self.verified is False:
+            return
+        # A parent answer can change without a new decision revision.
+        self.store.refresh(if_changed=True)
+        if self.reask != reask_plan(self.store, composer.decision_index(), self.node):
+            self.verified = False
+
+    def verify(self, packet):
+        """A fallback or changed selection cannot replace a confirmed answer."""
+        if self.verified is False:
+            return
+        self.verified = bool(
+            packet
+            and packet.inputs == self.targets
+            and packet.basis
+            and self.sources
+            and all(
+                packet.basis.paths.get(n) == version
+                for n, version in self.sources.items()
+            )
+        )
 
     def answer_sources(self):
         if self.sources and self.inherited:
             return with_inherited(self.sources, self.inherited)
 
     def finish(self, state, *, turn=None):
-        if self.reask and state != "done":
+        if self.reask and (state != "done" or not self.delivered or not self.verified):
             return False
         return self.store.finish(
             self.node,
