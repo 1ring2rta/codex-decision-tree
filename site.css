@@ -68,8 +68,14 @@ footer{border-top:1px solid var(--rule);padding:1.5rem 0 2.5rem;flex-wrap:wrap;f
 dialog{background:var(--bg);padding:1rem clamp(.6rem,2.3vw,2rem);border:1px solid var(--rule);width:min(96vw,83rem);border-radius:.4rem;margin:auto;color:var(--ink)}
 dialog::backdrop{background:#050708e8}
 dialog .cap{padding:0 0 .75rem;border:0}
-video{width:100%;max-height:69vh;display:block}
+video{width:100%;aspect-ratio:16/9;max-height:69vh;display:block}
 dialog p{margin:1rem 0 .7rem}
+@media(max-height:580px) and (orientation:landscape){
+  dialog{max-height:98svh;padding:0 1rem .6rem}
+  dialog .cap{padding:0}
+  video{max-height:calc(100svh - 8.5rem)}
+  dialog p{margin:.65rem 0 0;font-size:.9rem;line-height:1.35}
+}
 @media(max-width:890px){
   section{display:block}
   #demo{min-height:0;padding:2.4rem 0}

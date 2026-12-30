@@ -166,9 +166,11 @@ function chatDemo({runs}) {
 }
 const film=get('film'), recording=film.querySelector('video');
 get('watch').onclick=e=>{
-  if(!film.showModal || !recording.canPlayType('video/mp4'))return;
+  if(!film.showModal || !recording.canPlayType('video/mp4; codecs="avc1.640029"'))return;
   e.preventDefault();
+  if(!recording.poster)recording.poster='preview.png?v=224';
   film.showModal();
+  recording.currentTime=0;
   recording.play().catch(()=>{});
 };
 film.onclose=()=>recording.pause();

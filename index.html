@@ -7,16 +7,16 @@
 <meta name="description" content="Edit one early decision in a sample Codex CLI project. See which choices depend on it and how much of the conversation reaches the next model request.">
 <link rel="canonical" href="https://1ring2rta.github.io/codex-decision-tree/">
 <meta property="og:title" content="What did Codex decide for you?">
-<meta property="og:description" content="Change D01 in a map of 190 decisions. See which 11 matter to one report. Try the replay in your browser.">
+<meta property="og:description" content="Watch one edit on the 224-decision graph behind Codex Decision Tree. Then try changing an early decision in a sample project.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://1ring2rta.github.io/codex-decision-tree/">
-<meta property="og:image" content="https://1ring2rta.github.io/codex-decision-tree/preview.png">
-<meta property="og:image:alt" content="The decision map highlights the path between an early choice and a report.">
+<meta property="og:image" content="https://1ring2rta.github.io/codex-decision-tree/preview.png?v=224">
+<meta property="og:image:alt" content="The 224 decisions behind Codex Decision Tree. Orange lines trace the decisions affected by one edit.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#101316">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="site.css?v=2">
-<script defer src="site.js?v=2"></script>
+<link rel="stylesheet" href="site.css?v=224">
+<script defer src="site.js?v=224"></script>
 </head>
 <body>
 <header>
@@ -26,7 +26,7 @@
 <main>
   <section id="demo" aria-label="Interactive decision graph">
     <div class="intro">
-      <p class="kicker">CODEX CLI &nbsp; / &nbsp; SCRIPTED DEMO</p>
+      <p class="kicker">CODEX CLI &nbsp; / &nbsp; SAMPLE PROJECT</p>
       <div aria-live="polite" id="story">
         <h1>What did Codex decide for you?</h1>
         <p id="summary">You want to test a model on new people. Codex splits the data by time window. The same people appear in training and validation.</p>
@@ -35,7 +35,7 @@
         <button id="advance" class="primary" disabled>Split by person</button>
         <a class="primary" hidden id="try" href="https://github.com/1ring2rta/codex-decision-tree#quick-start">Try it in Codex CLI</a>
         <button hidden id="reset">Reset</button>
-        <a id="watch" href="demo.mp4">Play 12s demo</a>
+        <a id="watch" href="demo.mp4?v=224" aria-haspopup="dialog" aria-controls="film">Project replay · 17s</a>
       </div>
     </div>
     <div class="canvas">
@@ -46,7 +46,7 @@
         <label for="target">Explore another decision</label><select id="target"></select>
         <details><summary id="listTitle">Review list</summary><ol id="trail"></ol></details>
       </div>
-      <noscript>Open the <a href="demo.mp4">terminal recording</a> or enable JavaScript to explore the map.</noscript>
+      <noscript>Watch the <a href="demo.mp4?v=224">project replay</a> or enable JavaScript to explore the sample.</noscript>
     </div>
   </section>
   <section id="requests">
@@ -81,10 +81,10 @@
   </section>
 </main>
 <footer><div>Scripted examples · <a href="https://github.com/1ring2rta/codex-decision-tree/tree/main/docs/validation">Explore the sample</a></div><a href="https://github.com/1ring2rta/codex-decision-tree/blob/main/docs/guide.md">Installation guide</a></footer>
-<dialog id="film">
-  <div class="cap"><span>Codex CLI · Scripted replies</span><button id="close">Close</button></div>
-  <video controls playsinline preload="none" muted aria-label="A terminal replay showing how to revise D01 and inspect D52" src="demo.mp4"></video>
-  <p>In a 190-decision sample, changing D01 flags 109 choices. The report at D52 needs 11 of them. The other 98 stay pending.</p>
+<dialog id="film" aria-labelledby="film-title">
+  <div class="cap"><span id="film-title">Building Codex Decision Tree</span><button id="close">Close</button></div>
+  <video controls playsinline preload="none" muted aria-label="Changing D46 on the 224-decision project graph and inspecting the seven choices that affect D62" src="demo.mp4?v=224"></video>
+  <p>We replayed one edit on our 224-decision graph. It affected 176 decisions. Only seven mattered to the question at D62. <a href="demo.mp4?v=224">Open MP4</a></p>
 </dialog>
 </body>
 </html>
