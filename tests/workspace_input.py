@@ -184,6 +184,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["edit_source"], "picked_suggestion")
         self.assertNotIn("typed_ranges", event)
         self.deliver(text)
+        await self.native_request("main")
         b = self.ui.board
         seq = b.seq
         ack = dict(id=1, revision=b.rows[1]["revision"], decision=option)
@@ -381,6 +382,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         text, event = self.edit_option(option, "2", option, steering=True)
         self.assertNotIn("edit_source", event)
         self.deliver(text)
+        await self.native_request("main")
         self.assertEqual(list(self.b.composer.user_texts), [option])
         result = await self.b.record(
             self.ui.board.thread,
@@ -467,14 +469,14 @@ class Input(unittest.IsolatedAsyncioTestCase):
             )
         self.event("turn/completed", turn=dict(id=turn, status=status))
 
-    async def native_request(self, turn, **fields):
+    async def native_request(self, turn, *, writer=None, **fields):
         reader = asyncio.StreamReader(limit=384 * 1024)
         request = dict(
             protocol=1, thread=self.ui.board.thread, turn=turn, window=128000, epoch=7
         )
         reader.feed_data(encode({**request, **fields}) + b"\n")
         reader.feed_eof()
-        writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+        writer = writer or Mock(drain=AsyncMock(), wait_closed=AsyncMock())
         await self.b.projection(reader, writer)
         return json.loads(writer.write.call_args.args[0])
 
@@ -536,6 +538,213 @@ class Input(unittest.IsolatedAsyncioTestCase):
         with patch.object(c, "project", return_value={}):
             self.assertEqual(await self.native_request("next", portable=["stale"]), {})
         self.assertIsNone(c.basis)
+
+    async def test_only_a_sent_request_can_authorize_a_scoped_write(self):
+        board, c = self.portable_goal()
+        self.b.native = self.b.tracking = True
+        new = dict(decision="Label each fold", reason="Why", impact="Table")
+        quote = "Use every fold."
+        c.user_texts.append(quote)
+        rules = [dict(quote=quote, nodes=[2])]
+        c.project("goal", 128000)  # A local preview is insufficient.
+        for choices, intents in (([new], []), ([], rules), ([new], rules)):
+            result = await self.tool_call(choices, intents=intents)
+            self.assertIn("Nothing was saved", result["error"])
+        self.assertFalse(board.intents)
+        self.assertEqual(len(board.rows), 2)
+        self.assertEqual((await self.tool_call(after_id=0))["total"], 2)
+        # A navigation link has no bearing on the inputs to the next write.
+        link = dict(id=1, revision=1, links=[2])
+        self.assertIn("saved", await self.tool_call([link]))
+        await self.native_request("goal")
+        self.assertEqual(await self.native_request("goal", protocol=2), {})
+        self.assertIsNone(c.basis)
+        self.assertIn("error", await self.tool_call([new]))
+        await self.native_request("goal")
+        self.assertIn("saved", await self.tool_call([new], intents=rules))
+        await self.native_request("goal")
+        self.complete("goal")
+        self.assertEqual(c.work, (3,))
+        self.assertFalse(c.history(8).replies)
+        self.assertIn("error", await self.tool_call([dict(new, decision="Late")]))
+        self.assertEqual(len(board.rows), 3)
+
+    async def test_native_request_closes_only_on_its_own_response(self):
+        board, c = self.portable_goal()
+        self.b.native = True
+        row = dict(decision="Label each fold", reason="Why", impact="Table")
+        await self.native_request("goal")
+        self.event("thread/tokenUsage/updated", turnId="goal", thread="side")
+        self.event("thread/tokenUsage/updated", turnId="old")
+        self.assertEqual(await self.native_request("old"), {})
+        self.assertIn("records", await self.tool_call())
+        self.assertIn("saved", await self.tool_call([row]))
+        self.event("thread/tokenUsage/updated", turnId="goal")
+        # No projection for the request that called this second tool.
+        result = await self.tool_call([dict(row, decision="Publish the labels")])
+        self.assertIn("Nothing was saved", result["error"])
+        self.assertEqual(len(board.rows), 3)
+        await self.native_request("goal")
+        self.complete("goal")
+        self.assertEqual(c.work, (3,))
+        self.assertFalse(c.history(8).replies)
+
+    async def test_ordinary_reply_requires_both_requests_around_a_tool_batch(self):
+        _, c = self.portable_goal()
+        self.b.native = self.b.tracking = True
+        for turn in ("no_start", "no_end", "extra", "usage_gap", "ok"):
+            self.event("turn/started", turn=dict(id=turn))
+            if turn != "no_start":
+                await self.native_request(turn)
+            if turn == "extra":
+                await self.native_request(turn)
+            for _ in range(2):
+                self.assertIn("records", await self.tool_call())
+            if turn not in ("extra", "no_end"):
+                await self.native_request(turn)
+            if turn == "usage_gap":
+                for _ in range(2):
+                    self.event("thread/tokenUsage/updated", turnId=turn)
+            self.complete(turn, reply=turn)
+            self.assertEqual(
+                c.history(8).excerpts, {"ok": "ok"} if turn == "ok" else {}
+            )
+
+    async def test_compaction_notifications_do_not_stand_for_model_requests(self):
+        _, c = self.portable_goal()
+        self.b.native = True
+        await self.native_request("goal")
+        self.assertIn("records", await self.tool_call())
+        self.event("thread/tokenUsage/updated", turnId="goal")
+        item = dict(type="contextCompaction")
+        self.event("item/started", turnId="goal", item=item)
+        for _ in range(3):
+            self.event("thread/tokenUsage/updated", turnId="goal")
+        self.event("item/completed", turnId="goal", item=item)
+        await self.native_request("goal", epoch=8)
+        self.event("thread/tokenUsage/updated", turnId="goal")
+        self.complete("goal", reply="Fresh labels")
+        self.assertEqual(c.history(9).excerpts, {"goal": "Fresh labels"})
+
+    async def test_full_chat_needs_no_branch_proof(self):
+        self.fixture()
+        self.b.native = self.b.tracking = True
+        c = self.ui.composer
+        c.use([])
+        self.event("turn/started", turn=dict(id="full"))
+        row = dict(decision="Save the table", reason="Why", impact="Report")
+        self.assertIn("saved", await self.tool_call([row]))
+        self.complete("full")
+        self.assertTrue(c.full)
+        self.assertFalse(c.history(8).replies)
+        self.assertNotIn("derived_from", c.board.rows[3])
+
+    async def test_reply_keeps_the_delivered_version_and_history_window(self):
+        board, c = self.portable_goal()
+        self.b.native = True
+        await self.native_request("goal", epoch=7)
+        self.change_rule(2, "Use one fold per site.")
+        preview = c.project("goal", 128000, epoch=99)
+        self.assertIn("one fold per site", str(preview))
+        self.complete("goal", reply="A label for each participant")
+        restored = Composer(board)
+        self.assertIn("goal", restored.history(8).excerpts)
+        self.assertEqual(
+            restored.project("next", 128000, 8, assistant_turns=["goal"])["omit"],
+            ["goal"],
+        )
+
+    async def test_steer_cannot_reuse_a_prior_receipt_or_a_late_socket(self):
+        _, c = self.portable_goal()
+        self.b.native = True
+        await self.native_request("goal")
+        text = "Use the previewed branch."
+        self.submit(text, steering="goal")
+        self.ack("goal", steering=True)
+        row = dict(decision="Use row numbers", reason="Why", impact="Labels")
+
+        async def steer():
+            self.deliver(text, turn="goal")
+
+        await self.native_request(
+            "goal", epoch=8, writer=Mock(drain=AsyncMock(side_effect=steer))
+        )
+        self.assertEqual(c.focus, (1,))
+        self.assertIsNone(c.basis)
+        self.assertIn("Nothing was saved", (await self.tool_call([row]))["error"])
+        self.assertEqual(
+            (await self.native_request("goal"))["context"]["work"], ["D01"]
+        )
+        self.assertIn("saved", await self.tool_call([row]))
+        await self.native_request("goal")
+        self.complete("goal")
+        self.assertEqual(c.work, (3,))
+        self.assertFalse(c.history(9).replies)
+
+    async def test_late_socket_cannot_replace_a_newer_request_on_the_same_path(self):
+        _, c = self.portable_goal()
+        self.b.native = True
+
+        async def newer_request():
+            self.change_rule(2, "Hold each participant out only once.")
+            await self.native_request("goal", epoch=8)
+
+        await self.native_request(
+            "goal", epoch=7, writer=Mock(drain=AsyncMock(side_effect=newer_request))
+        )
+        self.assertEqual(c.delivery.scope[2], 8)
+        row = dict(decision="Group visits by person", reason="Why", impact="Folds")
+        self.assertIn("saved", await self.tool_call([row]))
+
+    async def test_replacing_history_retires_a_pending_projection(self):
+        _, c = self.portable_goal()
+        self.b.native = True
+        writer = Mock(drain=AsyncMock(side_effect=self.b.forget_inputs))
+        await self.native_request("goal", writer=writer)
+        self.assertIsNone(c.basis)
+        self.assertFalse(c.delivery.complete)
+        row = dict(decision="Group visits by person", reason="Why", impact="Folds")
+        self.assertIn("Nothing was saved", (await self.tool_call([row]))["error"])
+
+    async def test_unselected_local_rule_does_not_require_a_project_packet(self):
+        self.open()
+        self.b.native = self.b.tracking = True
+        row = dict(decision="Group visits by person", reason="Why", impact="Folds")
+        self.ui.board.record(dict(decisions=[row]))
+        self.change_rule(1)
+        self.event("turn/started", turn=dict(id="new"))
+        self.assertNotIn("context", await self.native_request("new"))
+        self.assertIn("saved", await self.tool_call([dict(row, decision="Add labels")]))
+
+    async def test_offline_first_write_checks_for_a_concurrent_project_rule(self):
+        self.open()
+        self.b.native = self.b.tracking = True
+        self.event("turn/started", turn=dict(id="first"))
+        self.change_rule(None, "Exclude repeat visits.")
+        row = dict(decision="Keep all visits", reason="Why", impact="Folds")
+        self.assertIn("Nothing was saved", (await self.tool_call([row]))["error"])
+        self.assertFalse(self.ui.board.rows)
+        self.assertIn("Exclude repeat visits", str(await self.native_request("first")))
+        new = dict(row, decision="Keep the first visit per participant")
+        self.assertIn("saved", await self.tool_call([new]))
+
+    async def test_write_failure_drops_the_delivery_without_dropping_chat(self):
+        _, c = self.portable_goal()
+        self.b.native = True
+        await self.native_request("goal")
+        writer = Mock(drain=AsyncMock(side_effect=BrokenPipeError))
+        await self.native_request("goal", writer=writer)
+        writer.close.assert_called_once()
+        self.assertIsNone(c.basis)
+        self.complete("goal", reply="Partial reply")
+        self.assertIn("Reply kept in chat", self.ui.message)
+        self.event("turn/started", turn=dict(id="next"))
+        self.assertFalse(self.ui.message)
+        again = await self.native_request("next", assistant_turns=["goal"])
+        self.assertFalse(again["omit"])
+        self.assertFalse(c.history(8).replies)
+        self.complete("next")
+        self.assertIn("next", c.history(8).excerpts)
 
     async def test_repeat_requests_reuse_bytes_until_the_window_or_graph_changes(self):
         self.fixture()
@@ -2982,6 +3191,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         restore = dict(decisions=[dict(revision, restore_quote=quote)])
 
         async def rejected():
+            await self.native_request("main")
             with self.assertRaisesRegex(ValueError, "current user message"):
                 await self.b.record(b.thread, restore)
             self.assertEqual(b.rows[1]["revision"], 3)
@@ -3011,6 +3221,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.submit(quote)
         self.ack("next")
         self.deliver(quote, turn="next")
+        await self.native_request("next")
         with self.assertRaisesRegex(ValueError, "restore_quote"):
             await self.b.record(b.thread, dict(decisions=[revision]))
         result = await self.b.record(b.thread, restore)
@@ -3048,6 +3259,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(c.received_prompt)
         self.assertFalse(c.user_texts)
 
+        await self.native_request("main")
         choice = dict(id=1, revision=1, decision=picked, reason="Why", impact="Effect")
         for intent in (
             dict(quote=picked, project=True),
@@ -3075,6 +3287,7 @@ class Input(unittest.IsolatedAsyncioTestCase):
         )
         self.ack("next")
         self.deliver(added, turn="next")
+        await self.native_request("next")
         await self.b.record(
             b.thread,
             dict(

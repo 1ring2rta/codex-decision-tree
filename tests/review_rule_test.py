@@ -27,6 +27,16 @@ class ReviewProject(FileProject):
             )
 
     def call(self, *changes, **args):
+        # Sequential review batches use a new model request after a tool
+        # result. Preserve an explicitly supplied packet in race tests.
+        if (
+            self.b.native
+            and self.b.turn
+            and self.b.turn == self.c.turn
+            and (changes or args.get("intents"))
+            and self.c.delivery.scope is None
+        ):
+            self.request()
         return asyncio.run(
             self.b.record(self.thread, dict(decisions=list(changes), **args))
         )

@@ -29,6 +29,7 @@ from compose import (
     Composer,
     HISTORY_BYTES,
     MAX_ASSISTANT_TURNS,
+    NativeDelivery,
     PortableInput,
     StaleInputs,
     continuity,
@@ -91,6 +92,7 @@ OBSERVE = {
 } | {m.encode() for m in PROMPTS}
 ITEM = re.compile(rb'"(?:agentMessage|userMessage|contextCompaction)"')
 FILE_ITEM = re.compile(rb'"type"\s*:\s*"fileChange"')
+CHAT_ONLY_REPLY = "Graph context incomplete · Reply kept in chat"
 REVIEW_LIMIT = 32
 
 
@@ -224,6 +226,7 @@ class Bridge:
             self.composer.compacted = ()
             self.composer.cache = None
             self.composer.basis = None
+            self.composer.delivery = NativeDelivery()
             self.composer.input_pages = self.composer.native_pages = ()
             self.composer.chat_receipts.clear()
             self.composer.open_reviews = None
@@ -769,7 +772,7 @@ class Bridge:
             else:
                 if self.workspace and path.preview is not None:
                     self.ui.project.consume_preview(path.nodes, path.preview)
-        c.delivered(packet)
+        c.delivered(packet, steering=bool(submitted.expected))
         # Large prompts can establish the first map even if they exceed the
         # limit for retaining their text as local quotation evidence.
         c.received_prompt = True
@@ -791,9 +794,16 @@ class Bridge:
             match
             and match[1] not in OBSERVE
             and not (
-                self.answers
-                and self.native
-                and match[1] == b"thread/tokenUsage/updated"
+                self.native
+                and self.composer
+                and self.composer.turn
+                and (
+                    match[1] == b"thread/tokenUsage/updated"
+                    or (
+                        match[1] == b"item/started"
+                        and raw.find(b'"contextCompaction"', 0, 1024) >= 0
+                    )
+                )
             )
             and not (self.resume and match[1] == b"thread/settings/updated")
             and not (
@@ -984,6 +994,23 @@ class Bridge:
         ):
             return True
         discussion = None
+        if (
+            method in ("thread/tokenUsage/updated", "item/started", "item/completed")
+            and self.native
+            and self.composer
+            and self.composer.turn
+            and params.get("turnId") == self.composer.turn
+            and params.get("threadId") == self.board.thread
+        ):
+            delivery = self.composer.delivery
+            if method == "thread/tokenUsage/updated":
+                # Summarization can emit several usage updates without
+                # consulting the model-input adapter.
+                if not delivery.compacting:
+                    delivery.responded()
+                return True
+            if (params.get("item") or {}).get("type") == "contextCompaction":
+                delivery.compact(method == "item/started")
         if self.answers:
             turn = params.get("turn") or {}
             token = params.get("threadId"), params.get("turnId") or turn.get("id")
@@ -997,8 +1024,6 @@ class Bridge:
                         if self.board and self.board.thread == key[0]:
                             self.inputs.finish(key[1])
             if question := self.answers.get(token):
-                if self.native and method == "thread/tokenUsage/updated":
-                    question.responses += 1
                 item = params.get("item") or {}
                 if (
                     method == "item/completed"
@@ -1012,6 +1037,12 @@ class Bridge:
                     done = (
                         turn.get("status") == "completed" and not question.interrupted
                     )
+                    if self.native and not (
+                        self.composer
+                        and question.matches(self.composer, token[1])
+                        and self.composer.delivery.complete
+                    ):
+                        question.verified = False
                     saved = question.finish(
                         "done" if done else "interrupted", turn=token[1]
                     )
@@ -1060,6 +1091,8 @@ class Bridge:
             self.turn = params["turn"]["id"]
             if self.composer:
                 self.composer.start(self.turn)
+                if self.ui.message == CHAT_ONLY_REPLY:
+                    self.ui.message = ""
             if self.workspace:
                 self.ui.repaint()
             if self.draft_trial and self.draft_trial.data["draft"] == self.board.thread:
@@ -1076,8 +1109,15 @@ class Bridge:
         ):
             if method == "item/started":
                 c = self.composer
-                scope = c.patch_scope()
-                c.patches.begin(item, scope, eligible=c.can_bind_patches(scope))
+                if self.native:
+                    c.delivery.tool()
+                if self.native and not c.delivery.current:
+                    # A replacement still retires old locations even if no
+                    # branch can claim the new file.
+                    c.patches.begin(item, ())
+                else:
+                    scope = c.patch_scope()
+                    c.patches.begin(item, scope, eligible=c.can_bind_patches(scope))
             elif self.composer.patches.complete(self.board.files.root, item):
                 self.board.files.invalidate()
                 self.ui.repaint()
@@ -1104,11 +1144,25 @@ class Bridge:
             self.end_opening()
             self.turn = None
             if self.composer:
-                previous = self.composer.work
-                notice = self.composer.finish(
+                c = self.composer
+                previous = c.work
+                done = params["turn"].get("status") == "completed"
+                attribute = (
+                    not self.native or discussion is not None or c.delivery.complete
+                )
+                if (
+                    not attribute
+                    and done
+                    and c.focus
+                    and c.reply
+                    and not self.ui.message
+                ):
+                    self.ui.message = CHAT_ONLY_REPLY
+                notice = c.finish(
                     params["turn"]["id"],
-                    params["turn"].get("status") == "completed",
+                    done,
                     discussion=discussion,
+                    attribute_reply=attribute,
                 )
                 if notice:
                     self.ui.notice(notice)
@@ -1127,17 +1181,22 @@ class Bridge:
 
     async def projection(self, reader, writer):
         question = None
+        turn = delivery = None
+        c = self.composer
         try:
             payload = b"{}"
             request = None
             try:
                 data = json.loads(await asyncio.wait_for(reader.readline(), 1))
                 if (
-                    self.composer
+                    c
+                    and c is self.composer
                     and self.board.enabled
                     and data["thread"] == self.board.thread
+                    and (not self.turn or data["turn"] == self.turn)
                 ):
-                    question = self.answers.get((data["thread"], data["turn"]))
+                    turn = data["turn"]
+                    question = self.answers.get((data["thread"], turn))
                     if data.get("protocol") == 1:
                         self.tracking = True
                         turns = data.get("assistant_turns")
@@ -1149,51 +1208,55 @@ class Bridge:
                             )
                         ):
                             raise ValueError("Invalid assistant message index")
-                        previous = self.composer.cache
-                        if question and not question.matches(
-                            self.composer, data["turn"]
-                        ):
+                        previous = c.cache
+                        if question and not question.matches(c, turn):
                             raise ValueError("Question selection unavailable")
-                        plan = self.composer.project(
-                            data["turn"],
+                        plan = c.project(
+                            turn,
                             data.get("window"),
                             data["epoch"],
                             assistant_turns=turns,
                             complete_window=data.get("assistant_turns_complete"),
                             asking=bool(question),
                         )
-                        request = self.composer.cache
+                        request = c.cache
                         if request is None or plan is not request.packet:
                             request = None
                         elif plan.get("context") and (tags := data.get("portable")):
-                            payload = request.with_positions(
-                                self.composer.replaced_inputs(tags)
-                            )
+                            payload = request.with_positions(c.replaced_inputs(tags))
                         else:
                             payload = request.encoded
                         if question:
-                            question.check_scope(self.composer)
+                            question.check_scope(c)
                         if self.ui.project and request is not previous:
                             self.ui.repaint()
             except ERRORS:
                 payload, request = b"{}", None
                 self.ui.notice("Context unavailable · Using full history")
+            if turn and c.turn == turn:
+                delivery = c.delivery
+                pending = delivery.begin()
+                scope = c.sources, c.targets, c.epoch
             writer.write(payload)
-            if question:
-                question.verify(request)
-            if request is not None:
-                # Bind the outgoing packet. Local projections, cursor moves
-                # and cache invalidations do not replace a delivered basis.
-                basis = request.delivered_basis(plan)
-                self.composer.basis = basis
-                if question:
-                    question.inherited = basis.inherited if basis else None
             await writer.drain()
         except (TimeoutError, ConnectionError):
-            if question:
-                question.verified = False
+            request = None
         finally:
             writer.close()
+        if (
+            delivery
+            and delivery.pending is pending
+            and c is self.composer
+            and delivery is c.delivery
+            and turn == c.turn
+        ):
+            # A cursor move, failed socket or late write from an earlier
+            # steer cannot supply a basis for the next decision.
+            delivery.projected(scope if request else None)
+            c.basis = request.delivered_basis(plan) if request else None
+            if question:
+                question.verify(request)
+                question.inherited = c.basis.inherited if c.basis else None
 
     async def previous_sources(self, quotes):
         """Read just enough local evidence to verify an initial set of quotes."""
@@ -1258,12 +1321,12 @@ class Bridge:
             q.store.board.thread == thread for q, _ in self.questions.values()
         ):
             raise ValueError("Wait for Codex to start the question")
+        if self.native and live:
+            c.delivery.tool()
         if self.answers and any(t == thread for t, _ in self.answers):
             question = self.answers.get((thread, self.turn))
             if not live or not question or not question.matches(c, self.turn):
                 raise ValueError("Wait for the matching question")
-            if self.native:
-                question.native_tool()
             if not questions.scoped_read(args):
                 if portable_turn and c.portable and c.basis:
                     self.board.refresh()
@@ -1367,6 +1430,8 @@ class Bridge:
             basis = work.basis if work else c.basis
             if not basis and can_read_work and c.work_read:
                 basis = c.work_read.basis
+            if self.native and not c.delivery.current:
+                basis = None
         historical = None
         if (
             "restore_cursor" not in args
@@ -1422,7 +1487,11 @@ class Bridge:
                 historical=historical,
                 context_pages=pages,
                 expected_work=work,
-                check_inputs=partial(c.check_inputs, basis) if basis else None,
+                check_inputs=(
+                    partial(c.check_inputs, basis)
+                    if basis or (self.native and c)
+                    else None
+                ),
                 check_patches=(
                     c.check_patches
                     if scoped and patch_input is c.patches.input_id

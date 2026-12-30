@@ -43,7 +43,7 @@ def launch(project, path, edit=None):
         item=dict(type="userMessage", content=req["params"]["input"]),
     )
     plan = (
-        project.c.project("review", 128000)["context"]
+        project.request()["context"]
         if b.native
         else json.loads(data["decision_context"]["value"])
     )
@@ -210,7 +210,7 @@ class Focused(ReviewProject):
         launch(self, path, "New split")
         self.call(dict(id=1, revision=2, decision="New split"), self.keep(2))
         self.call(self.keep(4), self.keep(7), self.keep(8))
-        self.c.project("review", 128000)
+        self.request()
         self.c.reply = "Report and intervals checked."
         self.finish()
         for nodes in [(1,), (5,), (4,), (8,), (8, 4)]:
@@ -1094,7 +1094,7 @@ class Focused(ReviewProject):
         self.finish()
         launch(self, self.board.path_review(1, 4))
         self.call(self.keep(2), self.keep(4))
-        self.c.project("review", 128000)
+        self.request()
         self.c.reply = "The interval report is ready."
         self.finish()
         for n in (1, 2, 4, 5):
@@ -1133,7 +1133,7 @@ class Focused(ReviewProject):
         self.finish()
         launch(self, self.board.path_review(1, 4))
         self.call(self.keep(4, depends_on=[3]))
-        self.c.project("review", 128000)
+        self.request()
         self.c.reply = "Report checked against the split."
         self.finish()
         for i in range(4):
@@ -1146,9 +1146,8 @@ class Focused(ReviewProject):
         first = self.c.project("ask", 128000, 1)
         self.assertNotIn(1, self.c.cache.delivered_basis(first).paths)
         self.call(reply_cursor=first["context"]["reply_cursor"])
-        expanded = self.c.project("ask", 128000, 1)
+        expanded = self.request(epoch=1)
         self.assertIn("review", expanded["reply_nodes"])
-        self.c.basis = self.c.cache.delivered_basis(expanded)
         self.assertIn(1, self.c.basis.paths)
         self.assertNotIn("D01", str(expanded["context"]))
         self.board.record(

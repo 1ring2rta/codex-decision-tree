@@ -134,6 +134,58 @@ class StaleInputs(ValueError):
     """The delivered selection changed before Main's batch could commit."""
 
 
+@dataclass(slots=True)
+class NativeDelivery:
+    """Evidence for the current input, independent of the projection cache."""
+
+    current: bool = False
+    scope: tuple[dict, dict, int] | None = None
+    gap: bool = False
+    compacting: bool = False
+    pending: object | None = None
+
+    def begin(self):
+        # Overlapping sockets can drain in a different order. Only the
+        # latest request can supply a receipt for this selection.
+        self.current = False
+        self.scope = None
+        self.pending = object()
+        return self.pending
+
+    def compact(self, started):
+        self.compacting = started
+        self.current = False
+        self.scope = self.pending = None
+
+    def projected(self, scope):
+        # A later request can authorize its own writes. It cannot supply
+        # the missing history of a reply spanning several requests.
+        self.pending = None
+        self.current = scope is not None
+        self.compacting = False
+        self.scope = scope
+        if not self.current:
+            self.gap = True
+
+    def responded(self):
+        # A usage notification can close a request, never prove delivery.
+        if not self.current:
+            self.gap = True
+        self.current = False
+        self.pending = None
+
+    def tool(self):
+        # Multiple calls can share one response. Their results require
+        # another model request even on hosts without usage events.
+        if not self.current:
+            self.gap = True
+        self.scope = None
+
+    @property
+    def complete(self):
+        return self.scope is not None and not self.gap
+
+
 def snapshot_tag(turn, name, value):
     """Checksum the exact additional context consumed by this turn."""
     # Keep the original delivery records for portable selections readable.
@@ -949,6 +1001,7 @@ class Composer:
         self.reply, self.reply_id = "", None
         self.cache = None
         self.basis = None
+        self.delivery = NativeDelivery()
         self.index_seq = None
         self.result_changes = {}
         self.rules_seq = None
@@ -1270,6 +1323,7 @@ class Composer:
         self.focus = ()
         self.cache = None
         self.basis = None
+        self.delivery = NativeDelivery()
 
     def consume_input(self, path):
         """Switch the current turn only at the host's matching user message."""
@@ -1341,6 +1395,7 @@ class Composer:
             self.reply, self.reply_id = "", None
             self.cache = None
             self.basis = None
+            self.delivery = NativeDelivery()
         if once is not None:
             self.drop_focus()
             self.repair = repair
@@ -1468,6 +1523,22 @@ class Composer:
             and self.follows_work()
         )
 
+    def requires_context(self):
+        """Full chat and the first choice on a blank map need no selection."""
+        if not self.turn:
+            return bool(self.work)
+        return bool(
+            self.focus
+            or self.first_work()
+            or (
+                not self.full
+                and (
+                    None in self.board.release_notices
+                    or (self.board.intents and self.review_rules().project_intents)
+                )
+            )
+        )
+
     def model_nodes(self, nodes):
         """Use newly recorded prerequisites without moving the saved position."""
         if not nodes:
@@ -1512,12 +1583,16 @@ class Composer:
                 db.execute("INSERT INTO working VALUES(?)", (packed(nodes),))
         return nodes
 
-    def delivered(self, packet, snapshots=()):
+    def delivered(self, packet, snapshots=(), *, steering=False):
         """Bind only additional context matched to a consumed user item."""
         self.portable = None
         self.work_read = None
         if not self.turn:
             return
+        # The projection socket and user notifications are independent.
+        # The first user item can arrive after the request it confirms.
+        if steering:
+            self.delivery = NativeDelivery()
         for name, value in snapshots:
             self.receipts.add(snapshot_tag(self.turn, name, value))
         if packet:
@@ -1585,25 +1660,31 @@ class Composer:
             # Even when the adapter was offline, this reply belongs only to
             # the question. Its card carries no live turn, so the selector
             # excludes the native message. Never save a replayable excerpt.
+            self.delivery.scope = None
             self.sources = question.sources or {}
             self.targets = {}
             self.epoch = UNKNOWN_WINDOW
             self.reply, self.reply_id = "", None
         return question.node
 
-    def finish(self, turn, success, *, discussion=None):
+    def finish(self, turn, success, *, discussion=None, attribute_reply=True):
         if turn != self.turn:
             return
         try:
             if not self.board.enabled:
                 return
-            # An interrupted turn cannot claim a reply or advance a branch.
-            # Its committed review may still have retired the working card.
-            owners = self.sources if success else {}
-            targets = self.targets
-            epoch = self.epoch
+            # Use the scope sent with the final request. A later local plan
+            # can contain new versions or even a different history window.
+            save_reply = success and attribute_reply
+            owners, targets, epoch = self.delivery.scope or (
+                self.sources,
+                self.targets,
+                self.epoch,
+            )
+            if not save_reply:
+                owners = {}
             if (
-                success
+                save_reply
                 and self.portable
                 and epoch is None
                 and self.reply
@@ -1613,7 +1694,7 @@ class Composer:
                 # requests. A turn that rewrote decisions has ambiguous owners.
                 owners, targets = self.portable.sources, self.portable.targets
                 epoch = UNKNOWN_WINDOW
-            if self.review_path and success:
+            if self.review_path and save_reply:
                 # The shared edit and any revised inputs are evidence for
                 # the answer. Only the selected results own that answer.
                 tips = self.review_path.targets
@@ -1706,6 +1787,7 @@ class Composer:
             self.targets = {}
             self.cache = None
             self.basis = None
+            self.delivery = NativeDelivery()
             self.reply, self.reply_id = "", None
 
     def request_history(self, epoch):
@@ -1916,6 +1998,15 @@ class Composer:
 
     def check_inputs(self, basis):
         """Run after Board.load under the same write lock as the changes."""
+        if basis is None:
+            # An apparently blank map can acquire a project rule while
+            # the adapter is offline. Decide only after the locked refresh.
+            if not self.requires_context():
+                return
+            raise StaleInputs(
+                "No graph context received for this request. Nothing was saved. "
+                "Reassess the batch when the selected context is available."
+            )
         if self.inputs_changed(basis):
             raise StaleInputs(
                 "Inputs changed during this request. Nothing was saved. "

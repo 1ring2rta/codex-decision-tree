@@ -1,6 +1,6 @@
 """Lose one graph projection in a real two-request Ask once turn."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -40,6 +40,24 @@ def projection_socket():
     raise AssertionError("No remote TUI for this test")
 
 
+@contextmanager
+def connection():
+    path = projection_socket()
+    parked = path.with_name("offline.sock")
+    assert not parked.exists()
+
+    def online(enabled):
+        if enabled and parked.exists():
+            parked.rename(path)
+        if not enabled and path.exists():
+            path.rename(parked)
+
+    try:
+        yield online
+    finally:
+        online(True)
+
+
 class Reader(Provider):
     after_first = None
 
@@ -56,28 +74,15 @@ def ask(thread, first, last):
     focus_graph(command="/decision D02")
     tui.choose("More actions", "Ask once")
     tui.wait_for("Ask · D02")
-    path = projection_socket()
-    parked = path.with_name("offline.sock")
-    assert not parked.exists()
-
-    def online(enabled):
-        if enabled and parked.exists():
-            parked.rename(path)
-        if not enabled and path.exists():
-            path.rename(parked)
-
     work = saved(thread)
     start = len(tui.requests)
     answer = f"Local response {start + 2}"
-    try:
+    with connection() as online:
         online(first)
-        Reader.after_first = lambda: online(last)
-        tui.send(ASK)
-        tui.wait_for(answer, 25)
-        tui.wait_for("/decision Graph")
-    finally:
-        Reader.after_first = None
-        online(True)
+        with patch.object(Reader, "after_first", lambda: online(last)):
+            tui.send(ASK)
+            tui.wait_for(answer, 25)
+            tui.wait_for("/decision Graph")
     pair = tui.requests[start:]
     assert ["<external_decision_context>" in str(r["input"]) for r in pair] == [
         first,

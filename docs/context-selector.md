@@ -261,6 +261,14 @@ This lookup covers D01 and the choices still pending in that review, including t
 
 Use cursors from the active turn. After a selection, graph or file history change, discard old cursors. A confirmed rename or replacement invalidates the old list immediately. Check the current file before relying on a historical path.
 
+## If the graph disconnects
+
+Suppose you select D02 to check a score. Codex reads a file, then asks the model to interpret it. If the graph disconnects before that second request, the model can see the full conversation, including work from other branches. The reply stays in chat. Selecting a different card leaves it visible, and returning to D02 after compaction won't recall it as evidence for D02.
+
+In native mode the bridge binds each request to the versions and history window sent through the local socket. A preview cannot replace that record. While the selected inputs are missing, the decision tool declines changes to decisions and user rules. A later request with the selection can make a fresh choice. Earlier commits stand. Files still change on disk. Only patches with known owners supply new file hints.
+
+The [disconnect test](../tests/request_delivery.py) checks both sides of a tool call and a failure between two calls. Several calls can share a request. A matching response notification closes it. Compaction has its own notifications. A host that silently loses both a request and its notifications can leave gaps the bridge cannot detect.
+
 ## Reply excerpts after compaction
 
 A report depends on a split check and a metric check. The split took one turn. The metric took five. After compaction, the report can recover its own latest reply and one from each check. Changing the split invalidates the old audit and the report that used it. The independent metric check can still return.

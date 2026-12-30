@@ -269,6 +269,8 @@ You can leave the graph alone from your first message. As soon as Main records a
 
 The working position moves when the turn succeeds. If D03 leads to parallel decisions D05 and D06, the heading changes to **Working · D05 + D06**. A new D07 that depends on both advances the selection to **D07**. If D07 depends only on D05, D06 stays selected alongside D07. The next request uses the updated position, including after resume.
 
+**Graph context incomplete · Reply kept in chat** means a request missed the selected inputs. You can still read the answer in Codex. The graph leaves it out of the card's history and keeps earlier saved decisions. Check **Context** before asking Codex to [reconsider the answer](context-selector.md#if-the-graph-disconnects).
+
 An interrupted turn, **Ask once**, an edit or a review cannot advance you to a new card. If a review retires a working card, you stay on the remaining ones. If all retire, the graph returns to their nearest live prerequisites, even when a restart splits the review across turns. An explicit selection made during a turn wins. Choose **More actions → Use full conversation** to leave the selection empty.
 
 Separate reviews can [join later](context-selector.md#when-reviews-join). If a change to the split also retires a metric under review, a sampling rule from the metric’s branch can reappear in the next request. Choosing your working cards again ends that link.

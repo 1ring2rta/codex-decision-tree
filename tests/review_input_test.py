@@ -226,11 +226,11 @@ class ReviewInputs(ReviewProject):
 
         rows = Partial({i: dict(value=choice(str(i), i + 1)) for i in range(1, 100)})
         self.assertEqual(preview_inputs(rows, [1]), tuple(range(2, 9)))
+        self.begin("chat")
         with patch(
             "compose.graph_index",
             side_effect=AssertionError("Rebuilt the entire index"),
         ):
-            self.begin("chat", project=False)
             receipt = self.change()
             self.assertIn("live_context", self.call(review_id=receipt))
 

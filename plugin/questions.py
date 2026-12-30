@@ -111,8 +111,6 @@ class Question:
     delivered: bool = False
     verified: bool | None = None
     material: tuple[tuple[int, int], ...] = field(init=False, default=())
-    projections: int = 0
-    responses: int = 0
 
     def __post_init__(self):
         if not self.reask and self.sources and any(n < 0 for n in self.targets):
@@ -139,20 +137,10 @@ class Question:
         ):
             self.verified = False
 
-    def native_tool(self):
-        """A tool call separates the request that made it from the one using its result."""
-        # Several calls can share a response. Wait for a fresh projection
-        # after the batch, even on hosts that emit no usage notifications.
-        if not self.projections:
-            self.verified = False
-        elif self.verified:
-            self.verified = None
-
     def verify(self, packet):
         """A fallback or mixed selection cannot establish an answer's inputs."""
         if self.verified is False:
             return
-        self.projections += 1
         self.verified = bool(
             packet
             and packet.inputs == self.targets
@@ -169,11 +157,6 @@ class Question:
             return with_inherited(self.sources, self.inherited)
 
     def finish(self, state, *, turn=None):
-        # A disconnected native callback never reaches verify(). The App
-        # Server can report more responses than we saw projections. Use
-        # this only to reject a gap, never to establish delivery.
-        if self.responses > self.projections:
-            self.verified = False
         if self.reask and (state != "done" or not self.delivered or not self.verified):
             return False
         if state == "done" and not (self.delivered and self.verified):

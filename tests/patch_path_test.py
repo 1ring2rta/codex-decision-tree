@@ -81,7 +81,26 @@ class FileProject(unittest.TestCase):
         self.c.use(nodes)
         self.notify("turn/started", turn=dict(id=turn))
         if project:
-            self.c.project(turn, 128000)
+            self.request()
+
+    def request(self, epoch=0):
+        async def send():
+            reader = asyncio.StreamReader()
+            req = dict(
+                protocol=1,
+                thread=self.thread,
+                turn=self.b.turn,
+                window=128000,
+                epoch=epoch,
+                assistant_turns=[],
+            )
+            reader.feed_data(encode(req) + b"\n")
+            reader.feed_eof()
+            writer = Mock(drain=AsyncMock())
+            await self.b.projection(reader, writer)
+            return json.loads(writer.write.call_args.args[0])
+
+        return asyncio.run(send())
 
     def item(self, *, start=False, key="edit", status=None, edits=None, **fields):
         if not status:
@@ -122,7 +141,7 @@ class FileProject(unittest.TestCase):
 
     def steer(self, *nodes):
         self.c.start(self.b.turn, nodes)
-        self.c.project(self.b.turn, 128000)
+        self.request()
 
     def add_choice(self, text, *parents):
         before = self.board.rows.copy()
@@ -137,25 +156,6 @@ class EarlierFiles(FileProject):
     def setUp(self):
         super().setUp()
         self.b.tracking = True
-
-    def request(self):
-        async def send():
-            reader = asyncio.StreamReader()
-            req = dict(
-                protocol=1, thread=self.thread, turn=self.b.turn, window=128000, epoch=0
-            )
-            reader.feed_data(encode(req) + b"\n")
-            reader.feed_eof()
-            await self.b.projection(
-                reader, Mock(drain=AsyncMock(), wait_closed=AsyncMock())
-            )
-
-        asyncio.run(send())
-
-    def begin(self, turn="first", nodes=(1,), *, project=True):
-        super().begin(turn, nodes, project=False)
-        if project:
-            self.request()
 
     def record(self, paths, *rows, **kwargs):
         args = dict(decisions=list(rows), patched_paths=paths, **kwargs)
@@ -608,11 +608,25 @@ class Files(FileProject):
         self.finish()
         self.assertEqual(self.view(1), [])
 
+    def test_patch_after_a_missing_request_has_no_owners(self):
+        self.save("old.py", "known")
+        self.begin("late", (3,))
+        self.patch_file("start", "first.py")
+        self.notify("thread/tokenUsage/updated", turnId="late")
+        # This patch arrived without the graph projection for its request.
+        self.patch_file("unrelated", "outside.py")
+        self.patch_file("reuse", "old.py", kind="add")
+        self.request()
+        self.patch_file("end", "last.py")
+        self.finish()
+        self.assertFalse(self.paths(1))
+        self.assertCountEqual(self.paths(3), ["first.py", "last.py"])
+
     def test_steer_does_not_relabel_a_patch_in_flight(self):
         self.begin()
         self.item(start=True)
         self.c.start("first", (3,))
-        self.c.project("first", 128000)
+        self.request()
         self.item()
         self.item(start=True, key="next")
         self.item(key="next", edits=[changed("export.py")])
