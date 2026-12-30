@@ -10,6 +10,7 @@ from unittest.mock import patch
 import terminal as tui
 from goal_resume import goal_id, leave_paused
 from harness import IntentProvider, SEED, turn
+from resume_settings import snapshot
 from stock_handoff import wait_for_stock, mentions_graph
 from workspace import back_to_chat, context, focus_graph, graph
 
@@ -20,8 +21,8 @@ def close():
 
 
 def run():
-    # --at takes only an address. The last launch goes straight to stock
-    # Codex, so keep its daemon and updater out of the disposable home.
+    # The last launch goes straight to stock Codex. Keep its daemon
+    # and updater out of the disposable home.
     cfg = tui.home / "config.toml"
     catalog = tui.home / "models.json"
     cfg.write_text(
@@ -56,9 +57,9 @@ def run():
             return
         return json.loads(proc.stdout)
 
-    def at(cards):
+    def at(cards, *settings):
         count = len(tui.requests)
-        tui.start("--at", thread.name + "/" + cards, reopen=True)
+        tui.start("--at", thread.name + "/" + cards, *settings, reopen=True)
         graph()
         assert len(tui.requests) == count
 
@@ -104,7 +105,15 @@ def run():
     close()
     tui.waiting.clear()
     tui.hold.clear()
-    at("C01+D02")
+    settings = [
+        "-c",
+        "check_for_update_on_startup=false",
+        "-a",
+        "on-request",
+        "-s",
+        "read-only",
+    ]
+    at("C01+D02", *settings)
     leave_paused(thread, goal)
     tui.wait_for("Next input · C01 + D02")
     count = len(tui.requests)
@@ -121,6 +130,9 @@ def run():
     tui.wait_for("Working · C01 + D02")
     assert Composer(board).work == (-1, 2)
     assert "Next input" not in tui.screen()
+    state = snapshot(thread)
+    assert state["approval_policy"] == "on-request"
+    assert state["sandbox_policy"]["type"] == "read-only"
     assert export("--check", sent)["status"] == "current"
     tui.send("/decisions off")
     wait_for_stock(thread)
@@ -132,7 +144,7 @@ def run():
     assert not mentions_graph(tui.requests[-1]["tools"])
     close()
     # Even the dedicated address entry respects a disabled thread.
-    tui.start("--at", thread.name + "/D01", reopen=True)
+    tui.start("--at", thread.name + "/D01", *settings, reopen=True)
     leave_paused(thread, goal)
     assert "Project graph" not in tui.screen()
     shell = tui.tmux("display-message", "-p", "-t", "test", "#{pane_pid}").strip()

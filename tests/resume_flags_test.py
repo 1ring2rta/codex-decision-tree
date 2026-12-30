@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT / p) for p in ("plugin", "dist/deps")]
 
 from bridge import Bridge, encode
 from main import arguments, native_args
-from resume_flags import ResumeError, StartupAccount, plan
+from resume_flags import ResumeError, StartupAccount, plan, preview_target
 
 
 class StartupRead(unittest.IsolatedAsyncioTestCase):
@@ -292,6 +292,32 @@ class LocalResume(unittest.IsolatedAsyncioTestCase):
             ["-s", "other"],
         ):
             self.assertIsNone(plan(self.stock, ["resume", *invalid]))
+
+    def test_preview_survives_only_a_prompt_free_resume_of_its_thread(self):
+        resume = ["resume", self.thread]
+        address = self.thread + "/D02+C01"
+        target = (self.thread, "D02+C01")
+        config = ["-c", 'name="two words"', "--config", "flag=true"]
+        options = ["-a", "on-request", *config, "-s", "read-only"]
+        launch = plan(self.stock, options + resume)
+        self.assertEqual(launch.args, config + resume)
+        self.assertEqual(preview_target(launch.args, address), target)
+        self.assertEqual(preview_target(resume, address), target)
+        self.assertEqual(arguments(launch.args)[1], config)
+        self.assertIsNone(preview_target(resume, self.thread))
+        for args in (
+            [],
+            ["resume", self.other],
+            ["fork", self.thread],
+            [*resume, "prompt"],
+            ["--last", self.other, *resume],
+            ["-c", *resume],
+            ["-c", "--config=x", *resume],
+            ["-c", "resume", *resume],
+            ["-s", "unknown", *resume],
+            [*config, "resume", self.other, *resume],
+        ):
+            self.assertIsNone(preview_target(args, address), args)
 
     def test_original_arguments_and_separator_are_preserved(self):
         for a in (["-a", "never"], ["-anever"], ["--ask-for-approval=never"]):

@@ -16,12 +16,14 @@ if [[ ${1:-} == --decisions ]]; then adapter=1; shift; fi
 uuid='[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}'
 preview=
 if (( adapter )) && [[ ${1:-} == --at ]]; then
-  card='[DC](0[1-9]|[1-9][0-9]{1,18})'
-  if [[ $# != 2 || ! $2 =~ ^$uuid/$card([+]$card){0,7}$ ]]; then
-    echo 'Usage: codex-decision-tree --at THREAD/D01[+D02...]' >&2
+  preview_usage() {
+    echo 'Usage: codex-decision-tree --at THREAD/D01[+D02...] [-c KEY=VALUE] [-a POLICY] [-s SANDBOX]' >&2
     exit 2
-  fi
+  }
+  card='[DC](0[1-9]|[1-9][0-9]{1,18})'
+  [[ $# -ge 2 && $2 =~ ^$uuid/$card([+]$card){0,7}$ ]] || preview_usage
   preview=$2
+  shift 2
   IFS=+ read -ra targets <<< "${preview#*/}"
   seen=+
   for target in "${targets[@]}"; do
@@ -31,7 +33,26 @@ if (( adapter )) && [[ ${1:-} == --at ]]; then
     fi
     seen+="$target+"
   done
-  set -- resume "${preview%%/*}"
+  # Only option/value pairs may accompany a preview. Keep the exact argv
+  # for the normal launcher and for a thread that goes directly to stock.
+  settings=()
+  approval= sandbox=
+  while (( $# )); do
+    [[ $# -ge 2 && -n $2 && $2 != -* ]] || preview_usage
+    case $1 in
+      -c|--config) [[ $2 == ?*=* ]] || preview_usage ;;
+      -a|--ask-for-approval)
+        [[ -z $approval && ( $2 == on-request || $2 == never ) ]] || preview_usage
+        approval=$2 ;;
+      -s|--sandbox)
+        [[ -z $sandbox && ( $2 == read-only || $2 == workspace-write || $2 == danger-full-access ) ]] || preview_usage
+        sandbox=$2 ;;
+      *) preview_usage ;;
+    esac
+    settings+=("$1" "$2")
+    shift 2
+  done
+  set -- "${settings[@]}" resume "${preview%%/*}"
   # A card address must respect an explicit /decisions off.
   adapter=0
 fi

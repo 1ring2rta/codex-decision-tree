@@ -114,6 +114,57 @@ def main():
                 command=binary / "codex-decision-tree",
                 forwarded=["resume", thread],
             )
+            for settings in (
+                [
+                    "-c",
+                    'name="two words"',
+                    "-c",
+                    "check_for_update_on_startup=false",
+                    "-a",
+                    "on-request",
+                    "-s",
+                    "workspace-write",
+                ],
+                [
+                    "--sandbox",
+                    "read-only",
+                    "--ask-for-approval",
+                    "never",
+                    "--config",
+                    'label="resume --last"',
+                ],
+            ):
+                check(
+                    host,
+                    "--at",
+                    thread + "/D17+C02",
+                    *settings,
+                    home=store,
+                    command=binary / "codex-decision-tree",
+                    forwarded=[*settings, "resume", thread],
+                )
+        for tail in (
+            ["continue"],
+            ["resume", two],
+            ["--at", two + "/D17"],
+            ["-c"],
+            ["-c", "missing-value"],
+            ["-c", "x=true", "prompt"],
+            ["--config", "--sandbox=read-only"],
+            ["--last", two],
+            ["-a", "--"],
+            ["-s", ""],
+            ["--sandbox", "read-only", "--", two],
+            ["-a", "on-request", "--ask-for-approval", "never"],
+            ["--remote", "unix://"],
+            ["-s", "read-only", "exec", "hello"],
+        ):
+            bad = subprocess.run(
+                [binary / "codex-decision-tree", "--at", one + "/D17", *tail],
+                capture_output=True,
+                env=dict(PATH="/usr/bin:/bin", CODEX_HOME=str(store)),
+            )
+            assert bad.returncode == 2 and b"Usage:" in bad.stderr, tail
         for address in (
             "D01",
             one + "/D01;ls",

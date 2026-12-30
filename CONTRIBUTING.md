@@ -50,6 +50,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | Starting a graph in an existing chat | `plugin/bootstrap.py`, `bridge.py`, `board.py` | `python3 -IS tests/history.py` |
 | Thread-local tool registration and existing MCP settings | `plugin/registration.py`, `bridge.py` | `python3 tests/server_config.py bin/codex` |
 | Launch permissions and stock handoff | `plugin/resume_flags.py`, `main.py`, `bridge.py` | `python3 -IS tests/resume_flags_test.py` and [resume tests](docs/guide.md#tests) |
+| One-time previews with launch settings | `bin/codex`, `plugin/resume_flags.py`, `main.py` | `python3 tests/launcher.py` and `python3 tests/address.py bin/codex --compose` |
 | Rewinding an earlier input | `plugin/reconcile.py`, `bridge.py`, `board.py`, `intent.py` | `python3 tests/rewind.py bin/codex` |
 | Reopening after a rewind in stock or read-only mode | `plugin/reconcile.py`, `bridge.py`, `board.py`, `trials.py` | `python3 tests/offline_rewind.py bin/codex` and again with `--read-only` |
 | Forking at a specific turn | `plugin/reconcile.py`, `bridge.py`, `board.py` | `python3 tests/partial_fork.py bin/codex` |

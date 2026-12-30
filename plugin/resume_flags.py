@@ -76,6 +76,23 @@ def policy_key(key):
     return key.partition("=")[0].split(".", 1)[0].strip() in POLICY_KEYS
 
 
+def preview_target(args, address):
+    """After plan handles approval and sandbox, only config pairs may remain."""
+    thread, _, cards = address.partition("/")
+    if not cards or args[-2:] != ["resume", thread] or len(args) % 2:
+        return None
+    for i in range(0, len(args) - 2, 2):
+        key, sep, _ = args[i + 1].partition("=")
+        if (
+            args[i] not in ("-c", "--config")
+            or not sep
+            or not key
+            or key.startswith("-")
+        ):
+            return None
+    return thread.lower(), cards
+
+
 def plan(exe, args):
     """Leave unknown syntax and conflicting options with the original CLI."""
     if "resume" not in args or not any(

@@ -16,7 +16,7 @@ RULE = "Round the participant mean and the comparison to two decimal places."
 
 
 def run():
-    # --at is a standalone command. Keep the test catalog in the private home.
+    # Keep the test catalog in the private home for the bare address.
     config = tui.home / "config.toml"
     catalog = tui.home / "models.json"
     features = "features.code_mode_only=true\n" if "code_mode_only" in tui.opts else ""

@@ -195,9 +195,8 @@ async def run(exe, args, trial=None, resume=None, address=""):
         .absolute()
     )
     bridge = Bridge(home, term.panel)
-    thread, _, cards = address.partition("/")
-    if cards and not trial and args == ["resume", thread]:
-        bridge.launch_preview = (thread.lower(), cards)
+    if address and not trial:
+        bridge.launch_preview = resume_flags.preview_target(args, address)
     bridge.resume = resume
     bridge.reopen = os.environ.pop("CODEX_DECISIONS_REOPEN", None) == "1"
     bridge.start_graph = bridge.reopen and term.panel.graph_native and not trial

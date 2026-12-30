@@ -83,9 +83,12 @@ Set `thread` to the UUID in the resume command for an existing thread. These com
 ```sh
 bin/codex-decision-tree --at "$thread/D07"
 bin/codex-decision-tree --at "$thread/D01+D03+C02"
+bin/codex-decision-tree --at "$thread/D07" -a on-request -s read-only
 ```
 
 The upper graph shows **Next input**. Each address can have up to eight distinct decisions or material cards. If a card is unavailable the whole preview is skipped. Opening an address sends no prompt. A native goal continues from **Working**, even if the preview and working card happen to match. Your next ordinary message uses the preview once. A thread with `/decisions off` resumes directly in the official CLI.
+
+After the address, you can supply `-c KEY=VALUE`, `-a POLICY` and `-s SANDBOX` as separate arguments. Their long forms are `--config`, `--ask-for-approval` and `--sandbox`. You can repeat `-c`. Approval accepts `on-request` or `never`. Sandbox accepts `read-only`, `workspace-write` or `danger-full-access`. Use a single address and leave the prompt for the composer.
 
 Use [`--handoff`](handoff.md) to inspect or share one path without opening a terminal session. Both entry points accept the same thread and card addresses.
 
