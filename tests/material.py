@@ -415,6 +415,46 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual(original["context"]["material"][0]["reply"], "By record")
         self.assertNotIn("By participant", str(original))
 
+    def test_rewind_skips_discarded_answers_in_details_and_future_retries(self):
+        b, c, p = self.board, self.c, self.parts
+        versions = {1: c.decision_index().answer_versions[1]}
+        n = p.add(1, b.rows[1], "Group by?", "sent", sources=versions)
+        c.use([n])
+        previous = None
+        for version in ("first", "second", "third", "fourth"):
+            self.assertTrue(
+                p.finish(
+                    n,
+                    "done",
+                    version,
+                    turn=version,
+                    previous=previous,
+                    sources=versions,
+                )
+            )
+            previous = version
+        # Retaining the second version must never present the third as older.
+        thread = str(uuid4())
+        b.copy_to(thread, excluded={"fourth", "third"})
+        child = Composer(Board(self.home, thread)).parts
+        self.assertEqual(child.items[n]["answer"], "second")
+        self.assertEqual(child.earlier_answers(n), ("first",))
+        self.assertTrue(
+            child.finish(
+                n, "done", "new", turn="new", previous="second", sources=versions
+            )
+        )
+        self.assertEqual(child.earlier_answers(n), ("second", "first"))
+        self.assertEqual(p.earlier_answers(n), ("third", "second", "first"))
+        b.revert_turns({"second"})
+        p.refresh()
+        self.assertEqual(p.items[n]["answer"], "fourth")
+        self.assertEqual(p.earlier_answers(n), ("third", "first"))
+        b.revert_turns({"fourth", "third"})
+        p.refresh()
+        self.assertEqual(p.items[n]["answer"], "first")
+        self.assertEqual(p.earlier_answers(n), ())
+
     def test_reask_versions_survive_compaction_fork_and_partial_rewind(self):
         b, c, p = self.board, self.c, self.parts
         versions = {1: c.decision_index().answer_versions[1]}

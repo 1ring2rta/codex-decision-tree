@@ -823,6 +823,34 @@ class WorkspaceLayout(unittest.TestCase):
         ui.key(ESC)
         self.assertFalse(ui.bridge.writer)
 
+    def test_open_inspector_follows_a_rewind_without_rereading_every_frame(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        p = c.parts
+        versions = {1: c.decision_index().answer_versions[1]}
+        n = p.add(1, b.rows[1], "Which fold?", "sent", sources=versions)
+        p.finish(n, "done", "Old count", turn="first")
+        p.finish(
+            n, "done", "Latest count", previous="first", turn="second", sources=versions
+        )
+        ui.focus = True
+        b.refresh()
+        v.sync()
+        v.select(n)
+        v.act("details")
+        with patch.object(p, "earlier_answers", wraps=p.earlier_answers) as read:
+            for _ in range(3):
+                self.assertIn("Old count", self.screen(28, 148))
+            self.assertEqual(read.call_count, 1)
+            b.revert_turns({"first"})
+            b.refresh()
+            p.refresh(if_changed=True)
+            for _ in range(3):
+                screen = self.screen(28, 148)
+                self.assertIn("Latest count", screen)
+                self.assertNotIn("Old count", screen)
+            self.assertEqual(read.call_count, 2)
+
     def test_open_discussion_updates_after_a_rule_changes_on_another_path(self):
         ui, v, b, c = self.ui, self.view, self.board, self.composer
         b.record(

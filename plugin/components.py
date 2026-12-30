@@ -237,15 +237,23 @@ class Components:
         if not self.items[node]["reply_meta"].get("reasked"):
             return ()
         uri = self.board.db.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=0.35)) as db:
-            if not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='answer_history'"
-            ).fetchone():
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.35)) as db, db:
+            db.execute("BEGIN")
+            tables = {
+                name
+                for (name,) in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('answer_history','reverted_turns')"
+                )
+            }
+            if "answer_history" not in tables:
                 return ()
+            # A rewind can skip several versions. A skipped answer must never
+            # appear as an earlier version of the one that was restored.
+            query = "SELECT answer FROM answer_history WHERE component=?"
+            if "reverted_turns" in tables:
+                query += " AND turn NOT IN (SELECT turn FROM reverted_turns)"
             return tuple(
                 plain(answer)
-                for (answer,) in db.execute(
-                    "SELECT answer FROM answer_history WHERE component=? ORDER BY rowid DESC",
-                    (-node,),
-                )
+                for (answer,) in db.execute(query + " ORDER BY rowid DESC", (-node,))
             )

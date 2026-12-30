@@ -1176,6 +1176,9 @@ class Project:
             (preview.key, preview.nodes, preview.history_error) if enabled else None
         )
         key = self.node, self.panel.graph_seq, height, width, request
+        if self.node < 0 and self.parts.items[self.node]["reply_meta"].get("reasked"):
+            # Withdrawing an older turn can leave the active answer untouched.
+            key += (self.board.read_version,)
         if not self.inspection or key != self.inspection.key:
             selected = self.inspection.selected(self.page) if self.inspection else None
             card = (
