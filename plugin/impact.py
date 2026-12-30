@@ -110,8 +110,11 @@ class Page:
 class ReaskPage(Page):
     """Confirm a one-shot scope without changing the stored working selection."""
 
+    allow_split = True
+
     def __init__(self, store, plan):
         super().__init__("Ask again   " + label(plan.node))
+        self.layout_width = None
         self.store = store
         self.plan = plan
         self.changed = "Changed   " + " + ".join(map(label, plan.changed))
@@ -126,11 +129,22 @@ class ReaskPage(Page):
         yield REVIEW, self.changed
         yield "", ""
         yield BOLD, plan.text
-        yield "", ""
         for name, choice in self.choices:
             yield DIM, f"{name}   {choice}"
         yield "", ""
         yield DIM, f"Update {label(plan.node)} only. Earlier answers stay in View details."
+
+    def body(self, ui, cols):
+        # Both the fit check and the visible page use the same frozen inputs.
+        if self.layout_width != cols:
+            self.rows = [
+                (style, line)
+                for style, text in self.content(ui)
+                for line in (prose(text, cols) if text else ("",))
+            ]
+            self.compact = [row for row in self.rows if row[1]]
+            self.layout_width = cols
+        return self.compact if len(self.rows) > self.page else self.rows
 
     def footer(self, ui, cols):
         return "Enter Ask   Esc Cancel"

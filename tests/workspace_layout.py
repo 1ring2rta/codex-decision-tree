@@ -763,6 +763,8 @@ class WorkspaceLayout(unittest.TestCase):
             i for i, row in enumerate(v.menu.picker.rows) if row[1] == "Ask again"
         )
         ui.key(option)
+        self.assertTrue(v.fits_workspace(12, 79, fullscreen=False))
+        self.assertFalse(v.fits_workspace(12, 79, fullscreen=True))
         for height, width in ((12, 79), (7, 32), (22, 155)):
             text = self.screen(height, width)
             self.assertIn("Ask again", text)
@@ -789,6 +791,37 @@ class WorkspaceLayout(unittest.TestCase):
         self.assertIn("Inputs changed", self.screen(12, 79))
         ui.key(ESC)
         self.assertFalse(c.parts.earlier_answers(node))
+
+    def test_long_reask_shows_every_input_in_the_scrollable_page(self):
+        self.fork()
+        ui, v, b, c = self.ui, self.view, self.board, self.composer
+        n = c.parts.add(
+            1,
+            b.rows[1],
+            "Which session? " * 72,
+            "sent",
+            sources={1: c.decision_index().answer_versions[1]},
+        )
+        c.parts.finish(n, "done", "Session A", turn="earlier")
+        quote = "Keep sessions together."
+        b.record(
+            dict(decisions=[], intents=[dict(quote=quote, nodes=[1])]),
+            texts=(quote,),
+            turn="new",
+        )
+        ui.focus = True
+        v.sync()
+        v.select(n)
+        ui.key(ENTER)
+        ui.key(
+            next(i for i, row in enumerate(v.menu.picker.rows) if row[1] == "Ask again")
+        )
+        self.assertFalse(v.fits_workspace(12, 79, fullscreen=False))
+        self.assertIn("Changed   D01", self.screen(12, 79))
+        ui.key(END)
+        self.assertIn("Update C01 only", self.screen(12, 79))
+        ui.key(ESC)
+        self.assertFalse(ui.bridge.writer)
 
     def test_open_discussion_updates_after_a_rule_changes_on_another_path(self):
         ui, v, b, c = self.ui, self.view, self.board, self.composer

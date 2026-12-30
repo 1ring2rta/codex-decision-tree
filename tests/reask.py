@@ -107,7 +107,7 @@ def run():
     tui.wait_for("Esc Chat")
     assert len(tui.requests) == start and saved(thread) == [2]
     tui.choose("Ask again")
-    tui.wait_for("Esc Cancel")
+    tui.wait_for("Esc Cancel", also=("Ask Codex to do anything",))
     tui.key("Enter")
     tui.wait_for(f"Local response {start + 1}")
     tui.wait_for("/decision Graph")

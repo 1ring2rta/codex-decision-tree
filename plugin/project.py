@@ -414,11 +414,14 @@ class Project:
             return False
         if not ui.dialog:
             return self.showing_details or (not fullscreen and self.menu)
-        if fullscreen or not getattr(ui.dialog, "shortcut", None):
+        if fullscreen:
             return False
-        # Count wrapped and read-only rows as well as the pending choices.
-        if len(ui.dialog.path.nodes) > height - 4:
+        if getattr(ui.dialog, "shortcut", None):
+            if len(ui.dialog.path.nodes) > height - 4:
+                return False
+        elif not getattr(ui.dialog, "allow_split", False):
             return False
+        # Keep the confirmation above chat only if all of its wrapped text fits.
         ui.dialog.render(ui, height, width, erase=True)
         return not ui.dialog.limit
 

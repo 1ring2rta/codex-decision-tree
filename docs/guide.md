@@ -294,7 +294,7 @@ In a narrow pane, **Outdated · D02** identifies the changed source. **Attached 
 Suppose C02 asked how to name a row in a report. You changed the validation split in D02 from one recording per fold to one participant per fold.
 
 1. Open `/decision C02` and choose **Enter → Ask again**.
-2. Check **From** for the original cards and **Also use** for any extra sources, such as D02. **Changed** lists the inputs that expired. Press **Esc** to leave without sending.
+2. Check **From** for the original cards and **Also use** for any extra sources, such as D02. **Changed** lists the sources whose context changed. Short confirmations fit above chat. Longer ones open a scrollable page. Press **Esc** to leave without sending.
 3. Press **Enter** to ask the original question with current inputs. The answer updates C02. Open **Explore project → View details** to compare it with the earlier answer.
 
 The working position stays put. Follow-ups keep their own status. For a different question, use **More actions → Ask once**. That creates a new card.
