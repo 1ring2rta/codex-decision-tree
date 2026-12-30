@@ -4,9 +4,11 @@
 
 **What did Codex decide for you?** A choice the model made on turn one can look like your requirement by turn fifty. Type `/decision` in Codex CLI to find it, change it and keep working in the same chat.
 
-[![12-second CLI demo. Change the first of 190 decisions. Of the 109 affected, review the 11 behind one report and continue in the same chat.](docs/validation/assets/one-edit.webp)](https://1ring2rta.github.io/codex-decision-tree/)
+[![A replay from the 224 decisions behind Codex Decision Tree. Editing D46 affects 176 decisions. Seven matter to D62, which asks whether Codex can reuse an old answer.](docs/project-224.webp)](https://1ring2rta.github.io/codex-decision-tree/demo.mp4?v=224)
 
-[Try the map in your browser](https://1ring2rta.github.io/codex-decision-tree/). In this demo, 109 decisions depend on the first one. Only 11 affect the report you need today. In the CLI, click **› 11 to review** to see those choices. Leave the other 98 for later.
+[Watch in 1080p · 17s](https://1ring2rta.github.io/codex-decision-tree/demo.mp4?v=224) · [Try a sample project in your browser](https://1ring2rta.github.io/codex-decision-tree/)
+
+We replayed an edit on the graph we used to build this tool. Codex had decided where to put the graph. We wanted the graph to decide **what Codex reads next**. Changing D46 affected 176 decisions. When we asked at D62 whether Codex could reuse an earlier answer, only seven needed review.
 
 Open **Context** to see what Codex will read next. [Wording labels](docs/guide.md#whose-words-are-these) show what you agreed to, which suggestions you picked and what Codex rephrased. Picking a suggestion changes the decision. Only your own words can set or [withdraw a standing instruction](docs/context-selector.md#withdrawing-a-requirement).
 
@@ -23,7 +25,7 @@ scripts/install.sh /absolute/path/to/official/bin/codex
 bin/codex-decision-tree --demo map
 ```
 
-1. Type `/decision D01` and choose **Enter → Zoom out** to see all 190 decisions.
+1. Type `/decision D01` and choose **Enter → Zoom out** to see the sample project's 190 decisions.
 2. Choose **Enter → Edit decision**. Select the first suggestion and confirm the impact.
 3. Type `/decision D52`. The teal nodes show what needs checking for this report. Click **› 11 to review** or choose **Enter → Review this path**. Press **Enter** to send the list or **Esc** to return to the map.
 
