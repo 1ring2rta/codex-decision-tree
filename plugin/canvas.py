@@ -728,6 +728,7 @@ class Canvas:
                     "done": "✓",
                     "sent": "…",
                     "interrupted": "!",
+                    "unverified": "!",
                     "reverted": "↶",
                 }.get(item["state"], "")
                 if notice and item["state"] == "done":

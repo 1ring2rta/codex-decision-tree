@@ -160,7 +160,12 @@ class Project:
         # A final message can arrive before a turn fails, or remain on disk
         # after a rewind. Neither case still has live source versions.
         item = self.parts.items.get(node)
-        if item and item["state"] in ("interrupted", "failed", "reverted"):
+        if item and item["state"] in (
+            "interrupted",
+            "failed",
+            "reverted",
+            "unverified",
+        ):
             return item["state"].capitalize()
         link = self.parts.links.get(node)
         if not link or not link.sources:
@@ -1148,6 +1153,8 @@ class Project:
             lines.append((SKY, "LED TO  " + ids(derived)))
         if item["answer"]:
             heading = (REVIEW, "Earlier answer") if notice else (TEAL, "MAIN")
+            if item["state"] == "unverified":
+                heading = (REVIEW, "Local reply · Inputs unverified")
             lines.extend([("", ""), heading])
             for line in item["answer"].splitlines():
                 lines.extend((TEXT, s) for s in prose(line, width))

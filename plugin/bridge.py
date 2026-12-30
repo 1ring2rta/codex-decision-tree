@@ -728,7 +728,7 @@ class Bridge:
             # Only the delivered user item proves which packet was consumed.
             c.delivered(submitted.portable, submitted.snapshots)
             question = self.answers.get((self.board.thread, turn))
-            if question and question.reask and question.matches(c, turn):
+            if question and question.matches(c, turn):
                 question.delivered = True
                 if not self.native:
                     question.verify(c.portable)
@@ -790,6 +790,11 @@ class Bridge:
         if (
             match
             and match[1] not in OBSERVE
+            and not (
+                self.answers
+                and self.native
+                and match[1] == b"thread/tokenUsage/updated"
+            )
             and not (self.resume and match[1] == b"thread/settings/updated")
             and not (
                 self.composer
@@ -992,6 +997,8 @@ class Bridge:
                         if self.board and self.board.thread == key[0]:
                             self.inputs.finish(key[1])
             if question := self.answers.get(token):
+                if self.native and method == "thread/tokenUsage/updated":
+                    question.responses += 1
                 item = params.get("item") or {}
                 if (
                     method == "item/completed"
@@ -1016,8 +1023,8 @@ class Bridge:
                             self.ui.message = f"{card} unchanged. Reply in chat only."
                         else:
                             self.ui.message = f"{card} unchanged."
-                    if done and question.answer:
-                        discussion = question.node
+                    if done and self.composer:
+                        discussion = self.composer.bind_discussion(token[1], question)
                     self.ui.repaint()
         if not self.board or params.get("threadId") != self.board.thread:
             return True
@@ -1172,7 +1179,7 @@ class Bridge:
                 payload, request = b"{}", None
                 self.ui.notice("Context unavailable · Using full history")
             writer.write(payload)
-            if question and question.reask:
+            if question:
                 question.verify(request)
             if request is not None:
                 # Bind the outgoing packet. Local projections, cursor moves
@@ -1183,7 +1190,7 @@ class Bridge:
                     question.inherited = basis.inherited if basis else None
             await writer.drain()
         except (TimeoutError, ConnectionError):
-            if question and question.reask:
+            if question:
                 question.verified = False
         finally:
             writer.close()
@@ -1255,12 +1262,13 @@ class Bridge:
             question = self.answers.get((thread, self.turn))
             if not live or not question or not question.matches(c, self.turn):
                 raise ValueError("Wait for the matching question")
+            if self.native:
+                question.native_tool()
             if not questions.scoped_read(args):
                 if portable_turn and c.portable and c.basis:
                     self.board.refresh()
                     if c.inputs_changed(c.basis):
-                        if question.reask:
-                            question.verified = False
+                        question.verified = False
                         return dict(
                             error="Inputs changed. " + questions.READ_ONLY,
                             **c.temporary_selection(asking=True),
@@ -1649,7 +1657,7 @@ class Bridge:
                 raise ValueError("Inputs changed. Reopen the discussion.")
             node = reask.node
         else:
-            node = store.add(parent, row, text, "sent", also, sources=sources)
+            node = store.add(parent, row, text, "sent", also)
         question = questions.Question(store, node, targets, sources, reask=reask)
         self.questions[req] = question, packet.pages if packet else ()
         if self.composer:

@@ -1,7 +1,7 @@
 """Read the selected cards during Ask once without opening a map-wide read."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -42,6 +42,13 @@ class Reask:
     @property
     def targets(self):
         return self.original + self.extra
+
+
+def material_inputs(store, targets, owners):
+    return tuple(
+        (n, material_version(store.items[n]))
+        for n in material_order(store.links, targets, owners)
+    )
 
 
 def reask_plan(store, index, node):
@@ -87,10 +94,7 @@ def reask_plan(store, index, node):
         extra,
         tuple(n for n, v in link.sources.items() if not index.matches_source(n, v)),
         tuple(index.answer_versions[n] for n in link.sources),
-        tuple(
-            (n, material_version(store.items[n]))
-            for n in material_order(store.links, (node, *original), owners)
-        ),
+        material_inputs(store, (node, *original), owners),
     )
 
 
@@ -106,20 +110,49 @@ class Question:
     reask: Reask | None = None
     delivered: bool = False
     verified: bool | None = None
+    material: tuple[tuple[int, int], ...] = field(init=False, default=())
+    projections: int = 0
+    responses: int = 0
+
+    def __post_init__(self):
+        if not self.reask and self.sources and any(n < 0 for n in self.targets):
+            self.material = material_inputs(self.store, self.targets, self.sources)
 
     def check_scope(self, composer):
         """Check the same snapshot used to build this request or tool result."""
-        if not self.reask or self.verified is False:
-            return
-        # A parent answer can change without a new decision revision.
-        self.store.refresh(if_changed=True)
-        if self.reask != reask_plan(self.store, composer.decision_index(), self.node):
-            self.verified = False
-
-    def verify(self, packet):
-        """A fallback or changed selection cannot replace a confirmed answer."""
         if self.verified is False:
             return
+        # A parent answer can change without a new decision revision.
+        if self.reask or self.material:
+            self.store.refresh(if_changed=True)
+        index = composer.decision_index()
+        if self.reask:
+            if self.reask != reask_plan(self.store, index, self.node):
+                self.verified = False
+            return
+        if not self.sources or any(
+            not index.matches_source(n, version) for n, version in self.sources.items()
+        ):
+            self.verified = False
+        elif self.material and self.material != material_inputs(
+            self.store, self.targets, self.sources
+        ):
+            self.verified = False
+
+    def native_tool(self):
+        """A tool call separates the request that made it from the one using its result."""
+        # Several calls can share a response. Wait for a fresh projection
+        # after the batch, even on hosts that emit no usage notifications.
+        if not self.projections:
+            self.verified = False
+        elif self.verified:
+            self.verified = None
+
+    def verify(self, packet):
+        """A fallback or mixed selection cannot establish an answer's inputs."""
+        if self.verified is False:
+            return
+        self.projections += 1
         self.verified = bool(
             packet
             and packet.inputs == self.targets
@@ -136,8 +169,17 @@ class Question:
             return with_inherited(self.sources, self.inherited)
 
     def finish(self, state, *, turn=None):
+        # A disconnected native callback never reaches verify(). The App
+        # Server can report more responses than we saw projections. Use
+        # this only to reject a gap, never to establish delivery.
+        if self.responses > self.projections:
+            self.verified = False
         if self.reask and (state != "done" or not self.delivered or not self.verified):
             return False
+        if state == "done" and not (self.delivered and self.verified):
+            state = "unverified"
+        if not self.delivered:
+            turn = None
         return self.store.finish(
             self.node,
             state,

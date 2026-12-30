@@ -1117,6 +1117,23 @@ class TestGraph(unittest.TestCase):
         self.assertFalse(
             bridge.server(encode(dict(id=msg["id"], result={"turn": {"id": "a"}})))
         )
+        for method, params in [
+            ("turn/started", dict(turn=dict(id="a"))),
+            (
+                "item/completed",
+                dict(
+                    turnId="a",
+                    item=dict(type="userMessage", content=msg["params"]["input"]),
+                ),
+            ),
+        ]:
+            bridge.server(
+                encode(
+                    dict(
+                        method=method, params=dict(threadId=self.board.thread, **params)
+                    )
+                )
+            )
 
         def reply(turn, text, phase="final_answer"):
             bridge.server(

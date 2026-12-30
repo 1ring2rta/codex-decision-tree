@@ -950,6 +950,165 @@ class Input(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_first_question_needs_both_the_prompt_and_the_graph(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        for native, case in [
+            (True, "no_prompt"),
+            (False, "no_prompt"),
+            (True, "no_request"),
+            (True, "fallback"),
+            (False, "no_packet"),
+        ]:
+            with self.subTest(native=native, case=case):
+                b.native = native
+                turn = f"{case}-{native}"
+                prompt, answer = "Which score?", f"Unconfirmed result for {turn}"
+                with patch.dict(
+                    b.foreign_context,
+                    {"decision_context": {}} if case == "no_packet" else {},
+                ):
+                    node = b.ask(
+                        c.parts, 1, board.rows[1], prompt, [(2, board.rows[2])]
+                    )
+                msg = json.loads(b.writer.write.call_args.args[0])
+                self.ack(turn, req=msg["id"])
+                matched = case != "no_prompt"
+                if matched:
+                    self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+                if native and case != "no_request":
+                    self.assertTrue(await self.native_request(turn))
+                    if case == "fallback":
+                        self.assertFalse(await self.native_request(turn, protocol=2))
+                        # A later successful projection cannot undo a gap.
+                        self.assertTrue(await self.native_request(turn))
+                self.complete(turn, reply=answer)
+                self.assertEqual(c.work, (2,))
+                restored = Composer(self.another_client())
+                restored.parts.refresh()
+                item = restored.parts.items[node]
+                self.assertEqual(item["state"], "unverified")
+                self.assertEqual(item["answer"], answer if matched else "")
+                self.assertEqual(item["reply_meta"], {"turn": turn} if matched else {})
+                self.assertFalse(restored.parts.links[node].sources)
+                self.assertIsNone(
+                    reask_plan(restored.parts, restored.decision_index(), node)
+                )
+                self.assertNotIn(turn, restored.history(9).excerpts)
+                for target in (node, 1, 2):
+                    restored.use([target])
+                    plan = restored.project(
+                        "next",
+                        128000,
+                        9,
+                        assistant_turns=[turn, "unclassified"],
+                        complete_window=True,
+                    )
+                    self.assertEqual(plan["omit"], [turn] if matched else [])
+                    self.assertNotIn(answer, str(plan))
+                    if target == node:
+                        (card,) = plan["context"]["material"]
+                        self.assertEqual(card["question"], prompt)
+                        self.assertEqual(card["reply_status"], "unverified")
+                        self.assertFalse(card.keys() & {"reply", "reply_turn"})
+                    restored.finish("next", False)
+
+    async def test_first_question_distinguishes_mixed_and_later_changes(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        b.tool_config = {"command": "/adapter"}
+        for native in (False, True):
+            b.native = native
+            for case in (
+                "later",
+                "unrelated",
+                "read",
+                "second_request" if native else "refused_write",
+            ):
+                with self.subTest(native=native, case=case):
+                    turn = f"{case}-{native}"
+                    node = b.ask(c.parts, 1, board.rows[1], "Which groups?")
+                    msg = json.loads(b.writer.write.call_args.args[0])
+                    self.ack(turn, req=msg["id"])
+                    self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+                    if native:
+                        await self.native_request(turn)
+                    self.change_rule(
+                        2 if case == "unrelated" else 1, f"Group by {turn}."
+                    )
+                    if case in ("read", "unrelated"):
+                        self.assertEqual((await self.tool_call(after_id=0))["total"], 1)
+                        if native:
+                            await self.native_request(turn)
+                    elif case == "second_request":
+                        self.assertIn(
+                            f"Group by {turn}.", str(await self.native_request(turn))
+                        )
+                    elif case == "refused_write":
+                        self.assertIn(
+                            "Inputs changed",
+                            (await self.tool_call([dict(decision="Replace")]))["error"],
+                        )
+                    self.complete(turn, reply="Use groups.")
+                    c.parts.refresh()
+                    row = c.parts.items[node]
+                    self.assertEqual(row["answer"], "Use groups.")
+                    self.assertEqual(
+                        row["state"],
+                        "done" if case in ("later", "unrelated") else "unverified",
+                    )
+                    c.use([node])
+                    plan = c.project("check", 128000, 8, assistant_turns=[turn])
+                    card = plan["context"]["material"][0]
+                    self.assertEqual(
+                        card.get("reply_status"),
+                        {"unrelated": None, "later": "outdated"}.get(
+                            case, "unverified"
+                        ),
+                    )
+                    self.assertEqual(turn in plan["omit"], case != "unrelated")
+                    c.finish("check", False)
+
+    async def test_first_question_checks_only_its_selected_discussion(self):
+        self.fixture()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.native = True
+        b.writer = Mock()
+        b.writer.is_closing.return_value = False
+        p = c.parts
+        sources = {1: c.decision_index().answer_versions[1]}
+        parent = p.add(1, board.rows[1], "Which field?", "sent", sources=sources)
+        p.finish(parent, "done", "User ID", turn="parent")
+        for turn in ("new-parent", "other-note"):
+            node = b.ask(p, parent, board.rows[1], "Which label?")
+            msg = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=msg["id"])
+            self.deliver(msg["params"]["input"][0]["text"], turn=turn)
+            other = Composer(self.another_client()).parts
+            other.refresh()
+            if turn == "new-parent":
+                other.finish(
+                    parent,
+                    "done",
+                    "Device ID",
+                    turn="replacement",
+                    previous="parent",
+                    sources=sources,
+                )
+            else:
+                other.add(1, board.rows[1], "Independent note")
+            request = await self.native_request(turn)
+            self.assertIn("Device ID", str(request["context"]["material"]))
+            self.complete(turn, reply="Device")
+            p.refresh()
+            self.assertEqual(
+                p.items[node]["state"], "unverified" if turn == "new-parent" else "done"
+            )
+
     async def test_a_missed_completion_does_not_freeze_the_next_turn(self):
         self.fixture()
         b, c, board = self.b, self.ui.composer, self.ui.board
@@ -2249,6 +2408,79 @@ class Input(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(p.earlier_answers(plan.node))
                 self.assertFalse(b.questions or b.answers)
 
+    async def test_native_question_checks_both_sides_of_a_tool_batch(self):
+        plan = self.outdated_question()
+        b, c, board = self.b, self.ui.composer, self.ui.board
+        b.native = True
+        old = c.parts.items[plan.node].copy()
+        for retry in (False, True):
+            for case in ("no_start", "no_end", "extra_projection", "ok"):
+                turn = f"{case}-{retry}"
+                with self.subTest(turn=turn):
+                    node = (
+                        b.reask(c.parts, plan)
+                        if retry
+                        else b.ask(c.parts, 1, board.rows[1], "Which groups?")
+                    )
+                    req = json.loads(b.writer.write.call_args.args[0])
+                    self.ack(turn, req=req["id"])
+                    self.deliver(req["params"]["input"][0]["text"], turn=turn)
+                    if case != "no_start":
+                        await self.native_request(turn)
+                    if case == "extra_projection":
+                        await self.native_request(turn)
+                    # Multiple reads in one batch need just one following request.
+                    for _ in range(2):
+                        self.assertIn("records", await self.tool_call(after_id=0))
+                    if case in ("ok", "no_start"):
+                        await self.native_request(turn)
+                    self.complete(turn, reply="Check the groups.")
+                    c.parts.refresh()
+                    item = c.parts.items[node]
+                    if case == "ok":
+                        self.assertEqual(item["state"], "done")
+                        self.assertEqual(c.parts.links[node].turn, turn)
+                    elif retry:
+                        self.assertEqual(item, old)
+                        self.assertFalse(c.parts.earlier_answers(node))
+                    else:
+                        self.assertEqual(item["state"], "unverified")
+                        self.assertFalse(c.parts.links[node].sources)
+                    self.assertEqual(c.work, (2,))
+
+    async def test_usage_only_detects_gaps_for_its_own_native_question(self):
+        plan = self.outdated_question()
+        b, c = self.b, self.ui.composer
+        old = c.parts.items[plan.node].copy()
+        for turn, native in (("missing", True), ("mobile", False)):
+            b.native = native
+            node = b.reask(c.parts, plan)
+            req = json.loads(b.writer.write.call_args.args[0])
+            self.ack(turn, req=req["id"])
+            self.deliver(req["params"]["input"][0]["text"], turn=turn)
+            if native:
+                await self.native_request(turn)
+            for _ in range(2):
+                self.event("thread/tokenUsage/updated", turnId=turn)
+            self.complete(turn, reply="Answer after two calls.")
+            if native:
+                self.assertEqual(c.parts.items[node], old)
+                self.assertFalse(c.parts.earlier_answers(node))
+            else:
+                self.assertEqual(c.parts.links[node].turn, turn)
+
+        b.native = True
+        node = b.ask(c.parts, 1, self.ui.board.rows[1], "What changed?")
+        req = json.loads(b.writer.write.call_args.args[0])
+        self.ack("current", req=req["id"])
+        self.deliver(req["params"]["input"][0]["text"], turn="current")
+        await self.native_request("current")
+        self.event("thread/tokenUsage/updated", turnId="current")
+        self.event("thread/tokenUsage/updated", turnId="previous")
+        self.event("thread/tokenUsage/updated", turnId="current", thread=str(uuid4()))
+        self.complete("current")
+        self.assertEqual(c.parts.links[node].turn, "current")
+
     async def test_reask_requires_the_delivered_question_and_confirmed_scope(self):
         plan = self.outdated_question()
         b, c = self.b, self.ui.composer
@@ -2455,6 +2687,9 @@ class Input(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.tool_call(after_id=0))["total"], 2)
         result = await self.tool_call([dict(id=1, revision=1, key=True)])
         self.assertIn("read-only", result["error"])
+        # The model sees the tool results in a subsequent request.
+        final = await self.native_request("again")
+        self.assertEqual(final["context"]["work"], ["D01", "D02"])
         self.complete("again", reply="By household")
         self.assertEqual((c.work, board.seq), ((1,), before))
         self.assertEqual(p.earlier_answers(node), ("By label",))
@@ -2552,6 +2787,10 @@ class Input(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Only the training labels", str(context))
             self.assertNotIn("Separate experiment", str(context))
             self.assertEqual((await self.tool_call(after_id=0))["total"], 1)
+            if native:
+                final = await self.native_request(turn)
+                self.assertEqual(final["context"]["work"], ["D01", "C01"])
+                self.assertEqual(str(final["context"]).count("codex_explanation"), 1)
             self.complete(turn, reply="No missing classes")
             self.assertEqual(
                 c.parts.links[node].sources, {1: c.decision_index().answer_versions[1]}
@@ -2564,25 +2803,23 @@ class Input(unittest.IsolatedAsyncioTestCase):
         b.writer = Mock()
         b.writer.is_closing.return_value = False
 
-        def ask(parent, question, answer, also=()):
+        async def ask(parent, question, answer, also=()):
             node = b.ask(c.parts, parent, board.rows[1], question, also)
             req = json.loads(b.writer.write.call_args.args[0])
             turn = f"ask{-node}"
             self.ack(turn, req=req["id"])
-            self.event(
-                "item/completed",
-                turnId=turn,
-                item=dict(type="agentMessage", phase="final_answer", text=answer),
-            )
-            self.event("turn/completed", turn=dict(id=turn, status="completed"))
+            self.deliver(req["params"]["input"][0]["text"], turn=turn)
+            if b.native:
+                await self.native_request(turn)
+            self.complete(turn, reply=answer)
             return node
 
         for native in (False, True):
             b.native = native
-            first = ask(1, "Which score?", "Session score", [(2, board.rows[2])])
+            first = await ask(1, "Which score?", "Session score", [(2, board.rows[2])])
             via = c.parts.add(first, board.rows[1], "Add a header")
-            second = ask(via, "Column name?", "session_score")
-            separate = ask(1, "Format?", "Markdown")
+            second = await ask(via, "Column name?", "session_score")
+            separate = await ask(1, "Format?", "Markdown")
             self.assertEqual(set(c.parts.links[second].sources), {1, 2})
             c.use([second, separate])
             c.project("joint", 128000)
@@ -2605,7 +2842,9 @@ class Input(unittest.IsolatedAsyncioTestCase):
                 turn="revise",
             )
             restored = Composer(Board(self.home, board.thread))
-            plan = restored.project("restore", 128000, 1)
+            restored.observed_compaction()
+            window = dict(assistant_turns=["report", "joint"], complete_window=True)
+            plan = restored.project("restore", 128000, 8, **window)
             self.assertEqual(set(plan["omit"]), {"report", "joint"})
             self.assertFalse(plan["recalled"])
             self.assertNotIn(quote, str(plan))
@@ -2614,14 +2853,14 @@ class Input(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stale["reply_status"], "outdated")
             self.assertEqual(ancestor["reply_status"], "outdated")
             restored.use([second, separate])
-            partial = restored.project("partial", 128000, 1)
+            partial = restored.project("partial", 128000, 8, **window)
             self.assertIn("Markdown", str(partial))
             # The independent formatting answer survives. A reply that also
             # used the outdated score is unsafe even with both cards selected.
             self.assertEqual(set(partial["omit"]), {"report", "joint"})
             self.assertNotIn("Shared advice", str(partial))
             self.assertFalse(partial["recalled"])
-            follow = ask(second, "Replace the obsolete name", "score")
+            follow = await ask(second, "Replace the obsolete name", "score")
             self.assertEqual(set(c.parts.links[follow].sources), {1})
 
     async def test_steered_question_cannot_capture_the_new_path_answer(self):

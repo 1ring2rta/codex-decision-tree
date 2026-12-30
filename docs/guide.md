@@ -285,7 +285,9 @@ Select a C card to include its decision and the notes or questions leading to it
 
 Press **Enter** on a discussion to read the question and answer together. An answer can go stale even when the threshold stays at 0.7. For instance, the review team may change its capacity and Codex may update the reason for the threshold. **Outdated · D02 context changed** identifies a source whose inputs changed. The card returns to the question. Open **Explore project → View details** to read the **Earlier answer**. Main gets the question and its status in the selection.
 
-If a turn was interrupted, failed or rolled back, Enter shows its status. You can still read any saved text in **View details** or **Read all**. Older answers without saved sources carry an **Unverified** label.
+**Unverified** on a new question means the graph could not match the question and its inputs. For example, Codex may have answered “Why 0.7?” while the graph was disconnected. The next selection carries the question and its status. If the prompt matched, you can still read the reply in **Explore project → View details**. Use **Ask once** on the original cards to get a fresh answer.
+
+Interrupted, failed and rolled-back turns also show their status. You can read any saved text in **View details** or **Read all**. Older discussions without source records still show their answers with an **Unverified** label.
 
 In a narrow pane, **Outdated · D02** identifies the changed source. **Attached to** lists the cards you asked from, which can include an earlier discussion. Click a card ID to visit it without changing the working position.
 

@@ -664,7 +664,7 @@ class WorkspaceLayout(unittest.TestCase):
         self.fork()
         ui.focus = True
         question = "How many folds?"
-        for state in ("interrupted", "failed", "reverted"):
+        for state in ("interrupted", "failed", "reverted", "unverified"):
             with self.subTest(state=state):
                 answer = f"Old count for {state}"
                 node = c.parts.add(
@@ -686,7 +686,8 @@ class WorkspaceLayout(unittest.TestCase):
                 v.key(ESC)
                 v.act("details")
                 info = self.screen(25, 148)
-                self.assertLess(info.index("Earlier answer"), info.index(answer))
+                heading = "Local reply" if state == "unverified" else "Earlier answer"
+                self.assertLess(info.index(heading), info.index(answer))
                 self.assertIn(state.capitalize(), info)
                 v.key(ESC)
                 history = " ".join(v.reading_lines(120))

@@ -1572,6 +1572,25 @@ class Composer:
             if isinstance(tag, str) and tag in self.replacements
         ]
 
+    def bind_discussion(self, turn, question):
+        """Only a matching user item identifies a discussion in native history."""
+        if turn != self.turn or question.store.board is not self.board:
+            return
+        if not question.delivered:
+            self.drop_focus()
+            return
+        if not question.answer:
+            return
+        if not question.verified:
+            # Even when the adapter was offline, this reply belongs only to
+            # the question. Its card carries no live turn, so the selector
+            # excludes the native message. Never save a replayable excerpt.
+            self.sources = question.sources or {}
+            self.targets = {}
+            self.epoch = UNKNOWN_WINDOW
+            self.reply, self.reply_id = "", None
+        return question.node
+
     def finish(self, turn, success, *, discussion=None):
         if turn != self.turn:
             return
