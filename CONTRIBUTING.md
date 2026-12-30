@@ -21,6 +21,7 @@ Use a disposable thread to test `/decisions off`. Check that the stock CLI resum
 | In-flight instructions and the native queue | `plugin/inputs.py`, `bridge.py`, `compose.py` | `python3 tests/steer.py bin/codex` |
 | Revisions and review | `plugin/board.py`, `bridge.py`, `compose.py` | `python3 tests/continuity.py` |
 | Working paths across joined reviews | `plugin/context_selector.py`, `compose.py`, `reviews.py` | `python3 -IS tests/review_work.py` and `python3 tests/join_reviews.py bin/codex` with and without `--late` |
+| Joining a branch during a write | `plugin/bridge.py`, `compose.py`, `context_pages.py` | `python3 -IS tests/prerequisite_test.py` and `python3 tests/join_change.py bin/codex --compose` |
 | Long reviews and whole-map reads | `plugin/record_pages.py`, `board.py` | `python3 -IS tests/record_pages_test.py` and `python3 tests/review_budget.py bin/codex` |
 | Finding a saved branch after an interruption | `plugin/branch_pages.py`, `context_selector.py`, `actions.py` | `python3 -IS tests/branch_test.py` and `python3 tests/branches.py bin/codex --compose` with and without `--portable` |
 | Changing an earlier decision in chat | `plugin/context_selector.py`, `board.py`, `bridge.py`, `patch_paths.py` | `python3 tests/chat_review.py bin/codex` and `python3 tests/patch_review.py bin/codex --chat` |

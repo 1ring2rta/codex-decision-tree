@@ -114,6 +114,16 @@ In native mode the next model request carries the updated selection. For a confi
 
 The [concurrent write test](../tests/input_change.py) withdraws the score, updates the independent label audit, then saves a revised report and resumes the thread. It exercises both adapters with a real CLI and a scripted local provider.
 
+### Joining another branch
+
+Suppose Main is writing a report on D01. It looks up the score format on D03. While it works, someone changes a rule on D02, the input to D03. The new rule gives each person equal weight. D03 still says revision 1, and D01 has never depended on the score.
+
+When Main proposes a decision with `depends_on: [1, 3]`, the adapter checks D03 against the version at the start of this input. The comparison runs inside the transaction. The changed rule stops the entire batch, including any new user rules. The tool returns D03, D02 and the applicable rules in `prerequisite_context`. The working position and preview stay put.
+
+Main reads any remaining `intent_cursor` and `decision_cursor` pages and reassesses the report. It can now use D03 or work directly from D02. A portable goal can reuse its current work cursor. If D02 changes again, the next attempt gets the newer evidence. An unrelated edit, a navigation link or an unchanged join costs no extra model request.
+
+The [CLI example](../tests/join_change.py) checks the report before and after the write. The [local tests](../tests/prerequisite_test.py) also cover interrupted delivery, withdrawn results, cycles and compaction.
+
 ## A complete example
 
 Run this in the checkout with `PYTHONPATH=plugin python3`. All identifiers are illustrative.

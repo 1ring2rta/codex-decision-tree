@@ -32,6 +32,7 @@ from compose import (
     NativeDelivery,
     PortableInput,
     StaleInputs,
+    StalePrerequisites,
     continuity,
 )
 from inputs import ReviewInput, SubmittedInputs, text_parts
@@ -218,7 +219,7 @@ class Bridge:
         self.resume_cursor = self.resume_page = None
         if self.composer:
             self.composer.patches = TurnPatches()
-            self.composer.forget_quotes()
+            self.composer.forget_input()
             self.composer.portable = None
             self.composer.work_read = None
             self.composer.received_prompt = False
@@ -1254,6 +1255,7 @@ class Bridge:
             # steer cannot supply a basis for the next decision.
             delivery.projected(scope if request else None)
             c.basis = request.delivered_basis(plan) if request else None
+            c.prerequisites.begin(c.basis)
             if question:
                 question.verify(request)
                 question.inherited = c.basis.inherited if c.basis else None
@@ -1457,6 +1459,16 @@ class Bridge:
         before = self.board.rows.copy() if scoped and args.get("decisions") else None
         version = self.board.input_version
         pages = c.native_pages + c.input_pages if live else ()
+        received = basis.results if basis else None
+        proposals_for_check = ()
+        if live and not c.repair and "review_id" not in args:
+            # Board validates these proposals before calling the locked
+            # check. Only explicit edges count, including edge-only edits.
+            proposals_for_check = args.get("decisions", ())
+            if c.prerequisites.pending:
+                pages += c.prerequisites.pending.pages
+            if basis and c.prerequisites.results:
+                received = c.prerequisites.results | received
         if "recovery_cursor" in args or "restore_cursor" in args:
             if not live or not c.follows_work() or not c.focus:
                 raise ValueError("Recovery requires the current working selection")
@@ -1488,7 +1500,7 @@ class Bridge:
                 context_pages=pages,
                 expected_work=work,
                 check_inputs=(
-                    partial(c.check_inputs, basis)
+                    partial(c.check_inputs, basis, proposals_for_check)
                     if basis or (self.native and c)
                     else None
                 ),
@@ -1497,10 +1509,12 @@ class Bridge:
                     if scoped and patch_input is c.patches.input_id
                     else None
                 ),
-                received_results=basis.results if basis else None,
+                received_results=received,
                 replacement_reads=c.replacement_reads if live else None,
                 on_commit=acknowledge,
             )
+        except StalePrerequisites as conflict:
+            return c.retry_prerequisites(conflict)
         except StaleInputs as conflict:
             # Native requests reproject before the next model step. Portable
             # chat must see the new selection and explicitly use its cursor.
@@ -1600,10 +1614,13 @@ class Bridge:
 
     async def tool(self, reader, writer):
         try:
+            delivery = None
             try:
                 thread, args = json.loads(await asyncio.wait_for(reader.readline(), 5))
                 try:
                     result = await self.record(thread, args)
+                    if self.composer and self.composer.prerequisites.pending:
+                        delivery = self.composer.prerequisites
                 except StaleReview as conflict:
                     result = self.stale_review(conflict)
                 except UnreadReplacement as conflict:
@@ -1612,6 +1629,8 @@ class Bridge:
                 result = {"error": str(exc)}
             writer.write(encode(result) + b"\n")
             await writer.drain()
+            if delivery:
+                delivery.delivered(args, result)
         finally:
             writer.close()
 

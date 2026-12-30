@@ -60,6 +60,7 @@ jobs:
           python3 -IS tests/material.py
           python3 -IS tests/preview.py
           python3 -IS tests/workspace_input.py
+          python3 -IS tests/prerequisite_test.py
           python3 -IS tests/workspace_layout.py
           python3 -IS tests/graphics_test.py
           python3 -IS tests/launcher.py
@@ -219,6 +220,7 @@ jobs:
           python3 tests/return_result.py bin/codex --compose --portable
           python3 tests/goal_result.py bin/codex --compose --portable
           python3 tests/input_change.py bin/codex --compose --portable
+          python3 tests/join_change.py bin/codex --compose --portable
           python3 tests/cited_result.py bin/codex --compose --portable
           python3 tests/recheck_result.py bin/codex --compose --portable
           python3 tests/indirect_result.py bin/codex --compose --portable

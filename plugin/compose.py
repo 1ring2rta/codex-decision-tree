@@ -124,6 +124,8 @@ class InputBasis:
     # Only reply evidence carried by the final native request. It can
     # invalidate a later answer without making its sources working cards.
     inherited: dict[int, str] | None = None
+    # Share the index's version table. Only paths represent delivered inputs.
+    versions: dict[int, str] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def results(self):
@@ -132,6 +134,92 @@ class InputBasis:
 
 class StaleInputs(ValueError):
     """The delivered selection changed before Main's batch could commit."""
+
+
+class StalePrerequisites(StaleInputs):
+    """A proposed dependency changed outside the working selection."""
+
+    def __init__(self, nodes):
+        self.nodes = nodes
+        super().__init__(
+            "A prerequisite changed. Nothing was saved. Read prerequisite_context "
+            "and its remaining pages, then reassess the whole batch. Work is unchanged."
+        )
+
+
+@dataclass(slots=True)
+class PrerequisiteRead:
+    """A supplemental read cannot confirm a dependency before its last page."""
+
+    packet: dict | None
+    pages: tuple
+    versions: dict[int, str]
+    cursors: dict[str, str] = field(default_factory=dict)
+    results: dict[int, str] = field(default_factory=dict)
+
+    def delivered(self, args, result):
+        if self.packet is not None:
+            data = result.get("prerequisite_context")
+            if data is not self.packet:
+                return False
+            self.cursors = {p.field: data[p.field] for p in self.pages}
+            self.packet = None
+        else:
+            if "error" in result:
+                return False
+            field = next((k for k, v in self.cursors.items() if args.get(k) == v), None)
+            if not field:
+                return False
+            if field in result:
+                self.cursors[field] = result[field]
+            else:
+                del self.cursors[field]
+            data = result
+        self.results.update(agent_results.received(data))
+        return not self.cursors
+
+
+@dataclass(slots=True)
+class Prerequisites:
+    """Compare explicit joins with the first delivery of this input."""
+
+    initial: dict[int, str] | None = None
+    refreshed: dict[int, str] = field(default_factory=dict)
+    results: dict[int, str] = field(default_factory=dict)
+    pending: PrerequisiteRead | None = None
+
+    def begin(self, basis):
+        if basis is not None and self.initial is None:
+            self.initial = basis.versions
+
+    def check(self, index, basis, changes):
+        current = index.path_versions
+        if self.initial is None or (current is self.initial and not self.refreshed):
+            return
+        # A projection after a tool call refreshes only its own closure.
+        # A map listing does not deliver the rules behind the listed choices.
+        changed = {}
+        for row in changes:
+            for n in row.get("depends_on", ()):
+                previous = self.refreshed.get(n, self.initial.get(n))
+                if previous != current.get(n):
+                    if n not in current:
+                        raise ValueError(
+                            f"{label(n)} is no longer available. Nothing was saved. "
+                            "Reassess the batch using live prerequisites."
+                        )
+                    changed[n] = None
+        if changed:
+            covered = set(dependency_order(index.parents, basis.paths))
+            if roots := tuple(n for n in changed if n not in covered):
+                raise StalePrerequisites(roots)
+
+    def delivered(self, args, result):
+        """Credit only a complete response written to the tool connection."""
+        if self.pending and self.pending.delivered(args, result):
+            self.refreshed.update(self.pending.versions)
+            self.results.update(self.pending.results)
+            self.pending = None
 
 
 @dataclass(slots=True)
@@ -1001,6 +1089,7 @@ class Composer:
         self.reply, self.reply_id = "", None
         self.cache = None
         self.basis = None
+        self.prerequisites = Prerequisites()
         self.delivery = NativeDelivery()
         self.index_seq = None
         self.result_changes = {}
@@ -1272,10 +1361,11 @@ class Composer:
         ]
         self.user_texts.extend(self.latest_chat)
 
-    def forget_quotes(self):
+    def forget_input(self):
         self.latest_chat = ()
         self.user_texts.clear()
         self.intent_only = None
+        self.prerequisites = Prerequisites()
 
     def saved_intents(self, items):
         """Recognize one new local rule that accounts for the entire message."""
@@ -1307,7 +1397,7 @@ class Composer:
         self.targets.clear()
         self.portable = None
         self.received_prompt = False
-        self.forget_quotes()
+        self.forget_input()
         self.reply, self.reply_id = "", None
         self.created = None
         self.repair = False
@@ -1384,7 +1474,7 @@ class Composer:
             self.input_pages = self.native_pages = ()
             self.work_read = None
             self.branch_pages = None
-            self.forget_quotes()
+            self.forget_input()
             self.focus = self.work
             self.focus_revision = self.work_revision
             first = auto_follow and not self.board.rows
@@ -1593,6 +1683,7 @@ class Composer:
         # The first user item can arrive after the request it confirms.
         if steering:
             self.delivery = NativeDelivery()
+            self.prerequisites = Prerequisites()
         for name, value in snapshots:
             self.receipts.add(snapshot_tag(self.turn, name, value))
         if packet:
@@ -1601,9 +1692,13 @@ class Composer:
             if packet.nodes == self.focus:
                 self.portable = packet
                 self.basis = packet.basis
+                self.prerequisites.begin(self.basis)
 
     def observed_compaction(self):
         """Mark portable replies as eligible only after an observed boundary."""
+        # A summary may omit the tool response. Retain the input's starting
+        # versions so a later join still notices the change.
+        self.prerequisites = Prerequisites(initial=self.prerequisites.initial)
         if self.review_path and self.portable:
             # Codex can retain the submitted context and drop newer tool
             # results. Check writes against that original selection until
@@ -1779,7 +1874,7 @@ class Composer:
             self.input_pages = self.native_pages = ()
             self.work_read = None
             self.branch_pages = None
-            self.forget_quotes()
+            self.forget_input()
             self.focus = ()
             self.created = None
             self.owned = {}
@@ -1986,6 +2081,7 @@ class Composer:
             "" if inputs else index.project_version,
             seen,
             page.read_results if page else {},
+            versions=index.path_versions,
         )
 
     def inputs_changed(self, basis):
@@ -1996,7 +2092,7 @@ class Composer:
             not index.matches_source(n, version) for n, version in basis.paths.items()
         )
 
-    def check_inputs(self, basis):
+    def check_inputs(self, basis, changes=()):
         """Run after Board.load under the same write lock as the changes."""
         if basis is None:
             # An apparently blank map can acquire a project rule while
@@ -2012,6 +2108,40 @@ class Composer:
                 "Inputs changed during this request. Nothing was saved. "
                 "Reassess the whole batch with the latest decision context."
             )
+        if changes:
+            self.prerequisites.check(self.decision_index(), basis, changes)
+
+    def retry_prerequisites(self, conflict):
+        """Send the changed paths without selecting them or granting a review."""
+        nodes = conflict.nodes
+        index = self.decision_index()
+        scope = frozenset(dependency_order(index.parents, nodes))
+        for window in (PORTABLE_WINDOW, 12288):
+            selection, data, _ = self.context(
+                nodes, window, allow_recovery=False, intent_scope=scope
+            )
+            pages = Remainder.attach(
+                self.board,
+                data,
+                selection.intents,
+                selection=selection,
+                intent_scope=scope,
+                asking=True,
+            )
+            data["prerequisites"] = data.pop("work")
+            if "omitted_work_count" in data:
+                data["omitted_prerequisite_count"] = data.pop("omitted_work_count")
+            result = dict(error=str(conflict), prerequisite_context=data)
+            if max(tool_bytes(result), projected_bytes(result)) <= REVIEW_BYTES:
+                # Main can drop an intermediate choice and use a supplied
+                # ancestor directly. No version advances until all pages arrive.
+                self.prerequisites.pending = PrerequisiteRead(
+                    data, pages, {n: index.path_versions[n] for n in scope}
+                )
+                return result
+        raise ValueError(
+            "Prerequisite context exceeds the tool limit. Nothing was saved."
+        )
 
     def acknowledge_inputs(self, basis):
         """Advance only the paths Main itself just revised in portable chat."""
@@ -2482,6 +2612,7 @@ class Composer:
         )
         keys = {n: is_key(self.board.rows[n]) for n in map(self.parts.root, inputs)}
         self.work_read = WorkRead(key, nodes, version, pages, inputs, basis, keys)
+        self.prerequisites.begin(basis)
         return dict(decision_context=data, work_cursor=key)
 
     def retry_selection(self):

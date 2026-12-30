@@ -948,16 +948,19 @@ class Remainder:
                 reviewable = reviewable.intersection(
                     review_path.pending(board, LiveParents(board.rows))
                 )
-            active, pending = board.files.pages(
-                board,
-                packet,
-                selection,
-                parts,
-                hidden,
-                previous,
-                get_distances=get_distances,
-                reviewable=reviewable,
-            )
+            active = pending = None
+            # A prerequisite supplement has no selected files or materials.
+            if parts is not None:
+                active, pending = board.files.pages(
+                    board,
+                    packet,
+                    selection,
+                    parts,
+                    hidden,
+                    previous,
+                    get_distances=get_distances,
+                    reviewable=reviewable,
+                )
             if active:
                 packet["patch_cursor"] = active.cursor()
                 pages.append(active)
